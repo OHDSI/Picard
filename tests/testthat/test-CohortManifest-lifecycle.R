@@ -356,7 +356,7 @@ testthat::test_that("a staged row survives a reload after its source disappears"
   fs::dir_delete(outside_dir)
 
   reloaded <- suppressMessages(CohortManifest$new(dbPath = manifest$getDbPath()))
-  suppressMessages(reloaded$syncManifest(strict_mode = FALSE))
+  suppressMessages(reloaded$syncManifest(orphanAction = "warn"))
 
   row <- cm_test_get_manifest_row(reloaded, "Portable Cohort")
   testthat::expect_equal(nrow(row), 1)
@@ -557,7 +557,7 @@ testthat::test_that("a method on a manifest whose file was deleted aborts withou
 
   # Every route that opens its own connection is covered, not just the first one.
   testthat::expect_error(manifest$getManifestHash(), regexp = "No\\s+manifest\\s+database")
-  testthat::expect_error(manifest$syncManifest(strict_mode = FALSE), regexp = "No\\s+manifest\\s+database")
+  testthat::expect_error(manifest$syncManifest(orphanAction = "warn"), regexp = "No\\s+manifest\\s+database")
   testthat::expect_error(manifest$validateManifest(), regexp = "No\\s+manifest\\s+database")
 
   testthat::expect_false(fs::file_exists(dbPath))
@@ -713,4 +713,215 @@ testthat::test_that("resetCohortManifest no longer accepts scope = 'derived'", {
 
   # the manifest is untouched by the rejected call
   testthat::expect_true(fs::file_exists(fs::path(manifest$getDbPath())))
+})
+
+# --- #166 step 2: both sides of syncManifest() come from one declaration -----
+
+# Testing: the layout table is the single source for the folders listed on disk
+# and the cohort_type rows they are compared against. Before this they were two
+# hardcoded lists covering 3 of 10 types, so the seven builder-generated types
+# and all of derived/ were unreconciled in both directions.
+testthat::test_that("the cohort layout declares every registerable cohort type", {
+  layout <- manifest_cohort_layout()
+
+  expected <- c(
+    "circe", "custom", "custom_derived", "subset", "union",
+    "complement", "composite", "oprior", "tprior", "censor"
+  )
+  testthat::expect_setequal(layout$cohort_type, expected)
+
+  # the folders are exactly destination_for()'s three kinds
+  testthat::expect_setequal(unique(layout$dir), c("json", "sql", "derived"))
+  testthat::expect_equal(layout$ext[layout$cohort_type == "circe"], "json")
+  testthat::expect_true(all(layout$ext[layout$dir == "derived"] == "sql"))
+})
+
+# Testing: a generated derived file that goes missing is now flagged. Previously
+# the row stayed 'active' and did not appear in the results at all.
+testthat::test_that("syncManifest flags a derived cohort whose generated file is gone", {
+  setup <- cm_test_seed_manifest_for_builders("step2-derived-missing")
+  manifest <- setup$manifest
+
+  manifest$buildUnionCohort(
+    label = "Union To Lose",
+    category = "Derived Cohorts",
+    cohortEntries = manifest$queryCohortsByLabel(
+      c("Chronic Kidney Disease", "Type 2 Diabetes"), matchType = "exact"
+    )
+  )
+
+  rows <- manifest$tabulateManifest(filter = "active")
+  derivedRow <- rows[rows$label == "Union To Lose", ]
+  testthat::expect_equal(derivedRow$cohort_type[1], "union")
+
+  derivedFile <- fs::path(manifest$getProjectRoot(), derivedRow$file_path[1])
+  testthat::expect_true(fs::file_exists(derivedFile))
+  fs::file_delete(derivedFile)
+
+  results <- suppressMessages(manifest$syncManifest(orphanAction = "warn"))
+
+  testthat::expect_true("Union To Lose" %in% results$label)
+  testthat::expect_equal(
+    results$action[results$label == "Union To Lose"],
+    "missing_flagged"
+  )
+
+  after <- manifest$tabulateManifest(filter = "all")
+  testthat::expect_equal(after$status[after$label == "Union To Lose"], "deleted")
+})
+
+# Testing: a registered derived file is never an orphan now that derived/ is
+# globbed — the cohort_type filter widened in the same change, so every
+# generated file still has a row. Widening only the glob would have made these
+# orphan candidates and deleted them under orphanAction = "remove".
+testthat::test_that("registered derived files survive a strict sync", {
+  setup <- cm_test_seed_manifest_for_builders("step2-derived-kept")
+  manifest <- setup$manifest
+
+  manifest$buildUnionCohort(
+    label = "Union To Keep",
+    category = "Derived Cohorts",
+    cohortEntries = manifest$queryCohortsByLabel(
+      c("Chronic Kidney Disease", "Type 2 Diabetes"), matchType = "exact"
+    )
+  )
+
+  rows <- manifest$tabulateManifest(filter = "active")
+  derivedFiles <- fs::path(
+    manifest$getProjectRoot(),
+    rows$file_path[rows$cohort_type %in% c("union", "subset", "custom_derived")]
+  )
+  testthat::expect_true(length(derivedFiles) > 0)
+  testthat::expect_true(all(fs::file_exists(derivedFiles)))
+
+  results <- suppressMessages(manifest$syncManifest(orphanAction = "remove"))
+
+  testthat::expect_true(all(fs::file_exists(derivedFiles)))
+  testthat::expect_false("Union To Keep" %in% results$label[results$action == "auto_removed_orphan"])
+})
+
+# Testing: an unregistered file in derived/ is a stale generated artifact and is
+# now reported. It was previously invisible, since derived/ was not globbed.
+testthat::test_that("an unregistered file in derived/ is reported as an orphan", {
+  setup <- cm_test_seed_manifest_for_builders("step2-derived-orphan")
+  manifest <- setup$manifest
+
+  stale <- fs::path(setup$paths$cohorts_dir, "derived", "leftover.sql")
+  fs::dir_create(fs::path(setup$paths$cohorts_dir, "derived"))
+  readr::write_lines("-- stale generated artifact", stale)
+
+  results <- suppressMessages(manifest$syncManifest(orphanAction = "remove"))
+
+  testthat::expect_true("leftover" %in% results$label)
+  testthat::expect_equal(
+    results$action[results$label == "leftover"],
+    "auto_removed_orphan"
+  )
+  testthat::expect_false(fs::file_exists(stale))
+})
+
+# --- #166 step 3: warn by default, deletion is a named verb ------------------
+
+# Testing: the headline fix. loadCohortManifest() with all defaults used to
+# unlink() every unregistered definition file; it now reports and leaves them.
+testthat::test_that("loadCohortManifest leaves unregistered files on disk by default", {
+  setup <- cm_test_new_manifest("step3-load-keeps")
+  manifest <- setup$manifest
+  paths <- setup$paths
+
+  cm_test_add_sql_cohort(manifest, paths, label = "Registered One")
+
+  orphan <- fs::path(paths$sql_dir, "unregistered.sql")
+  readr::write_lines("-- not registered", orphan)
+
+  suppressMessages(loadCohortManifest(cohortsFolderPath = paths$cohorts_dir, verbose = FALSE))
+
+  testthat::expect_true(fs::file_exists(orphan))
+})
+
+# Testing: the glob is top level only. Registered definitions are always written
+# flat, so a subfolder holds builder support material — neither reported nor
+# touched. This is what used to destroy inputs/cohorts/sql/src/helpers.sql.
+testthat::test_that("files in a subfolder are neither reported nor removed", {
+  setup <- cm_test_new_manifest("step3-subfolder")
+  manifest <- setup$manifest
+  paths <- setup$paths
+
+  cm_test_add_sql_cohort(manifest, paths, label = "Registered Two")
+
+  fs::dir_create(fs::path(paths$sql_dir, "src"))
+  helper <- fs::path(paths$sql_dir, "src", "helpers.sql")
+  readr::write_lines("-- helper code", helper)
+
+  results <- suppressMessages(manifest$syncManifest(orphanAction = "remove"))
+
+  testthat::expect_true(fs::file_exists(helper))
+  testthat::expect_false("helpers" %in% results$label)
+})
+
+# Testing: cleanupOrphans() is the sanctioned route — it removes top-level
+# unregistered files, returns the paths it removed, and leaves subfolders alone.
+testthat::test_that("cleanupOrphans removes unregistered files and returns their paths", {
+  setup <- cm_test_new_manifest("step3-cleanup")
+  manifest <- setup$manifest
+  paths <- setup$paths
+
+  cm_test_add_sql_cohort(manifest, paths, label = "Keep Me")
+
+  orphan <- fs::path(paths$sql_dir, "junk.sql")
+  readr::write_lines("-- junk", orphan)
+  fs::dir_create(fs::path(paths$sql_dir, "scratch"))
+  wip <- fs::path(paths$sql_dir, "scratch", "wip.sql")
+  readr::write_lines("-- work in progress", wip)
+
+  removed <- suppressMessages(manifest$cleanupOrphans(confirm = TRUE))
+
+  testthat::expect_length(removed, 1L)
+  testthat::expect_false(fs::file_exists(orphan))
+  testthat::expect_true(fs::file_exists(wip))
+
+  # the registered cohort's own file is untouched
+  testthat::expect_equal(nrow(manifest$tabulateManifest(filter = "active")), 1L)
+})
+
+# Testing: nothing to clean up is a success, not an error, and returns empty.
+testthat::test_that("cleanupOrphans is a no-op when there are no unregistered files", {
+  setup <- cm_test_new_manifest("step3-cleanup-noop")
+  manifest <- setup$manifest
+
+  cm_test_add_sql_cohort(manifest, setup$paths, label = "Only One")
+
+  removed <- suppressMessages(manifest$cleanupOrphans(confirm = TRUE))
+  testthat::expect_length(removed, 0L)
+})
+
+# Testing: a soft-deleted row no longer shields its file. Previously the row was
+# rehashed and reported as hash_updated, and its path counted as registered — so
+# a file left behind by a failed delete was invisible forever.
+testthat::test_that("a deleted row is excluded from sync and stops shielding its file", {
+  setup <- cm_test_new_manifest("step3-deleted-row")
+  manifest <- setup$manifest
+  paths <- setup$paths
+
+  cm_test_add_sql_cohort(manifest, paths, label = "To Be Deleted")
+  registered <- cm_test_registered_path(manifest, "To Be Deleted")
+  rowId <- as.integer(manifest$tabulateManifest(filter = "active")$id[1])
+
+  # soft-delete the row but leave the file, as a failed deleteCohort() would
+  conn <- DBI::dbConnect(RSQLite::SQLite(), manifest$getDbPath())
+  DBI::dbExecute(
+    conn,
+    "UPDATE cohort_manifest SET status = 'deleted', deleted_at = CURRENT_TIMESTAMP WHERE id = ?",
+    list(rowId)
+  )
+  DBI::dbDisconnect(conn)
+
+  results <- suppressMessages(manifest$syncManifest(orphanAction = "warn"))
+
+  # the deleted row is not reported at all
+  testthat::expect_false("To Be Deleted" %in% results$label)
+
+  # and its file is now reachable as an unregistered file
+  orphans <- suppressMessages(manifest$cleanupOrphans(confirm = TRUE))
+  testthat::expect_true(as.character(registered) %in% as.character(orphans))
 })

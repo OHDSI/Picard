@@ -8,6 +8,7 @@ loadConceptSetManifest(
   conceptSetsFolderPath = here::here("inputs/conceptSets"),
   executionSettings = NULL,
   autoSync = TRUE,
+  orphanAction = c("warn", "remove"),
   verbose = TRUE
 )
 }

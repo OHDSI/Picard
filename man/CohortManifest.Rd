@@ -77,6 +77,19 @@ Requires that executionSettings has been set and includes:
 \item cohortTable (destination table name)
 \item tempEmulationSchema if needed for the database platform
 }
+
+The mirror of \code{cleanupMissing()}: that repairs rows with no file,
+this removes files with no row.
+
+\code{syncManifest()} reports unregistered files but does not delete
+them, because a file with no row is inert -- nothing hashes, generates or
+exports it -- so the 1 row = 1 file invariant does not need enforcing by
+destruction. Deletion is therefore something you call, not something a
+load does on your behalf.
+
+Only the top level of \code{json/}, \code{sql/} and \code{derived/} is
+considered. Registered definitions are always written flat into those
+folders, so anything nested is builder support material and out of scope.
 }
 \section{Methods}{
 \subsection{Public methods}{
@@ -152,6 +165,7 @@ Requires that executionSettings has been set and includes:
     \item \href{#method-CohortManifest-buildOPriorT}{\code{CohortManifest$buildOPriorT()}}
     \item \href{#method-CohortManifest-buildTPriorO}{\code{CohortManifest$buildTPriorO()}}
     \item \href{#method-CohortManifest-buildCensorCohort}{\code{CohortManifest$buildCensorCohort()}}
+    \item \href{#method-CohortManifest-cleanupOrphans}{\code{CohortManifest$cleanupOrphans()}}
     \item \href{#method-CohortManifest-cleanupMissing}{\code{CohortManifest$cleanupMissing()}}
     \item \href{#method-CohortManifest-clone}{\code{CohortManifest$clone()}}
   }
@@ -2064,16 +2078,24 @@ Sync the manifest against cohort files on disk
 \if{html}{\out{<a id="method-CohortManifest-syncManifest"></a>}}
 \if{latex}{\out{\hypertarget{method-CohortManifest-syncManifest}{}}}
 \subsection{\code{CohortManifest$syncManifest()}}{
-  Scans the \code{json/} and \code{sql/} subdirectories of the cohorts folder, reconciles
-them against the SQLite manifest, and updates both the database and the in-memory list:
+  Scans the top level of \code{json/}, \code{sql/} and \code{derived/},
+reconciles them against the SQLite manifest, and updates both the database
+and the in-memory list:
 \itemize{
-\item Active manifest records whose file no longer exists are soft-deleted,
+\item Registered records whose file no longer exists are soft-deleted,
 along with their derived dependents (which cannot generate without the parent).
-\item Existing files whose SQL hash has changed are updated in the manifest.
-\item Orphaned files on disk not in manifest are automatically deleted.
+\item Existing files whose contents have changed are rehashed in the manifest.
+\item Files with no manifest row are \strong{reported, not deleted} — see
+\code{orphanAction} and \code{$cleanupOrphans()}.
 }
-Only the \code{json/} and \code{sql/} source directories are scanned — derived cohorts
-managed via \code{build*()} methods are not touched.
+The folders scanned and the \code{cohort_type} rows they are compared
+against both come from one declaration, so all ten cohort types are
+reconciled — including the \code{build*()} types, which were previously
+invisible to this method in both directions.
+
+Only the \strong{top level} of those folders is scanned. Registered definitions
+are always written flat, so anything nested is builder support material
+and is neither reported nor touched.
 
 Stored file paths are resolved against the study repository root before
 any disk comparison, and hashes are computed from file contents only, so a
@@ -2084,14 +2106,18 @@ To rewrite legacy stored paths to the current repo-root-relative form, run
 do this.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
-    \preformatted{CohortManifest$syncManifest(strict_mode = TRUE)}
+    \preformatted{CohortManifest$syncManifest(orphanAction = c("warn", "remove"))}
     \if{html}{\out{</div>}}
   }
   \subsection{Arguments}{
     \if{html}{\out{<div class="arguments">}}
     \describe{
-      \item{\code{strict_mode}}{Logical. If TRUE (default), automatically removes orphaned files found
-on disk. If FALSE, only warns about them without deletion. Default: TRUE.}
+      \item{\code{orphanAction}}{Character. What to do about definition files that have
+no manifest row. \code{"warn"} (the default) reports them and leaves them
+alone; \code{"remove"} deletes them. A row with no file is broken — it
+claims an input that is not there — but a file with no row is inert, so
+the invariant does not need enforcing by destruction. Prefer
+\code{$cleanupOrphans()} over re-syncing with \code{"remove"}.}
     }
     \if{html}{\out{</div>}}
   }
@@ -2493,6 +2519,30 @@ inputs is a no-op. Default: TRUE (fail-safe).}
   }
   \subsection{Returns}{
     Invisible integer. The assigned cohort ID.
+  }
+}
+
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-CohortManifest-cleanupOrphans"></a>}}
+\if{latex}{\out{\hypertarget{method-CohortManifest-cleanupOrphans}{}}}
+\subsection{\code{CohortManifest$cleanupOrphans()}}{
+  Delete definition files that have no manifest row
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{CohortManifest$cleanupOrphans(confirm = FALSE)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{confirm}}{Logical. If FALSE (default) the files to be deleted are
+listed and confirmation is requested. Pass TRUE to skip the prompt in
+automation.}
+    }
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    Invisible character vector of the paths removed.
   }
 }
 

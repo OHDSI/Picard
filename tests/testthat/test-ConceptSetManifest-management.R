@@ -544,7 +544,7 @@ testthat::test_that("concept-set syncManifest ignores a path-convention-only dif
 
   withr::with_dir(withr::local_tempdir(), {
     reopened <- ConceptSetManifest$new(dbPath = manifest$getDbPath())
-    out <- reopened$syncManifest(strict_mode = TRUE)
+    out <- reopened$syncManifest(orphanAction = "remove")
     testthat::expect_false("hash_updated" %in% out$action)
   })
   testthat::expect_equal(csm_test_all_rows(manifest)$hash[1], original_hash)

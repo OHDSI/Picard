@@ -8,6 +8,7 @@ loadCohortManifest(
   cohortsFolderPath = here::here("inputs/cohorts"),
   executionSettings = NULL,
   autoSync = TRUE,
+  orphanAction = c("warn", "remove"),
   verbose = TRUE
 )
 }
@@ -24,6 +25,13 @@ for cohort generation. Optional; can be added later using \verb{$setExecutionSet
 files on disk after loading (see \verb{$syncManifest()}). This only affects
 file/row reconciliation — it is \strong{not} related to path resolution, and
 setting it to FALSE is not a workaround for a manifest that fails to load.}
+
+\item{orphanAction}{Character. What to do about definition files that have no
+manifest row. \code{"warn"} (default) reports them and leaves them alone;
+\code{"remove"} deletes them. A file with no row is inert — nothing hashes,
+generates or exports it — so loading a manifest no longer destroys
+unregistered work. To delete them deliberately, call
+\verb{$cleanupOrphans()} rather than reloading with \code{"remove"}.}
 
 \item{verbose}{Logical. If TRUE, prints informative messages. Defaults to TRUE.}
 }

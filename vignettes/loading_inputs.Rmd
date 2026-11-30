@@ -174,14 +174,22 @@ conceptSetManifest <- loadConceptSetManifest()
 conceptSetManifest$tabulateManifest()
 ```
 
-**Auto-sync:** `loadConceptSetManifest()` scans `inputs/conceptSets/json/` and
-reconciles it against the database — updated hashes are picked up, records
-whose file has disappeared are flagged as missing, and any `.json` file that
-isn't already registered in the manifest is treated as an orphan and deleted.
-Register new concept sets explicitly (e.g. `$addConceptSetFile()`,
-`$addCaprConceptSet()`, or `importAtlasConceptSets()`) rather than dropping
-JSON files directly into `json/` — an unregistered file will be removed the
-next time the manifest is loaded.
+**Auto-sync:** `loadConceptSetManifest()` scans the top level of
+`inputs/conceptSets/json/` and reconciles it against the database — updated
+hashes are picked up, and records whose file has disappeared are flagged as
+missing.
+
+Any `.json` file that isn't registered is **reported, not deleted**. Nothing
+hashes, generates or exports it, so an unregistered file is inert rather than a
+problem to be fixed destructively. Still register concept sets explicitly (e.g.
+`$addConceptSetFile()`, `$addCaprConceptSet()`, or `importAtlasConceptSets()`)
+rather than dropping JSON into `json/` — otherwise the study will not use it,
+and every load will remind you it is there.
+
+To delete unregistered files deliberately, call
+`conceptSetManifest$cleanupOrphans()`. Only the top level is considered:
+subfolders hold builder support material (a SQL fragment a builder reads, a
+draft) and are never reported or touched.
 
 ### Other import patterns for Concept Sets
 

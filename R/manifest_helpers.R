@@ -506,6 +506,12 @@ initCohortManifest <- function(path = "inputs/cohorts") {
 #'   files on disk after loading (see `$syncManifest()`). This only affects
 #'   file/row reconciliation — it is **not** related to path resolution, and
 #'   setting it to FALSE is not a workaround for a manifest that fails to load.
+#' @param orphanAction Character. What to do about definition files that have no
+#'   manifest row. `"warn"` (default) reports them and leaves them alone;
+#'   `"remove"` deletes them. A file with no row is inert — nothing hashes,
+#'   generates or exports it — so loading a manifest no longer destroys
+#'   unregistered work. To delete them deliberately, call
+#'   `$cleanupOrphans()` rather than reloading with `"remove"`.
 #' @param verbose Logical. If TRUE, prints informative messages. Defaults to TRUE.
 #'
 #' @return A CohortManifest R6 object.
@@ -536,7 +542,9 @@ initCohortManifest <- function(path = "inputs/cohorts") {
 loadCohortManifest <- function(cohortsFolderPath = here::here("inputs/cohorts"),
                                executionSettings = NULL,
                                autoSync = TRUE,
+                               orphanAction = c("warn", "remove"),
                                verbose = TRUE) {
+  orphanAction <- match.arg(orphanAction)
   project_root <- findStudyProjectRoot(cohortsFolderPath)
   cohortsFolderPath <- fs::path(project_root, "inputs", "cohorts")
   dbPath <- fs::path(cohortsFolderPath, "cohortManifest.sqlite")
@@ -560,7 +568,7 @@ loadCohortManifest <- function(cohortsFolderPath = here::here("inputs/cohorts"),
     if (verbose) {
       cli::cli_alert_info("Auto-syncing manifest to reconcile files...")
     }
-    sync_results <- cm$syncManifest(strict_mode = TRUE)
+    sync_results <- cm$syncManifest(orphanAction = orphanAction)
     if (verbose) {
       n_orphan_removed <- sum(sync_results$action == "auto_removed_orphan")
       n_missing <- sum(sync_results$action == "missing_flagged")
@@ -1240,7 +1248,9 @@ initConceptSetManifest <- function(path = "inputs/conceptSets") {
 loadConceptSetManifest <- function(conceptSetsFolderPath = here::here("inputs/conceptSets"),
                                    executionSettings = NULL,
                                    autoSync = TRUE,
+                                   orphanAction = c("warn", "remove"),
                                    verbose = TRUE) {
+  orphanAction <- match.arg(orphanAction)
   checkmate::assert_class(executionSettings, "ExecutionSettings", null.ok = TRUE)
   checkmate::assert_logical(autoSync, len = 1)
   checkmate::assert_logical(verbose, len = 1)
@@ -1266,7 +1276,7 @@ loadConceptSetManifest <- function(conceptSetsFolderPath = here::here("inputs/co
     if (verbose) {
       cli::cli_alert_info("Auto-syncing manifest to reconcile files...")
     }
-    sync_results <- manifest$syncManifest(strict_mode = TRUE)
+    sync_results <- manifest$syncManifest(orphanAction = orphanAction)
     if (verbose) {
       n_orphan_removed <- sum(sync_results$action == "auto_removed_orphan")
       n_missing <- sum(sync_results$action == "missing_flagged")
@@ -1817,19 +1827,103 @@ manifestValueUnchanged <- function(newValue, storedValue) {
 
 
 # ============================================================
-# ATLAS IMPORT HELPERS
+# MANIFEST LAYOUT HELPERS
 # ============================================================
 
-#' Find all transitive downstream dependents of the given cohorts
-#'
-#' BFS through the reverse dependency graph stored in
-#' cohort_manifest.depends_on, considering active and stale rows only.
-#'
-#' @param dbPath Character. Path to the manifest SQLite database.
-#' @param cohort_ids Integer vector. The seed cohort IDs.
-#' @return Integer vector of transitive dependent IDs in BFS (parent-first)
-#'   order, excluding the seeds themselves.
-#' @keywords internal
+# The manifest's definition-file layout: every cohort_type paired with the folder
+# and extension its definition file is written to.
+#
+# syncManifest() needs two lists that have to agree -- which folders to list on
+# disk, and which cohort_type rows to compare them against. They used to be
+# hardcoded twenty lines apart and between them covered three of these ten
+# types, so the seven builder-generated types and the whole derived/ folder were
+# invisible to reconciliation in *both* directions: a deleted derived file left
+# its row active and absent from the results, and a stale derived artifact was
+# never reported. Deriving both lists from this one table makes them consistent
+# by construction.
+#
+# The folders match destination_for()'s kinds: addCirceCohort() stages into
+# json/, addSqlCohort() into sql/, and every builder renders into derived/.
+#
+# ## This table is #160's seam, and it has a trap in it
+#
+# Under #160 the seven builder-generated types below -- subset, union,
+# complement, composite, oprior, tprior, censor -- move out to an extension
+# package, leaving circe, custom and custom_derived in core. The registry
+# #160 builds has to contribute the moved rows back into this table.
+#
+# **If it does not, sync silently reacquires the bug this table just fixed, and
+# worse.** The failure is specific: those seven types all render into
+# `derived/`, which core still globs because `custom_derived` lives there too.
+# So an uninstalled (or unregistered) extension drops its types from the *row*
+# side while the *disk* side keeps listing their folder -- and every file those
+# cohorts own becomes a file-with-no-row, i.e. an orphan. Reported under
+# `orphanAction = "warn"`, **deleted** under `"remove"`.
+#
+# That is the same "widen one list only" hazard that makes the glob and the
+# filter a matched pair, except triggered by a package not being installed
+# rather than by a code change. #160's open question -- must a manifest open
+# when it references a cohort_type whose package is absent? -- is therefore not
+# only about opening the manifest. Answering "yes, degrade gracefully" without
+# also teaching sync to leave undeclared types alone turns a missing dependency
+# into data loss.
+#
+# The conservative rule for whoever implements #160: an undeclared cohort_type
+# must make sync treat its folder as out of scope, not treat its files as
+# orphans.
+#
+# @return Tibble with columns cohort_type, dir, ext.
+#
+# @noRd
+manifest_cohort_layout <- function() {
+  layout <- dplyr::tribble(
+    ~cohort_type,     ~dir,      ~ext,
+    # core -- stays in picard
+    "circe",          "json",    "json",
+    "custom",         "sql",     "sql",
+    "custom_derived", "derived", "sql",
+    # builder-generated -- moves to an extension package under #160
+    "subset",         "derived", "sql",
+    "union",          "derived", "sql",
+    "complement",     "derived", "sql",
+    "composite",      "derived", "sql",
+    "oprior",         "derived", "sql",
+    "tprior",         "derived", "sql",
+    "censor",         "derived", "sql"
+  )
+
+  return(layout)
+}
+
+
+# Every definition file on disk, across all folders the layout declares.
+#
+# @param manifest_dir Character or fs_path. The inputs/cohorts directory.
+# @param layout Tibble from manifest_cohort_layout().
+# @return Character vector of normalized absolute paths.
+#
+# @noRd
+manifest_layout_files <- function(manifest_dir, layout = manifest_cohort_layout()) {
+  folders <- dplyr::distinct(dplyr::select(layout, "dir", "ext"))
+
+  found <- purrr::map2(
+    folders$dir,
+    folders$ext,
+    function(dir, ext) {
+      files <- manifest_input_files(fs::path(manifest_dir, dir), ext)
+      return(files)
+    }
+  )
+
+  files <- unlist(found, use.names = FALSE)
+  if (is.null(files)) {
+    files <- character(0)
+  }
+
+  return(files)
+}
+
+
 # Definition files on disk under one manifest input folder, as normalized
 # absolute paths.
 #
@@ -1844,6 +1938,15 @@ manifestValueUnchanged <- function(newValue, storedValue) {
 #     file (`inputs/cohorts/json/foo.json/`) out of the set. `list.files()`
 #     included it, which made it an orphan candidate that `unlink()` then
 #     silently failed to remove.
+#   * **not recursive.** Registered destinations are always flat --
+#     `manifest_resolve_destination()` composes
+#     `fs::path(dir, <label filename>, ext = ext)` -- so a nested path is by
+#     construction not a manifest file. It is builder support material: a SQL
+#     fragment a builder reads, a draft, a helper. Recursing swept those in and
+#     deleted them, which is how `sql/src/helpers.sql` was destroyed by a bare
+#     `loadCohortManifest()` while `sql/src/helpers.R` survived purely because
+#     `.R` is not a definition extension. Same shape as
+#     `inputs/cohorts/R/src/`, which sits outside the builder-script check.
 #
 # @param dir Character or fs_path. The input folder (may not exist).
 # @param ext Character. Extension without the dot, e.g. "json" or "sql".
@@ -1859,7 +1962,7 @@ manifest_input_files <- function(dir, ext) {
 
   found <- fs::dir_ls(
     dir,
-    recurse = TRUE,
+    recurse = FALSE,
     type = "file",
     regexp = paste0("[.]", ext, "$")
   )
@@ -1868,6 +1971,20 @@ manifest_input_files <- function(dir, ext) {
 }
 
 
+# ============================================================
+# ATLAS IMPORT HELPERS
+# ============================================================
+
+#' Find all transitive downstream dependents of the given cohorts
+#'
+#' BFS through the reverse dependency graph stored in
+#' cohort_manifest.depends_on, considering active and stale rows only.
+#'
+#' @param dbPath Character. Path to the manifest SQLite database.
+#' @param cohort_ids Integer vector. The seed cohort IDs.
+#' @return Integer vector of transitive dependent IDs in BFS (parent-first)
+#'   order, excluding the seeds themselves.
+#' @keywords internal
 findTransitiveDependents <- function(dbPath, cohort_ids) {
   cohort_ids <- as.integer(cohort_ids)
 

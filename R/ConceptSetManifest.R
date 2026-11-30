@@ -138,6 +138,93 @@ ConceptSetManifest <- R6::R6Class(
       invisible(NULL)
     },
 
+    # Every concept-set JSON on disk with no registered row behind it. Shared
+    # by syncManifest() (reports) and cleanupOrphans() (deletes), so the two
+    # can never disagree about the set. Lockstep with
+    # CohortManifest$find_orphan_files().
+    find_orphan_files = function() {
+      on_disk <- manifest_input_files(fs::path(private$.manifestDir, "json"), "json")
+
+      conn <- private$safe_connect()
+      on.exit(DBI::dbDisconnect(conn))
+
+      rows <- DBI::dbGetQuery(
+        conn,
+        "SELECT file_path FROM concept_set_manifest WHERE status = 'active'"
+      )
+
+      if (nrow(rows) == 0) {
+        return(on_disk)
+      }
+
+      registered <- vapply(
+        rows$file_path,
+        function(p) as.character(private$resolve_file_path(p)),
+        character(1)
+      )
+
+      orphans <- on_disk[!(on_disk %in% registered)]
+      return(orphans)
+    },
+
+    # Report files with no row, naming all three remedies.
+    report_orphan_files = function(orphaned_files) {
+      cli::cli_alert_warning(
+        "{length(orphaned_files)} unregistered file(s) in {.path inputs/conceptSets/json/}:"
+      )
+
+      for (f in utils::head(orphaned_files, 5)) {
+        cli::cli_bullets(c("!" = "{fs::path_rel(f, start = private$.projectRoot)}"))
+      }
+
+      if (length(orphaned_files) > 5) {
+        cli::cli_bullets(c("!" = "... and {length(orphaned_files) - 5} more"))
+      }
+
+      cli::cli_bullets(c(
+        "i" = "These are not part of the study -- nothing hashes or exports them.",
+        "i" = "To include one, register it with {.code addConceptSetFile()}.",
+        "i" = "If it is builder support material, move it into a subfolder.",
+        "i" = "To delete them all, call {.code $cleanupOrphans()}."
+      ))
+
+      return(invisible(orphaned_files))
+    },
+
+    # Delete files with no row, returning result rows and the paths actually
+    # removed. Lockstep with CohortManifest$remove_orphan_files().
+    remove_orphan_files = function(orphaned_files) {
+      cli::cli_rule("Removing {length(orphaned_files)} unregistered file(s) from disk")
+
+      rows <- list()
+      removed_paths <- character(0)
+
+      for (f in orphaned_files) {
+        f_rel <- fs::path_rel(f, start = private$.projectRoot)
+        deleted <- tryCatch({
+          fs::file_delete(f)
+          cli::cli_alert_success("Deleted unregistered file: {f_rel}")
+          TRUE
+        }, error = function(e) {
+          cli::cli_alert_warning("Could not delete unregistered file {f_rel}: {e$message}")
+          FALSE
+        })
+
+        if (deleted) {
+          removed_paths <- c(removed_paths, as.character(f))
+          rows[[length(rows) + 1L]] <- data.frame(
+            id = NA_integer_,
+            label = as.character(fs::path_ext_remove(fs::path_file(f_rel))),
+            action = "auto_removed_orphan",
+            stringsAsFactors = FALSE
+          )
+        }
+      }
+
+      ll <- list(rows = rows, paths = removed_paths)
+      return(ll)
+    },
+
     # Find the active concept set registered with this ATLAS id (via the
     # atlasId tag). Returns a one-row data frame (id, label), or zero rows.
     find_active_atlas_registration = function(atlasId) {
@@ -2759,6 +2846,49 @@ ConceptSetManifest <- R6::R6Class(
       invisible(check_atlas_changes)
     },
 
+    #' @description Delete concept-set files that have no manifest row
+    #'
+    #' @details
+    #' The mirror of \code{cleanupMissing()}: that repairs rows with no file,
+    #' this removes files with no row. \code{syncManifest()} reports them but
+    #' does not delete them -- a file with no row is inert, so the invariant
+    #' does not need enforcing by destruction. Only the top level of
+    #' \code{json/} is considered; anything nested is support material.
+    #'
+    #' @param confirm Logical. If FALSE (default), list the files and ask for
+    #'   confirmation. Pass TRUE to skip the prompt in automation.
+    #'
+    #' @return Invisible character vector of the paths removed.
+    cleanupOrphans = function(confirm = FALSE) {
+      checkmate::assert_flag(confirm)
+
+      orphaned_files <- private$find_orphan_files()
+
+      if (length(orphaned_files) == 0) {
+        cli::cli_alert_success("No unregistered files to clean up")
+        return(invisible(character(0)))
+      }
+
+      if (!confirm) {
+        cli::cli_alert_warning(
+          "This will permanently delete {length(orphaned_files)} unregistered file(s):"
+        )
+        for (f in orphaned_files) {
+          cli::cli_bullets(c("!" = "{fs::path_rel(f, start = private$.projectRoot)}"))
+        }
+        response <- readline("Type 'yes' to confirm: ")
+        if (!grepl("^yes$", trimws(tolower(response)))) {
+          cli::cli_alert_info("Cancelled -- nothing was deleted")
+          return(invisible(character(0)))
+        }
+      }
+
+      removal <- private$remove_orphan_files(orphaned_files)
+
+      cli::cli_alert_success("Removed {length(removal$paths)} unregistered file(s)")
+      return(invisible(removal$paths))
+    },
+
     #' @description Clean up missing concept sets from manifest
     #'
     #' @param keep_trace Logical. If TRUE, marks missing as deleted with timestamp (soft delete).
@@ -2815,14 +2945,16 @@ ConceptSetManifest <- R6::R6Class(
     #' rewrite legacy stored paths to the current repo-root-relative form, run
     #' \code{normalizeConceptSetManifestPaths()} once.
     #'
-    #' @param strict_mode Logical. If TRUE (default), automatically removes orphaned files found
-    #'   on disk. If FALSE, only warns about them without deletion. Default: TRUE.
+    #' @param orphanAction Character. What to do about concept-set files that have
+    #'   no manifest row. \code{"warn"} (the default) reports them and leaves them
+    #'   alone; \code{"remove"} deletes them. Prefer \code{$cleanupOrphans()}.
+    #'   Only the top level of \code{json/} is scanned.
     #'
     #' @return Data frame with columns: id, label, action
     #'   (\code{"hash_updated"}, \code{"missing_flagged"}, \code{"unchanged"}, or
     #'    \code{"auto_removed_orphan"}).
-    syncManifest = function(strict_mode = TRUE) {
-      checkmate::assert_flag(strict_mode)
+    syncManifest = function(orphanAction = c("warn", "remove")) {
+      orphanAction <- match.arg(orphanAction)
       
       concept_sets_folder <- private$.manifestDir
 
@@ -2838,7 +2970,7 @@ ConceptSetManifest <- R6::R6Class(
         conn,
         "SELECT id, label, category, tags, file_path, hash, status
          FROM concept_set_manifest
-         WHERE status IN ('active', 'deleted')"
+         WHERE status = 'active'"
       )
 
       # Resolved-absolute form of every stored path, so disk/DB comparisons are
@@ -2924,44 +3056,20 @@ ConceptSetManifest <- R6::R6Class(
       }
 
       # ── Step 2: Auto-remove orphaned files not in manifest ──────────────────
+      # A row with no file is broken; a file with no row is inert. Report by
+      # default, remove only when asked. Lockstep with
+      # CohortManifest$syncManifest().
       orphaned_files <- on_disk[!(on_disk %in% db_resolved)]
 
       if (length(orphaned_files) > 0) {
-        if (strict_mode) {
-          cli::cli_rule("Removing {length(orphaned_files)} orphaned file(s) from disk")
-          
-          for (f in orphaned_files) {
-            f_rel <- fs::path_rel(f, start = private$.projectRoot)
-            tryCatch({
-              # fs::file_delete() throws where unlink() only returns a status
-              # code, so this tryCatch can finally fire.
-              fs::file_delete(f)
-              cli::cli_alert_success("Deleted orphaned file: {f_rel}")
-              result_rows[[length(result_rows) + 1L]] <- data.frame(
-                id = NA_integer_,
-                label = as.character(fs::path_ext_remove(fs::path_file(f_rel))),
-                action = "auto_removed_orphan",
-                stringsAsFactors = FALSE
-              )
-            }, error = function(e) {
-              cli::cli_alert_warning("Could not delete orphaned file {f_rel}: {e$message}")
-            })
-          }
+        if (identical(orphanAction, "remove")) {
+          removal <- private$remove_orphan_files(orphaned_files)
+          result_rows <- c(result_rows, removal$rows)
         } else {
-          # Warn-only mode (for testing or audit trails)
-          cli::cli_alert_warning("{length(orphaned_files)} orphaned file(s) on disk not in manifest:")
-          for (f in utils::head(orphaned_files, 5)) {
-            f_rel <- fs::path_rel(f)
-            cli::cli_bullets(c("!" = "{f_rel}"))
-          }
-          if (length(orphaned_files) > 5) {
-            cli::cli_bullets(c("!" = "... and {length(orphaned_files) - 5} more"))
-          }
-          cli::cli_alert_info("Set {.code strict_mode = TRUE} to auto-remove these files.")
+          private$report_orphan_files(orphaned_files)
         }
       }
 
-      # ── Summary ──────────────────────────────────────────────────────────────
       if (length(result_rows) == 0) {
         results <- data.frame(
           id     = integer(),

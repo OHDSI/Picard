@@ -2,6 +2,44 @@
 
 ## Breaking Changes
 
+- `syncManifest()` no longer deletes unregistered files, and
+  `loadCohortManifest()` / `loadConceptSetManifest()` no longer force it to
+  (#166). Loading a manifest is a read, and it was `unlink()`ing every
+  unregistered `.json` under `json/` and `.sql` under `sql/` — on the
+  most-called function in the package, with both loaders hardcoding
+  `strict_mode = TRUE` so a caller could not soften it without turning sync off
+  altogether. A file with no row is **inert**: nothing hashes, generates or
+  exports it, so the 1 row = 1 file invariant binds rows, not files, and does
+  not need enforcing by destruction. `strict_mode` is replaced by
+  `orphanAction = c("warn", "remove")`, defaulting to `"warn"`, and both loaders
+  pass the caller's choice through.
+- New `$cleanupOrphans()` on both manifest classes, the mirror of the existing
+  `$cleanupMissing()`: that repairs rows with no file, this removes files with no
+  row. Deletion is now something you call rather than something a load does on
+  your behalf. It prompts for confirmation unless `confirm = TRUE`, and returns
+  the paths it actually removed.
+- Orphan detection no longer recurses into subfolders. Registered definitions are
+  always written flat into `json/`, `sql/` or `derived/`, so a nested path is by
+  construction not a manifest file — it is builder support material. This is what
+  destroyed `inputs/cohorts/sql/src/helpers.sql` on a bare `loadCohortManifest()`
+  while `sql/src/helpers.R` survived purely because `.R` is not a definition
+  extension. Subfolders are now neither reported nor touched, the same way
+  `inputs/cohorts/R/src/` sits outside the builder-script check.
+- `syncManifest()` now reconciles **all ten** cohort types rather than three. The
+  disk glob covered `json/` and `sql/` while the row query covered `circe`,
+  `custom` and `custom_derived`, so the seven builder-generated types (`subset`,
+  `union`, `complement`, `composite`, `oprior`, `tprior`, `censor`) and the whole
+  `derived/` folder were invisible in both directions: a deleted generated file
+  left its row `active` and absent from the results, and a stale generated file
+  was never reported. Both lists now derive from one declaration, so they cannot
+  drift. **Existing repos may see new `missing_flagged` or `hash_updated` results
+  on the first load.**
+- `syncManifest()` ignores rows with `status = 'deleted'` or `'purged'`. They were
+  being rehashed and reported as `hash_updated` beside live cohorts, and their
+  stored paths counted as registered — which hid the case that most needs
+  reporting: a file left behind when `deleteCohort()` removed the row but failed
+  to remove the file.
+
 - `resetCohortManifest(scope = "derived")` is **removed**, replaced by
   `CohortManifest$clearDerivedCohorts()` (#173). Clearing the derived tier is an
   authoring-loop action run repeatedly while iterating on build parameters; it

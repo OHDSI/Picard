@@ -12,7 +12,7 @@ Supersedes `manifest_class_review.md` and `notes_v1_pathway.md`.
 
 **How to read it.** The two tables below are the index. **§1–§6** describe how the code
 works today, with file:line references — the implementation reference. **§5.1** withdraws a wrong finding; **§6.1** is the one major open
-decision; **§6.2** proposes splitting `resetCohortManifest()`; **§6.3** records the #167 outcome and **§6.4** the #121 identity decision. **§7** records Katy's review input, **§8** is the issue map, **§9** the
+decision; **§6.2** proposes splitting `resetCohortManifest()`; **§6.3** records the #167 outcome and **§6.4** the #121 identity decision; **§6.5** the `syncManifest()` refactor and #166. **§7** records Katy's review input, **§8** is the issue map, **§9** the
 priority list to work from now, **§10** the full dependency graph. Decisions and open
 questions are up front.
 
@@ -52,20 +52,22 @@ real work and needs nothing from anybody. **#121 is done** — §6.4.
 | **M7** | Generated vs staged file writes | Generated content uses `readr::write_lines()` (always LF); staged content is a **byte-exact `fs::file_copy()`**. Base `writeLines()` emitted CRLF on Windows, so one cohort hashed differently per platform |
 | **M8** | Input-builder workflow (#163) | **Settled in exec D11**, not here: `skipInputBuilders` removed, both manifests scaffolded by `initUlyssesRepo()`, init functions made quiet-idempotent. ⚠️ **Verify mode is contested** — Katy objects (§7); treat it as open |
 | **M9** | Script evaluation (#162) | **Settled in exec D12**: the pipeline never uses `globalenv()`; one child env per script |
+| **M11** | What an unregistered file means | **Not a defect, so not deleted.** A row with no file is broken — it claims an input that is not there. A file with no row is *inert*: never hashed, never generated, never exported, so nothing needs enforcing. `syncManifest()` reports it; `cleanupOrphans()` removes it only when called. The 1 row = 1 file invariant binds rows, not files. §6.5 |
+| **M12** | Where the manifest's files live | **Top level of `json/`, `sql/`, `derived/` only.** Registered destinations are always flat (`fs::path(dir, label_filename, ext)`), so a nested path is by construction *not* a manifest file — it is builder support material. The orphan glob therefore goes **non-recursive**, which is a correct description of scope rather than an ignore convention. §6.5 |
 | **M10** | What identifies a manifest row | **`label`, uniformly.** `atlasId` is an **API locator**, meaningful only on the ATLAS route and absent everywhere else — it is never promoted to an identity. #121's rename works by consulting it *only* when the label lookup misses and the caller passed `stopIfExists = FALSE`. §6.4 |
 
 ### Still outstanding
 
 | | Needs |
 |---|---|
-| **#166** — the default | warn-only, or mode-aware per exec D7's two lanes. **Blocks 0.0.9's next step.** Also narrow the orphan glob so `sql/` subfolders are safe |
+| ~~**#166** — the default~~ | **decided: warn-only** (M11), with deletion moved to an explicit `cleanupOrphans()`. Glob goes non-recursive rather than gaining an ignore list. §6.5 |
 | **#163** — verify mode | **Reopened by Katy's objection** (§7). Exec D11 made it default-on in the release lane; Katy wants to edit builders and re-run in one pass |
 | **#163** — script organization | #46 closed *into* #163: is the builder set a fixed six, or analyst-organized? Changes the shape of the code, not just a default. Together with verify mode this makes #163 **the strategic blocker** — see §9 |
 | **#144** — four questions | ~~scalar vs. array~~ **answered: a list** (Katy, #144, 2026-10-09 — see §7). Still open: whether concept sets get both fields; whether a `databaseId` change is definition or metadata; `displayName` uniqueness; whether concept sets are gated at all |
 | **#144** — the `databaseId` meaning | picard already uses the name for two different things (`databaseName` value vs. config-block name). Recommend **config block name**, which needs `configBlock` plumbed onto `ExecutionSettings` |
 | **#144 vs #153** | `databaseId` should ultimately be a foreign key into #153's Database class. Either accept that #144 ships a field #153 reshapes, or pull #153 forward |
 | **#165 H2** | Is `.fileHash == .sqlHash` for `.sql` cohorts intended collapse or accident? A decision, not code |
-| **#160** — unknown types | Must a manifest open when it references a `cohort_type` whose package is not installed? Determines whether the registry lookup is an assertion or a lookup-with-fallback |
+| **#160** — unknown types | Must a manifest open when it references a `cohort_type` whose package is not installed? Determines whether the registry lookup is an assertion or a lookup-with-fallback. ⚠️ **Not only about opening**: an undeclared type also makes `syncManifest()` treat its files as orphans — §6.5's *#160 seam* |
 | **#157** — stamp mechanism | `PRAGMA user_version` as the branch driver plus a `picard_meta` row for provenance is the recommendation |
 
 ---
@@ -898,6 +900,163 @@ call sites in `test-ConceptSetManifest-management.R` still use the Capr fixture.
 concept-set behaviour tested only through it is untested wherever Capr is absent — which,
 with no CI running R CMD check, means untested everywhere but a developer's own machine.
 New concept-set tests should prefer the Capr-free helper.
+
+---
+
+## 6.5 `syncManifest()` — the three-step refactor (#166)
+
+`syncManifest()` enforces **1 row = 1 file** between the SQLite manifest and
+`inputs/cohorts/`. The invariant is right; three things about the implementation
+are not. Split into three steps so each is independently reviewable and
+revertable.
+
+### What was wrong
+
+| | |
+|---|---|
+| **Destructive by default on a read** | `loadCohortManifest()` hardcodes `strict_mode = TRUE` (`manifest_helpers.R:563`, and `:1269` for concept sets), so loading a manifest `unlink()`s every unregistered `.json`/`.sql`. The recursive glob reached subfolders, so `sql/src/helpers.sql` and `sql/scratch/wip.sql` went too — measured, four planted files destroyed by a bare `loadCohortManifest()`. Only `helpers.R` survived, and only because `.R` is not in the glob |
+| **Blind to 7 of 10 cohort types** | the disk glob covered `json/` + `sql/`; the row query covered `circe`, `custom`, `custom_derived`. The seven builder-generated types and the whole `derived/` folder were invisible **in both directions**: a deleted derived file left the row `active`, absent from the results entirely, and a stale derived artifact was never reported |
+| **Old base-R throughout** | 10 base-R file/path calls against 4 `fs`, five `rbind(results, data.frame(...))` appends in loops, and a double search in the in-memory update |
+
+### Step 1 — `fs` conversion and code hygiene (**done**, behaviour-preserving)
+
+Both classes. New shared `manifest_input_files()` (`manifest_helpers.R`) replaces
+the `dir.exists()` + `list.files()` pairs; `fs::file_exists()`,
+`fs::file_delete()`, `fs::path_ext_remove(fs::path_file())` replace their base
+equivalents; the `path_norm(path_abs(...))` post-step and the `on_disk <- c()`
+accumulator disappear because `fs::dir_ls()` already returns normalized absolute
+paths. Plus three fixes: `fs::path_rel()` anchored to `private$.projectRoot`
+(it defaulted to the working directory, so every orphan message and the `label`
+in the results frame were wrong from anywhere but the repo root), one
+`dplyr::bind_rows()` instead of five in-loop `rbind`s, and a single
+`which(vapply(...))` instead of a walk followed by a re-index. Suite unchanged
+at 939/0/39.
+
+Two deliberate non-conversions: the `fs::dir_exists()` guard **stays**, because
+`fs::dir_ls()` warns on a missing directory even with `fail = FALSE` where
+`list.files()` was silent — and a study with no SQL cohorts has no `sql/` folder.
+And `type = "file"` is a small behavioural *improvement*: a directory named
+`foo.json` was previously an orphan candidate that `unlink()` then silently
+failed to remove.
+
+**The transaction was dropped from this step, with cause.** Wrapping step 1's row
+loop in `DBI::dbWithTransaction()` deadlocks: `findTransitiveDependents()` and
+`cascadeStaleDownstream()` open their **own** connections by path
+(`manifest_helpers.R:1838`, `:1905`) and are called from inside that loop, so the
+nested write hits `database is locked` — reproduced, not inferred. Fixing it
+means threading a connection through both helpers across seven call sites; that
+is its own issue, drafted but unfiled.
+
+### Step 2 — one declaration, both lists exhaustive
+
+The glob and the `cohort_type` filter are two hand-maintained lists 20 lines
+apart that must agree. Replace them with one table pairing every `cohort_type`
+to the folder and extension it is written to — `circe` → `json/*.json`,
+`custom` → `sql/*.sql`, the other eight → `derived/*.sql` — and derive both
+lists from it. Consistency by construction, and the natural home for #160's
+registry to own.
+
+**The two lists must widen together.** Adding `derived/` to the glob alone makes
+every builder-generated file a file-with-no-row, which under `strict_mode = TRUE`
+is a mass deletion of files the manifest has rows for. `showStep2Hazard()` in the
+walkthrough script prints exactly that set.
+
+Verified safe first: all six write sites in `CohortManifest.R` pair every write
+into `inputs/` with a row insert or upsert; the two unpaired writes go to
+`tempfile()` and to an already-registered file. `buildStratifiedCohorts()` writes
+*n* files but upserts *n* rows (6 rows / 6 files / zero orphans when run), and its
+SQL template comes from `system.file()`, not the repo.
+
+Concept sets need none of this: one folder, no type column, so their lists are
+already exhaustive.
+
+#### The #160 seam — and the trap in it
+
+Under #160 the **seven builder-generated types move to an extension package**
+(`subset`, `union`, `complement`, `composite`, `oprior`, `tprior`, `censor`),
+leaving `circe`, `custom` and `custom_derived` in core. #160's registry has to
+contribute the moved rows back into this table.
+
+**If it does not, sync reacquires this bug and escalates it.** The failure is
+specific: all seven render into `derived/`, which core still globs because
+`custom_derived` lives there too. So an absent extension drops those types from
+the *row* side while the *disk* side keeps listing their folder — and every file
+those cohorts own becomes a file-with-no-row. Reported under
+`orphanAction = "warn"`; **deleted** under `"remove"`.
+
+Simulated against a real manifest (core three declared, `derived/` still
+globbed):
+
+```
+ℹ declared types: circe, custom, custom_derived
+ℹ derived/ still globbed: TRUE
+! derived/derived_union.sql - HAS A ROW -> deleted under orphanAction='remove'
+```
+
+It is the same "widen one list only" hazard that makes the glob and the filter a
+matched pair, except triggered by a package **not being installed** rather than
+by a code change. So #160's open question — must a manifest open when it
+references a `cohort_type` whose package is absent? — is not only about opening
+the manifest. Answering *"yes, degrade gracefully"* without also teaching sync to
+leave undeclared types alone converts a missing dependency into data loss.
+
+**Rule for whoever implements #160:** an undeclared `cohort_type` must make sync
+treat its folder as **out of scope**, never treat its files as orphans. Recorded
+in the comment above `manifest_cohort_layout()`.
+
+### Step 3 — warn by default, deletion becomes a verb
+
+1. **Extract `cleanupOrphans()`** onto both classes, mirroring the existing
+   `cleanupMissing()` (`CohortManifest.R:6591`, `ConceptSetManifest.R:2768`) —
+   one repairs rows with no file, the other files with no row. The code already
+   exists as `syncManifest()`'s strict branch, so this is net *less* code: one
+   path instead of two, and `syncManifest()` becomes a pure reporter.
+2. **`orphanAction = c("warn", "remove")`** replacing `strict_mode`, threaded
+   through both loaders instead of hardcoded. `"remove"` stays for automation but
+   is not the advertised route — pointing the warning at a flag on a *read* would
+   re-create the conflation this is undoing.
+3. **Rewrite the hint.** It currently ends *"Set `strict_mode = TRUE` to
+   auto-remove these files"*, which as a default-path message is advice to
+   destroy your own work. An orphan has **three** remedies and only the analyst
+   knows which: register it, move it into a subfolder, or delete it. Name all
+   three.
+4. **Glob non-recursive** (M12).
+5. **Filter to live statuses** — `('active', 'stale')` for cohorts, `('active')`
+   for concept sets. See below.
+6. **Docs.** Four places currently assert the opposite and all need changing:
+   `vignettes/loading_inputs.Rmd:180` ("treated as an orphan and deleted"), its
+   generated twin `inst/agent/04-loading-inputs.md:175`, and both ATLAS import
+   templates (`inst/templates/loadScript_cohorts_importAtlas.R:120`,
+   `loadScript_conceptSets_importAtlas.R:119`). `NEWS.md:221` records the old
+   behaviour as a feature. Vignette-first, then regenerate.
+
+### The deleted-row case, resolved
+
+Not a cohort/concept-set divergence — that reading was wrong. The cohort query
+has no `status` filter and the concept-set one says
+`status IN ('active', 'deleted')`, but `purged` is written only by
+`cleanCohortTable()`, which is cohort-only, so both queries include **every row
+in their table**. One question, both classes.
+
+Measured: a row soft-deleted with its file left on disk gets **rehashed and
+`UPDATE`d** on every sync and reported as `hash_updated` beside live cohorts —
+and its path counts as registered, so the file is **never** reported as an
+orphan. That hides precisely the case that most needs reporting: `deleteCohort()`
+removes the file *before* soft-deleting the row and only warns if the removal
+fails (`CohortManifest.R:5985`), so a failed delete leaves exactly this state,
+and the mechanism that would tell you is blinded by the very row that was
+supposed to be gone. The same ordering hazard as #177, seen from the other side.
+
+Hence step 3.5. Under M11 the consequence is only that the leftover is
+*reported*, which is why this stopped being a difficult decision.
+
+### Note on ordering
+
+Step 3 landing before (or with) step 2 is the safer sequence: widening the glob
+while `strict_mode = TRUE` is still the default means stale `derived/` artifacts
+in existing repos are deleted on the next load. They are genuinely garbage and
+deleting them is the intended semantics, but it is a surprise arriving as a side
+effect of an upgrade.
 
 ---
 

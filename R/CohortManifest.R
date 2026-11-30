@@ -592,6 +592,107 @@ CohortManifest <- R6::R6Class(
       }
     },
 
+    # Every definition file on disk with no registered row behind it.
+    # Shared by syncManifest() (which reports them) and cleanupOrphans()
+    # (which deletes them), so the two can never disagree about the set.
+    find_orphan_files = function() {
+      layout <- manifest_cohort_layout()
+      on_disk <- manifest_layout_files(private$.manifestDir, layout)
+
+      conn <- private$safe_connect()
+      on.exit(DBI::dbDisconnect(conn))
+
+      placeholders <- paste(rep("?", nrow(layout)), collapse = ", ")
+      rows <- DBI::dbGetQuery(
+        conn,
+        paste0(
+          "SELECT file_path FROM cohort_manifest",
+          " WHERE cohort_type IN (", placeholders, ")",
+          " AND status IN ('active', 'stale')"
+        ),
+        as.list(layout$cohort_type)
+      )
+
+      if (nrow(rows) == 0) {
+        return(on_disk)
+      }
+
+      registered <- vapply(
+        rows$file_path,
+        function(p) as.character(private$resolve_path(p)),
+        character(1)
+      )
+
+      orphans <- on_disk[!(on_disk %in% registered)]
+      return(orphans)
+    },
+
+    # Report files with no row, naming all three remedies. Which one applies
+    # depends on what the file actually is, and only the analyst knows that:
+    # it may be a definition they meant to register, builder support material
+    # that belongs in a subfolder, or genuine leftover.
+    report_orphan_files = function(orphaned_files) {
+      cli::cli_alert_warning(
+        "{length(orphaned_files)} unregistered file(s) in the manifest's definition folders:"
+      )
+
+      for (f in utils::head(orphaned_files, 5)) {
+        cli::cli_bullets(c("!" = "{fs::path_rel(f, start = private$.projectRoot)}"))
+      }
+
+      if (length(orphaned_files) > 5) {
+        cli::cli_bullets(c("!" = "... and {length(orphaned_files) - 5} more"))
+      }
+
+      cli::cli_bullets(c(
+        "i" = "These are not part of the study -- nothing hashes, generates or exports them.",
+        "i" = "To include one, register it with {.code addSqlCohort()} / {.code addCirceCohort()}.",
+        "i" = "If it is builder support material, move it into a subfolder (e.g. {.path sql/src/}).",
+        "i" = "To delete them all, call {.code $cleanupOrphans()}."
+      ))
+
+      return(invisible(orphaned_files))
+    },
+
+    # Delete files with no row. Returns both the result rows (so
+    # syncManifest(orphanAction = "remove") and cleanupOrphans() report the same
+    # `auto_removed_orphan` action) and the paths actually removed -- tracked
+    # explicitly rather than inferred from a count, since a deletion in the
+    # middle of the set can fail while later ones succeed.
+    remove_orphan_files = function(orphaned_files) {
+      cli::cli_rule("Removing {length(orphaned_files)} unregistered file(s) from disk")
+
+      rows <- list()
+      removed_paths <- character(0)
+
+      for (f in orphaned_files) {
+        f_rel <- fs::path_rel(f, start = private$.projectRoot)
+        deleted <- tryCatch({
+          # fs::file_delete() throws where unlink() only returned a status
+          # code, so this tryCatch can finally fire.
+          fs::file_delete(f)
+          cli::cli_alert_success("Deleted unregistered file: {f_rel}")
+          TRUE
+        }, error = function(e) {
+          cli::cli_alert_warning("Could not delete unregistered file {f_rel}: {e$message}")
+          FALSE
+        })
+
+        if (deleted) {
+          removed_paths <- c(removed_paths, as.character(f))
+          rows[[length(rows) + 1L]] <- data.frame(
+            id = NA_integer_,
+            label = as.character(fs::path_ext_remove(fs::path_file(f_rel))),
+            action = "auto_removed_orphan",
+            stringsAsFactors = FALSE
+          )
+        }
+      }
+
+      ll <- list(rows = rows, paths = removed_paths)
+      return(ll)
+    },
+
     # Validate that parent cohort IDs exist and are registered. A 'stale'
     # parent is a valid parent — it is registered and will be regenerated
     # before its dependents on the next generateCohorts() run.
@@ -5050,16 +5151,24 @@ CohortManifest <- R6::R6Class(
     #' Sync the manifest against cohort files on disk
     #'
     #' @description
-    #' Scans the \code{json/} and \code{sql/} subdirectories of the cohorts folder, reconciles
-    #' them against the SQLite manifest, and updates both the database and the in-memory list:
+    #' Scans the top level of \code{json/}, \code{sql/} and \code{derived/},
+    #' reconciles them against the SQLite manifest, and updates both the database
+    #' and the in-memory list:
     #' \itemize{
-    #'   \item Active manifest records whose file no longer exists are soft-deleted,
+    #'   \item Registered records whose file no longer exists are soft-deleted,
     #'     along with their derived dependents (which cannot generate without the parent).
-    #'   \item Existing files whose SQL hash has changed are updated in the manifest.
-    #'   \item Orphaned files on disk not in manifest are automatically deleted.
+    #'   \item Existing files whose contents have changed are rehashed in the manifest.
+    #'   \item Files with no manifest row are **reported, not deleted** — see
+    #'     \code{orphanAction} and \code{$cleanupOrphans()}.
     #' }
-    #' Only the \code{json/} and \code{sql/} source directories are scanned — derived cohorts
-    #' managed via \code{build*()} methods are not touched.
+    #' The folders scanned and the \code{cohort_type} rows they are compared
+    #' against both come from one declaration, so all ten cohort types are
+    #' reconciled — including the \code{build*()} types, which were previously
+    #' invisible to this method in both directions.
+    #'
+    #' Only the **top level** of those folders is scanned. Registered definitions
+    #' are always written flat, so anything nested is builder support material
+    #' and is neither reported nor touched.
     #'
     #' Stored file paths are resolved against the study repository root before
     #' any disk comparison, and hashes are computed from file contents only, so a
@@ -5069,35 +5178,52 @@ CohortManifest <- R6::R6Class(
     #' \code{normalizeCohortManifestPaths()} once; \code{syncManifest()} does not
     #' do this.
     #'
-    #' @param strict_mode Logical. If TRUE (default), automatically removes orphaned files found
-    #'   on disk. If FALSE, only warns about them without deletion. Default: TRUE.
+    #' @param orphanAction Character. What to do about definition files that have
+    #'   no manifest row. \code{"warn"} (the default) reports them and leaves them
+    #'   alone; \code{"remove"} deletes them. A row with no file is broken — it
+    #'   claims an input that is not there — but a file with no row is inert, so
+    #'   the invariant does not need enforcing by destruction. Prefer
+    #'   \code{$cleanupOrphans()} over re-syncing with \code{"remove"}.
     #'
     #' @return Data frame with columns: id, label, action
     #'   (\code{"hash_updated"}, \code{"missing_flagged"}, \code{"cascade_deleted"},
     #'    \code{"unchanged"}, \code{"auto_removed_orphan"}).
-    syncManifest = function(strict_mode = TRUE) {
-      checkmate::assert_flag(strict_mode)
+    syncManifest = function(orphanAction = c("warn", "remove")) {
+      orphanAction <- match.arg(orphanAction)
       
       cohorts_folder <- private$.manifestDir
 
+      # Both sides of the comparison come from one declaration, so the folders
+      # listed on disk and the cohort_type rows they are compared against cannot
+      # drift apart. Before this they were two hardcoded lists twenty lines
+      # apart covering 3 of 10 types, which left the seven builder-generated
+      # types and all of derived/ unreconciled in both directions.
+      layout <- manifest_cohort_layout()
+
       # Source files currently on disk, as normalized absolute paths.
-      # manifest_input_files() returns them in that form, so the existence
-      # guards and the path_abs()/path_norm() post-step this block used to need
-      # are gone with it.
-      on_disk <- c(
-        manifest_input_files(fs::path(cohorts_folder, "json"), "json"),
-        manifest_input_files(fs::path(cohorts_folder, "sql"), "sql")
-      )
+      on_disk <- manifest_layout_files(cohorts_folder, layout)
 
       # Pull current active source records from the SQLite manifest
       conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
+      # Live rows only. 'deleted' and 'purged' rows were previously included,
+      # which did two wrong things: they reached the hash branch and were
+      # rehashed and reported as `hash_updated` beside live cohorts, and their
+      # stored paths counted as registered -- so a file left behind when
+      # deleteCohort() removed the row but failed to remove the file was
+      # shielded from the orphan report by the very row that was meant to be
+      # gone.
+      placeholders <- paste(rep("?", nrow(layout)), collapse = ", ")
       db_records <- DBI::dbGetQuery(
         conn,
-        "SELECT id, label, category, tags, file_path, hash, source_type, cohort_type, status
-         FROM cohort_manifest
-        WHERE cohort_type IN ('circe', 'custom', 'custom_derived')"
+        paste0(
+          "SELECT id, label, category, tags, file_path, hash, source_type, cohort_type, status
+             FROM cohort_manifest
+            WHERE cohort_type IN (", placeholders, ")
+              AND status IN ('active', 'stale')"
+        ),
+        as.list(layout$cohort_type)
       )
 
       # Resolved-absolute form of every stored path, so disk/DB comparisons are
@@ -5234,41 +5360,21 @@ CohortManifest <- R6::R6Class(
         })
       }
 
-      # ── Step 2: Auto-remove orphaned files not in manifest ──────────────────
+      # ── Step 2: report files with no row ────────────────────────────────────
+      #
+      # A row with no file is broken -- it claims an input that is not there.
+      # A file with no row is *inert*: nothing hashes, generates or exports it.
+      # So this reports by default and only removes when asked. Removal is a
+      # named action (cleanupOrphans()) rather than something a read does on
+      # the caller's behalf.
       orphaned_files <- on_disk[!(on_disk %in% db_resolved)]
 
       if (length(orphaned_files) > 0) {
-        if (strict_mode) {
-          cli::cli_rule("Removing {length(orphaned_files)} orphaned file(s) from disk")
-          
-          for (f in orphaned_files) {
-            f_rel <- fs::path_rel(f, start = private$.projectRoot)
-            tryCatch({
-              # fs::file_delete() throws where unlink() only returns a status
-              # code, so this tryCatch can finally fire.
-              fs::file_delete(f)
-              cli::cli_alert_success("Deleted orphaned file: {f_rel}")
-              result_rows[[length(result_rows) + 1L]] <- data.frame(
-                id = NA_integer_,
-                label = as.character(fs::path_ext_remove(fs::path_file(f_rel))),
-                action = "auto_removed_orphan",
-                stringsAsFactors = FALSE
-              )
-            }, error = function(e) {
-              cli::cli_alert_warning("Could not delete orphaned file {f_rel}: {e$message}")
-            })
-          }
+        if (identical(orphanAction, "remove")) {
+          removal <- private$remove_orphan_files(orphaned_files)
+          result_rows <- c(result_rows, removal$rows)
         } else {
-          # Warn-only mode (for testing or audit trails)
-          cli::cli_alert_warning("{length(orphaned_files)} orphaned file(s) on disk not in manifest:")
-          for (f in utils::head(orphaned_files, 5)) {
-            f_rel <- fs::path_rel(f, start = private$.projectRoot)
-            cli::cli_bullets(c("!" = "{f_rel}"))
-          }
-          if (length(orphaned_files) > 5) {
-            cli::cli_bullets(c("!" = "... and {length(orphaned_files) - 5} more"))
-          }
-          cli::cli_alert_info("Set {.code strict_mode = TRUE} to auto-remove these files.")
+          private$report_orphan_files(orphaned_files)
         }
       }
 
@@ -6585,6 +6691,57 @@ CohortManifest <- R6::R6Class(
       cli::cli_alert_success("Built censor cohort {cohort_id}: {label}")
       invisible(cohort_id)
     },
+    #' @description Delete definition files that have no manifest row
+    #'
+    #' @details
+    #' The mirror of \code{cleanupMissing()}: that repairs rows with no file,
+    #' this removes files with no row.
+    #'
+    #' \code{syncManifest()} reports unregistered files but does not delete
+    #' them, because a file with no row is inert -- nothing hashes, generates or
+    #' exports it -- so the 1 row = 1 file invariant does not need enforcing by
+    #' destruction. Deletion is therefore something you call, not something a
+    #' load does on your behalf.
+    #'
+    #' Only the top level of \code{json/}, \code{sql/} and \code{derived/} is
+    #' considered. Registered definitions are always written flat into those
+    #' folders, so anything nested is builder support material and out of scope.
+    #'
+    #' @param confirm Logical. If FALSE (default) the files to be deleted are
+    #'   listed and confirmation is requested. Pass TRUE to skip the prompt in
+    #'   automation.
+    #'
+    #' @return Invisible character vector of the paths removed.
+    cleanupOrphans = function(confirm = FALSE) {
+      checkmate::assert_flag(confirm)
+
+      orphaned_files <- private$find_orphan_files()
+
+      if (length(orphaned_files) == 0) {
+        cli::cli_alert_success("No unregistered files to clean up")
+        return(invisible(character(0)))
+      }
+
+      if (!confirm) {
+        cli::cli_alert_warning(
+          "This will permanently delete {length(orphaned_files)} unregistered file(s):"
+        )
+        for (f in orphaned_files) {
+          cli::cli_bullets(c("!" = "{fs::path_rel(f, start = private$.projectRoot)}"))
+        }
+        response <- readline("Type 'yes' to confirm: ")
+        if (!grepl("^yes$", trimws(tolower(response)))) {
+          cli::cli_alert_info("Cancelled -- nothing was deleted")
+          return(invisible(character(0)))
+        }
+      }
+
+      removal <- private$remove_orphan_files(orphaned_files)
+
+      cli::cli_alert_success("Removed {length(removal$paths)} unregistered file(s)")
+      return(invisible(removal$paths))
+    },
+
     #' @description clean up missing files from manifest
     #' @param keep_trace Logical. soft delete with trace
     #' @return Invisibly returns NULL. Displays summary of cleanup actions.

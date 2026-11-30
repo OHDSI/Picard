@@ -57,6 +57,12 @@ This method updates ATLAS concept sets that have changed in the remote repositor
 Use \code{checkAtlasConceptSets()} first to identify which concept sets have changed, then call
 this method to apply updates.
 
+The mirror of \code{cleanupMissing()}: that repairs rows with no file,
+this removes files with no row. \code{syncManifest()} reports them but
+does not delete them -- a file with no row is inert, so the invariant
+does not need enforcing by destruction. Only the top level of
+\code{json/} is considered; anything nested is support material.
+
 \strong{Requirements:}
 \itemize{
 \item ExecutionSettings must be initialized with a valid database connection
@@ -207,6 +213,7 @@ by finding the reverse mapping relationship. For each concept set:
     \item \href{#method-ConceptSetManifest-bulkModifyTagValue}{\code{ConceptSetManifest$bulkModifyTagValue()}}
     \item \href{#method-ConceptSetManifest-checkAtlasConceptSets}{\code{ConceptSetManifest$checkAtlasConceptSets()}}
     \item \href{#method-ConceptSetManifest-updateAtlasConceptSets}{\code{ConceptSetManifest$updateAtlasConceptSets()}}
+    \item \href{#method-ConceptSetManifest-cleanupOrphans}{\code{ConceptSetManifest$cleanupOrphans()}}
     \item \href{#method-ConceptSetManifest-cleanupMissing}{\code{ConceptSetManifest$cleanupMissing()}}
     \item \href{#method-ConceptSetManifest-syncManifest}{\code{ConceptSetManifest$syncManifest()}}
     \item \href{#method-ConceptSetManifest-grabConceptInfoFromSet}{\code{ConceptSetManifest$grabConceptInfoFromSet()}}
@@ -1452,6 +1459,29 @@ id, label, atlasId, filePath, hasChanged, localHash, remoteHash
 }
 
 \if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-ConceptSetManifest-cleanupOrphans"></a>}}
+\if{latex}{\out{\hypertarget{method-ConceptSetManifest-cleanupOrphans}{}}}
+\subsection{\code{ConceptSetManifest$cleanupOrphans()}}{
+  Delete concept-set files that have no manifest row
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{ConceptSetManifest$cleanupOrphans(confirm = FALSE)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{confirm}}{Logical. If FALSE (default), list the files and ask for
+confirmation. Pass TRUE to skip the prompt in automation.}
+    }
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    Invisible character vector of the paths removed.
+  }
+}
+
+\if{html}{\out{<hr>}}
 \if{html}{\out{<a id="method-ConceptSetManifest-cleanupMissing"></a>}}
 \if{latex}{\out{\hypertarget{method-ConceptSetManifest-cleanupMissing}{}}}
 \subsection{\code{ConceptSetManifest$cleanupMissing()}}{
@@ -1495,14 +1525,16 @@ rewrite legacy stored paths to the current repo-root-relative form, run
 \code{normalizeConceptSetManifestPaths()} once.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
-    \preformatted{ConceptSetManifest$syncManifest(strict_mode = TRUE)}
+    \preformatted{ConceptSetManifest$syncManifest(orphanAction = c("warn", "remove"))}
     \if{html}{\out{</div>}}
   }
   \subsection{Arguments}{
     \if{html}{\out{<div class="arguments">}}
     \describe{
-      \item{\code{strict_mode}}{Logical. If TRUE (default), automatically removes orphaned files found
-on disk. If FALSE, only warns about them without deletion. Default: TRUE.}
+      \item{\code{orphanAction}}{Character. What to do about concept-set files that have
+no manifest row. \code{"warn"} (the default) reports them and leaves them
+alone; \code{"remove"} deletes them. Prefer \code{$cleanupOrphans()}.
+Only the top level of \code{json/} is scanned.}
     }
     \if{html}{\out{</div>}}
   }

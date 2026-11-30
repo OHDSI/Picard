@@ -43,7 +43,7 @@ testthat::test_that("syncManifest removes orphaned sql files", {
   writeLines("SELECT 1;", orphan_file)
   testthat::expect_true(fs::file_exists(orphan_file))
 
-  out <- manifest$syncManifest(strict_mode = TRUE)
+  out <- manifest$syncManifest(orphanAction = "remove")
 
   testthat::expect_true(any(out$action == "auto_removed_orphan"))
   testthat::expect_false(fs::file_exists(orphan_file))
@@ -290,7 +290,7 @@ testthat::test_that("syncManifest cascades deletion of dependents of missing par
   parent <- manifest$queryCohortsByLabel("Capr T2D", matchType = "exact")
   unlink(cm_test_resolve_path(manifest, parent$file_path[[1]]))
 
-  out <- manifest$syncManifest(strict_mode = TRUE)
+  out <- manifest$syncManifest(orphanAction = "remove")
 
   testthat::expect_true(any(out$action == "missing_flagged" & out$label == "Capr T2D"))
   testthat::expect_true(any(out$action == "cascade_deleted" & out$label == "Capr_T2D_or_CKD"))
@@ -1404,7 +1404,7 @@ testthat::test_that("syncManifest ignores a path-convention-only difference", {
 
   withr::with_dir(withr::local_tempdir(), {
     reopened <- CohortManifest$new(dbPath = manifest$getDbPath())
-    out <- reopened$syncManifest(strict_mode = TRUE)
+    out <- reopened$syncManifest(orphanAction = "remove")
     testthat::expect_false("hash_updated" %in% out$action[out$id == circe_id])
   })
 
@@ -1425,7 +1425,7 @@ testthat::test_that("syncManifest still reports hash_updated on a real content c
   disk_path <- fs::path(root, rows$file_path[rows$id == circe_id])
   cat("\n// touched\n", file = disk_path, append = TRUE)
 
-  out <- manifest$syncManifest(strict_mode = TRUE)
+  out <- manifest$syncManifest(orphanAction = "remove")
   testthat::expect_true("hash_updated" %in% out$action[out$id == circe_id])
 })
 
