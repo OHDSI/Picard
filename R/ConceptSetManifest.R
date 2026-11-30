@@ -898,14 +898,35 @@ ConceptSetManifest <- R6::R6Class(
       # Ensure atlasId is always stored in tags for idempotent import matching
       tags$atlasId <- as.integer(atlasId)
 
+      # The label is the manifest's identity, so it is the primary lookup.
       existing_id <- private$find_active_id_by_label(label)
+
+      # Rename: the label moved, but this ATLAS concept set is already
+      # registered. Only consulted on the ATLAS route and only once the caller
+      # has asked for an in-place update, so atlasId stays what it is
+      # everywhere else — an API locator, not an identity. Without this a
+      # relabelled row reached the duplicate guard below and aborted, telling
+      # the caller to re-run under the *old* label (#121).
+      renamed_from <- NA_character_
+      if (is.na(existing_id) && !stopIfExists) {
+        prior <- private$find_active_atlas_registration(atlasId)
+        if (nrow(prior) > 0) {
+          existing_id <- as.integer(prior$id[1])
+          renamed_from <- as.character(prior$label[1])
+        }
+      }
+
       if (!is.na(existing_id)) {
         if (stopIfExists) {
           cli::cli_abort("Label '{label}' is already in use by concept set {existing_id}")
         }
 
         # Upsert path: refresh the registered concept set from ATLAS in place
-        cli::cli_alert_info("Concept set {.val {label}} already exists (ID {existing_id}) — updating from ATLAS in place")
+        if (is.na(renamed_from)) {
+          cli::cli_alert_info("Concept set {.val {label}} already exists (ID {existing_id}) — updating from ATLAS in place")
+        } else {
+          cli::cli_alert_info("ATLAS concept set {atlasId} is registered as {.val {renamed_from}} (ID {existing_id}) — relabelling to {.val {label}} and updating from ATLAS in place")
+        }
 
         conn <- private$safe_connect()
         on.exit(DBI::dbDisconnect(conn))
@@ -940,11 +961,20 @@ ConceptSetManifest <- R6::R6Class(
           error = function(e) cli::cli_abort("Failed to fetch concept set {atlasId} from ATLAS: {e$message}")
         )
 
-        # Refresh metadata regardless of content change
-        new_tags_json <- if (length(tags) > 0) jsonlite::toJSON(tags, auto_unbox = TRUE) else NA_character_
+        # Refresh metadata regardless of content change. The label is passed
+        # too so a rename lands; update_concept_set_def() excludes self from its
+        # uniqueness check, so re-passing an unchanged label is a no-op.
+        if (length(tags) > 0) {
+          new_tags_json <- jsonlite::toJSON(tags, auto_unbox = TRUE)
+        } else {
+          new_tags_json <- NA_character_
+        }
         metadata_changed <- !identical(as.character(category), as.character(existing$category[1])) ||
-          !identical(as.character(new_tags_json), as.character(existing$tags[1]))
-        private$update_concept_set_def(conceptSetId = existing_id, category = category, tags = tags, silent = TRUE)
+          !identical(as.character(new_tags_json), as.character(existing$tags[1])) ||
+          !is.na(renamed_from)
+        private$update_concept_set_def(
+          conceptSetId = existing_id, label = label, category = category, tags = tags, silent = TRUE
+        )
 
         # Write to a temp file first so a failed write cannot clobber the
         # registered JSON, and unchanged definitions leave the file untouched.
@@ -989,12 +1019,14 @@ ConceptSetManifest <- R6::R6Class(
       }
 
       # Guard: the same ATLAS concept set must not be imported twice under
-      # different labels
+      # different labels. Only reachable with stopIfExists = TRUE — the rename
+      # path above handles the relabel case.
       dup <- private$find_active_atlas_registration(atlasId)
       if (nrow(dup) > 0) {
         cli::cli_abort(c(
           "ATLAS concept set {atlasId} is already registered as concept set {dup$id[1]} ({dup$label[1]}).",
-          i = "To update it, call addAtlasConceptSet() with that label and {.code stopIfExists = FALSE}, or run {.code updateAtlasConceptSets()}."
+          i = "To update it in place, re-run with {.code stopIfExists = FALSE}; that also relabels it to {.val {label}} if the label has changed.",
+          i = "{.code updateAtlasConceptSets()} refreshes definitions but never changes a label."
         ))
       }
 
@@ -1090,7 +1122,11 @@ ConceptSetManifest <- R6::R6Class(
 
         # Replace metadata wholesale (matching addAtlasConceptSet): tags not
         # re-supplied here are dropped
-        new_tags_json <- if (length(tags) > 0) jsonlite::toJSON(tags, auto_unbox = TRUE) else NA_character_
+        if (length(tags) > 0) {
+          new_tags_json <- jsonlite::toJSON(tags, auto_unbox = TRUE)
+        } else {
+          new_tags_json <- NA_character_
+        }
         metadata_changed <- !identical(as.character(category), as.character(before$category[1])) ||
           !identical(as.character(new_tags_json), as.character(before$tags[1]))
         private$update_concept_set_def(conceptSetId = existing_id, category = category, tags = tags, silent = TRUE)

@@ -1488,3 +1488,88 @@ testthat::test_that("checkAtlasCohorts and updateAtlasCohorts skip failed fetche
     regexp = "Failed to fetch ATLAS cohort 100"
   )
 })
+
+# --- #121: relabelling an ATLAS-sourced asset on re-import ---------------------
+
+# Testing: an ATLAS cohort whose label changed is updated in place under the new
+# label instead of aborting. Before this, the label lookup missed, execution fell
+# to the atlasId duplicate guard, and the abort told the caller to re-run with
+# the *old* label — so a rename was impossible.
+testthat::test_that("addAtlasCohort relabels a registered ATLAS cohort when stopIfExists = FALSE", {
+  setup <- cm_test_new_manifest("atlas-rename-cohort")
+  manifest <- setup$manifest
+  jsons <- cm_test_atlas_fixture_jsons()
+  conn <- cm_test_fake_atlas_connection(list("100" = jsons$v1))
+
+  suppressMessages(manifest$addAtlasCohort(
+    atlasId = 100L, label = "Old Label", category = "Target", atlasConnection = conn
+  ))
+  before <- manifest$tabulateManifest(filter = "active")
+  testthat::expect_equal(nrow(before), 1L)
+
+  suppressMessages(manifest$addAtlasCohort(
+    atlasId = 100L, label = "New Label", category = "Target",
+    atlasConnection = conn, stopIfExists = FALSE
+  ))
+
+  after <- manifest$tabulateManifest(filter = "active")
+  # relabelled in place: same row, same id, same file — not a second registration
+  testthat::expect_equal(nrow(after), 1L)
+  testthat::expect_equal(as.integer(after$id[1]), as.integer(before$id[1]))
+  testthat::expect_equal(after$label[1], "New Label")
+  testthat::expect_equal(after$file_path[1], before$file_path[1])
+})
+
+# Testing: with stopIfExists = TRUE the duplicate guard still refuses, and its
+# advice now names a route that actually works.
+testthat::test_that("addAtlasCohort still refuses a relabelled re-import when stopIfExists = TRUE", {
+  setup <- cm_test_new_manifest("atlas-rename-cohort-guard")
+  manifest <- setup$manifest
+  jsons <- cm_test_atlas_fixture_jsons()
+  conn <- cm_test_fake_atlas_connection(list("100" = jsons$v1))
+
+  suppressMessages(manifest$addAtlasCohort(
+    atlasId = 100L, label = "Old Label", category = "Target", atlasConnection = conn
+  ))
+
+  err <- tryCatch(
+    suppressMessages(manifest$addAtlasCohort(
+      atlasId = 100L, label = "New Label", category = "Target", atlasConnection = conn
+    )),
+    error = function(e) conditionMessage(e)
+  )
+
+  testthat::expect_match(err, "already registered as cohort 1", fixed = TRUE)
+  testthat::expect_match(err, "stopIfExists = FALSE", fixed = TRUE)
+  # the old advice pointed at updateAtlasCohorts(), which never writes a label
+  testthat::expect_match(err, "never changes a label", fixed = TRUE)
+  testthat::expect_equal(nrow(manifest$tabulateManifest(filter = "active")), 1L)
+})
+
+# Testing: a rename must not hijack a different cohort. When the new label is
+# already taken by another row, the identity guard refuses — the atlasId of the
+# row the label resolves to does not match the one passed.
+testthat::test_that("addAtlasCohort refuses to relabel onto a label another cohort owns", {
+  setup <- cm_test_new_manifest("atlas-rename-cohort-collide")
+  manifest <- setup$manifest
+  jsons <- cm_test_atlas_fixture_jsons()
+  conn <- cm_test_fake_atlas_connection(list("100" = jsons$v1, "200" = jsons$v2))
+
+  suppressMessages(manifest$addAtlasCohort(
+    atlasId = 100L, label = "Cohort A", category = "Target", atlasConnection = conn
+  ))
+  suppressMessages(manifest$addAtlasCohort(
+    atlasId = 200L, label = "Cohort B", category = "Target", atlasConnection = conn
+  ))
+
+  testthat::expect_error(
+    suppressMessages(manifest$addAtlasCohort(
+      atlasId = 100L, label = "Cohort B", category = "Target",
+      atlasConnection = conn, stopIfExists = FALSE
+    )),
+    regexp = "registered as ATLAS id"
+  )
+
+  rows <- manifest$tabulateManifest(filter = "active")
+  testthat::expect_equal(sort(rows$label), c("Cohort A", "Cohort B"))
+})

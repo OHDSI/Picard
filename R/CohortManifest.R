@@ -908,7 +908,11 @@ CohortManifest <- R6::R6Class(
       } else if (!is.na(existing_id)) {
         # Replace metadata wholesale (matching the other upsert routes): tags
         # not re-supplied here are dropped
-        new_tags_json <- if (length(tags) > 0) jsonlite::toJSON(tags, auto_unbox = TRUE) else NA_character_
+        if (length(tags) > 0) {
+          new_tags_json <- jsonlite::toJSON(tags, auto_unbox = TRUE)
+        } else {
+          new_tags_json <- NA_character_
+        }
         metadata_changed <- !identical(as.character(category), as.character(upsert_target$category[1])) ||
           !identical(as.character(new_tags_json), as.character(upsert_target$tags[1]))
         private$update_cohort_def(cohortId = existing_id, category = category, tags = tags, silent = TRUE)
@@ -1793,10 +1797,32 @@ CohortManifest <- R6::R6Class(
       checkmate::assert_flag(stopIfExists)
 
       # Upsert path: refresh the registered cohort from ATLAS in place
+      renamed_from <- NA_character_
       if (!stopIfExists) {
+        # The label is the manifest's identity, so it is the primary lookup.
         existing_id <- private$find_registered_id_by_label(label)
+
+        # Rename: the label moved, but this ATLAS cohort is already registered.
+        # Only consulted on the ATLAS route and only once the caller has asked
+        # for an in-place update, so atlasId stays what it is everywhere else —
+        # an API locator, not an identity. Without this a relabelled row
+        # reached the duplicate guard below and aborted, telling the caller to
+        # re-run under the *old* label (#121). Lockstep with
+        # ConceptSetManifest$addAtlasConceptSet().
+        if (is.na(existing_id)) {
+          prior <- private$find_registered_atlas_registration(atlasId)
+          if (nrow(prior) > 0) {
+            existing_id <- as.integer(prior$id[1])
+            renamed_from <- as.character(prior$label[1])
+          }
+        }
+
         if (!is.na(existing_id)) {
-          cli::cli_alert_info("Cohort {.val {label}} already exists (ID {existing_id}) — updating from ATLAS in place")
+          if (is.na(renamed_from)) {
+            cli::cli_alert_info("Cohort {.val {label}} already exists (ID {existing_id}) — updating from ATLAS in place")
+          } else {
+            cli::cli_alert_info("ATLAS cohort {atlasId} is registered as {.val {renamed_from}} (ID {existing_id}) — relabelling to {.val {label}} and updating from ATLAS in place")
+          }
 
           conn <- private$safe_connect()
           on.exit(DBI::dbDisconnect(conn))
@@ -1841,10 +1867,22 @@ CohortManifest <- R6::R6Class(
 
           # Refresh metadata (category, tags, atlasId) regardless of content change
           tags$atlasId <- as.integer(atlasId)
-          new_tags_json <- if (length(tags) > 0) jsonlite::toJSON(tags, auto_unbox = TRUE) else NA_character_
+
+          if (length(tags) > 0) {
+            new_tags_json <- jsonlite::toJSON(tags, auto_unbox = TRUE)
+          } else {
+            new_tags_json <- NA_character_
+          }
+
           metadata_changed <- !identical(as.character(category), as.character(existing$category[1])) ||
-            !identical(as.character(new_tags_json), as.character(existing$tags[1]))
-          private$update_cohort_def(cohortId = existing_id, category = category, tags = tags, silent = TRUE)
+            !identical(as.character(new_tags_json), as.character(existing$tags[1])) ||
+            !is.na(renamed_from)
+          # The label is passed too so a rename lands; update_cohort_def()
+          # excludes self from its uniqueness check, so re-passing an unchanged
+          # label is a no-op.
+          private$update_cohort_def(
+            cohortId = existing_id, label = label, category = category, tags = tags, silent = TRUE
+          )
 
           # Write to a temp file first so a failed write cannot clobber the
           # registered JSON, and unchanged definitions leave the file untouched.
@@ -1897,12 +1935,14 @@ CohortManifest <- R6::R6Class(
       private$validate_label_unique(label)
 
       # Guard: the same ATLAS cohort must not be imported twice under
-      # different labels
+      # different labels. Only reachable with stopIfExists = TRUE — the rename
+      # path above handles the relabel case.
       dup <- private$find_registered_atlas_registration(atlasId)
       if (nrow(dup) > 0) {
         cli::cli_abort(c(
           "ATLAS cohort {atlasId} is already registered as cohort {dup$id[1]} ({dup$label[1]}).",
-          i = "To update it, call addAtlasCohort() with that label and {.code stopIfExists = FALSE}, or run {.code updateAtlasCohorts()}."
+          i = "To update it in place, re-run with {.code stopIfExists = FALSE}; that also relabels it to {.val {label}} if the label has changed.",
+          i = "{.code updateAtlasCohorts()} refreshes definitions but never changes a label."
         ))
       }
 
@@ -2157,7 +2197,11 @@ CohortManifest <- R6::R6Class(
 
           # Replace metadata wholesale (matching addAtlasCohort): tags not
           # re-supplied here are dropped.
-          new_tags_json <- if (length(tags) > 0) jsonlite::toJSON(tags, auto_unbox = TRUE) else NA_character_
+          if (length(tags) > 0) {
+            new_tags_json <- jsonlite::toJSON(tags, auto_unbox = TRUE)
+          } else {
+            new_tags_json <- NA_character_
+          }
           metadata_changed <- !identical(as.character(category), as.character(before$category[1])) ||
             !identical(as.character(new_tags_json), as.character(before$tags[1]))
           private$update_cohort_def(cohortId = existing_id, category = category, tags = tags, silent = TRUE)

@@ -689,3 +689,100 @@ testthat::test_that("a duplicate label is reported as a label collision, not a f
   # and nothing was registered on the rejected call
   testthat::expect_equal(nrow(setup$manifest$tabulateManifest(filter = "all")), 1L)
 })
+
+# Purpose: Two distinct valid concept-set JSON payloads WITHOUT needing Capr, for
+# use as fake ATLAS payloads. A CIRCE concept-set expression is exactly the inner
+# `expression` object of a cohort's ConceptSets entry, so the existing cohort
+# fixtures supply one each. Prefer this over csm_test_atlas_fixture_jsons() in new
+# tests: that helper skips wherever {Capr} is absent, which silently took the
+# concept-set half of a lockstep pair out of the suite.
+csm_test_atlas_fixture_jsons_no_capr <- function() {
+  paths <- c(v1 = testthat::test_path("test_files", "ckd.json"),
+             v2 = testthat::test_path("test_files", "t2d.json"))
+  testthat::skip_if_not(all(fs::file_exists(paths)), message = "Missing CIRCE test fixtures")
+
+  extract <- function(path) {
+    parsed <- jsonlite::fromJSON(path, simplifyVector = FALSE)
+    as.character(jsonlite::toJSON(parsed$ConceptSets[[1]]$expression, auto_unbox = TRUE))
+  }
+
+  ll <- list(v1 = extract(paths[["v1"]]), v2 = extract(paths[["v2"]]))
+  return(ll)
+}
+
+# --- #121: relabelling an ATLAS-sourced asset on re-import ---------------------
+
+# Testing: the reported bug, through the route Katy actually used. A load file
+# whose label changed since the last import must relabel in place, not abort.
+# importAtlasConceptSets() classifies rows by atlasId, so the renamed row is
+# correctly seen as "active" — but it then delegated to addAtlasConceptSet(),
+# which dispatched on label, missed, and hit the duplicate guard.
+testthat::test_that("importAtlasConceptSets relabels a registered concept set when stopIfExists = FALSE", {
+  setup <- csm_test_new_manifest("atlas-rename-import")
+  manifest <- setup$manifest
+  jsons <- csm_test_atlas_fixture_jsons_no_capr()
+  conn <- csm_test_fake_atlas_connection(list("5104" = jsons$v1))
+
+  suppressMessages(manifest$importAtlasConceptSets(
+    conceptSetsLoad = data.frame(atlasId = 5104L, label = "Old GLP-1 label", category = "drug_exposure"),
+    atlasConnection = conn
+  ))
+  before <- manifest$tabulateManifest(filter = "active")
+
+  suppressMessages(manifest$importAtlasConceptSets(
+    conceptSetsLoad = data.frame(atlasId = 5104L, label = "Class GLP-1 receptor agonists", category = "drug_exposure"),
+    atlasConnection = conn,
+    stopIfExists = FALSE
+  ))
+
+  after <- manifest$tabulateManifest(filter = "active")
+  testthat::expect_equal(nrow(after), 1L)
+  testthat::expect_equal(as.integer(after$id[1]), as.integer(before$id[1]))
+  testthat::expect_equal(after$label[1], "Class GLP-1 receptor agonists")
+  testthat::expect_equal(after$file_path[1], before$file_path[1])
+})
+
+# Testing: the same on the single-add route, lockstep with addAtlasCohort().
+testthat::test_that("addAtlasConceptSet relabels a registered ATLAS concept set when stopIfExists = FALSE", {
+  setup <- csm_test_new_manifest("atlas-rename-cs")
+  manifest <- setup$manifest
+  jsons <- csm_test_atlas_fixture_jsons_no_capr()
+  conn <- csm_test_fake_atlas_connection(list("100" = jsons$v1))
+
+  suppressMessages(manifest$addAtlasConceptSet(
+    atlasId = 100L, label = "Old Label", category = "init", atlasConnection = conn
+  ))
+
+  suppressMessages(manifest$addAtlasConceptSet(
+    atlasId = 100L, label = "New Label", category = "init",
+    atlasConnection = conn, stopIfExists = FALSE
+  ))
+
+  after <- manifest$tabulateManifest(filter = "active")
+  testthat::expect_equal(nrow(after), 1L)
+  testthat::expect_equal(as.integer(after$id[1]), 1L)
+  testthat::expect_equal(after$label[1], "New Label")
+})
+
+# Testing: stopIfExists = TRUE still refuses, with advice that now works.
+testthat::test_that("addAtlasConceptSet still refuses a relabelled re-import when stopIfExists = TRUE", {
+  setup <- csm_test_new_manifest("atlas-rename-cs-guard")
+  manifest <- setup$manifest
+  jsons <- csm_test_atlas_fixture_jsons_no_capr()
+  conn <- csm_test_fake_atlas_connection(list("100" = jsons$v1))
+
+  suppressMessages(manifest$addAtlasConceptSet(
+    atlasId = 100L, label = "Old Label", category = "init", atlasConnection = conn
+  ))
+
+  err <- tryCatch(
+    suppressMessages(manifest$addAtlasConceptSet(
+      atlasId = 100L, label = "New Label", category = "init", atlasConnection = conn
+    )),
+    error = function(e) conditionMessage(e)
+  )
+
+  testthat::expect_match(err, "already registered as concept set 1", fixed = TRUE)
+  testthat::expect_match(err, "stopIfExists = FALSE", fixed = TRUE)
+  testthat::expect_match(err, "never changes a label", fixed = TRUE)
+})
