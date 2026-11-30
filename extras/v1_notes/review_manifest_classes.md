@@ -12,7 +12,7 @@ Supersedes `manifest_class_review.md` and `notes_v1_pathway.md`.
 
 **How to read it.** The two tables below are the index. **§1–§6** describe how the code
 works today, with file:line references — the implementation reference. **§5.1** withdraws a wrong finding; **§6.1** is the one major open
-decision; **§6.2** proposes splitting `resetCohortManifest()`. **§7** records Katy's review input, **§8** is the issue map, **§9** the
+decision; **§6.2** proposes splitting `resetCohortManifest()`; **§6.3** records the #167 outcome. **§7** records Katy's review input, **§8** is the issue map, **§9** the
 priority list to work from now, **§10** the full dependency graph. Decisions and open
 questions are up front.
 
@@ -22,7 +22,7 @@ questions are up front.
 
 | | |
 |---|---|
-| **0.0.9 — data loss fixes** | **done:** #158 (`4260771`), #69 (`659c458`, `cdd45db`), #173 (`caa78b8`, `548f68f`), #139 (`8d49426`, `918df68`). **open:** #166, #121, #167 |
+| **0.0.9 — data loss fixes** | **done:** #158 (`4260771`), #69 (`659c458`, `cdd45db`), #173 (`caa78b8`, `548f68f`), #139 (`8d49426`, `918df68`). **open:** #166, #121. **#167 → external PR #175**, awaiting its rebase onto this branch — §6.3 |
 | **Wave 2 (the gate)** | #157 + #165's H1/H3/H4/H8 — not started |
 | **Waves 3–4** | #144, #159, then #161, #165-remainder, #168, #160 — not started |
 | **Issues closed** | #46 and #64 (both retired into #163), #132 (superseded by #139), #156, #158 |
@@ -30,10 +30,11 @@ questions are up front.
 | **Blocked on the execution track** | #163's verify mode, pending the disagreement in §7. #162 (D12) is settled and unimplemented |
 | **Blocking the execution track** | **#144** — exec D11's builder-loop collapse and D13.8b both wait on it |
 | **Open review input** | Katy objects to exec D11's verify mode (#163) and has answered #144's `databaseId` question. §7 |
+| **Outside contribution in flight** | **PR #175** (@chenyangsu) closes #167 and is a **superset** of the local attempt — it fixes twelve sites the review never found. Rebase requested onto `ml_manifest_work`; the local attempt is parked unpushed. **§6.3** |
 | ⚠️ **Major decision point** | **#163 — how input builder scripts are sourced.** Not a defect and not a default: it decides the shape of the builder workflow. #46 and #64 are both closed into it. **Do not implement around it** — §6.1 |
 
 **Picking this back up.** §9 is the next work. **#166 needs a decision before code**; #139,
-#121, #69 and #167 do not.
+#121 and #69 do not.
 
 ---
 
@@ -77,9 +78,9 @@ layer. Disposition:
 | **F1** `runPreflightChecks()` bypassed `get_current_branch()` | **fixed** in code |
 | **F2** `loadConceptSetManifest()` not root-aware | → #159 (fallback: #161) |
 | **F3** `CohortManifest` has no incremental migration | → **#157** |
-| **F4** SQL string interpolation in `validate_parent_cohorts_exist()` | → **#167** |
-| **F5** no-op `invisible(NULL)` early returns in both classes | → **#167** |
-| **F6** `MAX(id)+1` outside a transaction | → **#167** |
+| **F4** SQL string interpolation in `validate_parent_cohorts_exist()` | → #167 → **PR #175**. The review undercounted: **eleven** interpolated queries, not one — §6.3 |
+| **F5** no-op `invisible(NULL)` early returns in both classes | → #167 → **PR #175**. The review found two; there are **four**, and the two it missed are user-visible — §6.3 |
+| **F6** `MAX(id)+1` outside a transaction | → #167 → **PR #175** |
 | **F7** O(n²) ATLAS import | → **#168** (and #159 kills the costlier half) |
 | **F8** `syncManifest(strict_mode=TRUE)` deletes files on load | → **#166** |
 | **H1** `getSqlHash()` documents a normalization it does not do | → #165, **rides with #157** |
@@ -261,6 +262,8 @@ only.
 | concept-set indexes are plain `IF NOT EXISTS`, so can never be widened | → #161 |
 | naming: `resolve_path`/`resolve_file_path`, `insert_cohort`/`insert_concept_set`, `find_registered_*`/`find_active_*` | → #161 |
 | `print`, `statusReport`, `reloadFromDb`, entry-tibble resolvers are cohort-only | → #161 |
+| **`deleteConceptSet()` never refreshes `.manifest`** — a literal `TODO` at `ConceptSetManifest.R:1951`. `deleteCohort()` refreshes (`CohortManifest.R:6054`). The write-side half of the missing `reloadFromDb` above, and the more serious half: with no public reload there is no workaround either | → #161, **see §6.3** |
+| both deletes print `cli_alert_success` after a *failed* status UPDATE — the `tryCatch` handler only alerts, so execution falls through. `ConceptSetManifest.R:1949`'s `return(invisible(NULL))` is inside the handler and returns from it, not from the method (F5's family, missed because the review only grepped the two `load_manifest_from_db()` cases) | → #161 |
 | `viewManifest()` signatures diverge materially (`tagDelimiter` vs `tags_format`) | → #161 |
 | `insert_concept_set()` relativizes *inside* the insert (`:151`); `insert_cohort()` expects the caller to have done it | → #161 |
 | `loadConceptSetManifest()` not root-aware (`manifest_helpers.R:1242`) | → #159 |
@@ -566,6 +569,233 @@ into `initUlyssesRepo()`).
 
 ---
 
+## 6.3 Private-layer hardening — F4/F5/F6 (#167, **handed to PR #175**)
+
+**Status: not ours to land.** #167 is closed by **PR #175** from @chenyangsu, an outside
+contributor. A local attempt was written first, then set aside once the PR was compared
+against it: the PR does the same three fixes and **twelve sites more**, including one
+user-visible bug neither #167 nor this review had found. A rebase onto `ml_manifest_work`
+has been requested; the recipe for taking it is at the end of this section.
+
+The local attempt is preserved on the branch `ml-167-local`, **never pushed**, so
+`origin/ml_manifest_work` still ends at `5f40457` — which is what the contributor rebases
+onto. Their rebase therefore sees none of it and lands clean.
+
+### What both sides did identically
+
+| | The fix |
+|---|---|
+| **F4** | `validate_parent_cohorts_exist()` generates a `?` placeholder list and binds `as.list(as.integer(cohortIds))`, matching the pattern already at `CohortManifest.R:5895` and three sites in `manifest_helpers.R` |
+| **F4+** | Both independently added a `length(cohortIds) == 0` guard that neither #167 nor this review asked for — an empty placeholder list makes the `IN` clause a SQL syntax error rather than a vacuous truth |
+| **F5** | `return(invisible(NULL))` in both `load_manifest_from_db()` empty cases |
+| **F6** | Id allocation and the insert run inside `DBI::dbWithTransaction()` in both `insert_cohort()` and `insert_concept_set()`, with the hashing and JSON serialization hoisted *above* the transaction — they touch disk and must not hold the write lock |
+
+Two places the implementations differ, and the PR is better in the one that matters:
+
+- **F6's value plumbing.** The PR writes `next_id <- DBI::dbWithTransaction(conn, { …; id_val })`,
+  taking the transaction's return value. The local attempt pre-declared `next_id` and
+  assigned *inside* the block, which works only because `dbWithTransaction()` evaluates its
+  body in the caller's frame — true, but non-obvious enough that it had to be verified
+  empirically before being relied on. **Prefer the PR's idiom; it depends on nothing
+  surprising.**
+- **Test style.** The local tests are behavioural; the PR's assert on implementation shape
+  (`with_mocked_bindings` over `DBI::dbGetQuery`, then matching the SQL string against
+  `"WHERE id IN \\(\\?(, \\?)*\\)"`). One PR test is weaker than that: it deparses
+  `load_manifest_from_db()`'s body and greps the source text for
+  `return(invisible(NULL))`, which now passes on the tail return regardless of whether the
+  empty-case guard works. **Worth asking for a behavioural assertion there** — it is the
+  one substantive review note on the PR.
+
+### The twelve sites the review missed — and why
+
+> **This is a correction.** §3's F4 row previously claimed
+> `validate_parent_cohorts_exist()` was *"the only interpolated query in the manifest
+> private layer."* **That was wrong.** The claim rested on a grep that could not have found
+> the others: it searched the four lines *preceding* each `dbGetQuery(`/`dbExecute(` call
+> for a `paste`, and in every missed case the `paste0()` sits on the line *after*, as the
+> SQL argument. Any future audit of this kind has to match the multi-line call form, where
+> the statement is the second argument on a following line.
+
+**Eleven interpolated queries, not one.** Ten more, five per class, all the same shape:
+
+```r
+paste0("SELECT tags FROM cohort_manifest WHERE id = ", cohortId, " AND status IN ('active', 'stale')")
+```
+
+`CohortManifest.R:3942`, `:3986`, `:4032`, `:4065`, `:4092` and
+`ConceptSetManifest.R:2145`, `:2189`, `:2235`, `:2268`, `:2295`.
+
+**Four no-op early returns, not two** — and the two extra ones are *not* cosmetic, which is
+what makes this the PR's best catch. At `CohortManifest.R:3955` (and
+`ConceptSetManifest.R:2158`), `removeCohortTag()` warns that the tag is absent, falls
+through, writes the unchanged tags back via `updateCohortTags()` — bumping `updated_at` for
+nothing — and then prints `"Removed tag 'X' from cohort N"`. **It reports success for a
+removal that never happened.** F5 was filed as a tidiness issue; in these two functions the
+same defect is a lying success message plus a spurious write.
+
+The lesson is the same one §5.1 already recorded for H7, in the opposite direction: that
+finding was withdrawn because the review over-claimed a defect; this one was undercounted
+because the review over-trusted its own grep. **Neither F4's "only instance" nor F5's "two
+cases" was an audit — both were a single pattern match reported as a census.**
+
+### Two things to know about what this does and does not fix
+
+**F6 under SQLite's default locking is a narrower guarantee than it looks.**
+`dbWithTransaction()` issues a deferred `BEGIN`, which starts as a read transaction and
+only upgrades to a write on the `INSERT`. Two processes can therefore still both read
+`MAX(id) = 5`; the second one then fails on `SQLITE_BUSY` or on the primary key rather than
+writing a duplicate. That is a clean failure instead of a silent id collision — which is
+the actual data-loss concern — but it is **not** serialization. True serialization needs
+`BEGIN IMMEDIATE`, so the second writer blocks at `BEGIN` and reads `MAX(id) = 6`. That was
+left out deliberately: RSQLite's `dbBegin()` has no `immediate` argument, so it means
+either a raw `BEGIN IMMEDIATE` outside DBI's transaction tracking or a nested-savepoint
+workaround. If concurrent registration ever becomes a real workflow rather than a
+theoretical one, that is the follow-up — and the right place for it is #157's schema work,
+where the manifest's connection handling is already being touched.
+
+**No concurrency test was written**, per the issue's own guidance. What is asserted instead
+is the invariant the transaction protects: sequential registrations get distinct ids, and a
+soft-deleted id is never reissued (`MAX(id)` still sees the `status = 'deleted'` row). Plus
+a rollback test driving a primary-key collision directly against the manifest database.
+
+### Found while testing: the unrefreshed concept-set delete (→ #161)
+
+`ConceptSetManifest$deleteConceptSet()` soft-deletes the row in SQLite and deletes the file
+from disk, but never calls `load_manifest_from_db()`. The gap is marked in the source: a
+bare `# Remove from in-memory manifest TODO` at `ConceptSetManifest.R:1951`.
+`CohortManifest$deleteCohort()` refreshes at `CohortManifest.R:6054`.
+
+§3's drift table already noted that `reloadFromDb()` is cohort-only. This is the write-side
+half of the same gap, and the reason the pair matters more than either alone: the delete
+leaves `.manifest` stale **and** there is no public method to clear it. The object cannot
+be made correct again — only discarded.
+
+**Measured blast radius.** The same object answers the same question two ways, because the
+readers split by backing store:
+
+| Reader | Backed by | After `deleteConceptSet(2)` on a 2-entry manifest |
+|---|---|---|
+| `nConceptSets()`, `getManifest()`, `getConceptSetById()`, `getConceptSetsByTag()`, `getConceptSetsByLabel()` | `private$.manifest` | **2 — wrong** |
+| `tabulateManifest()`, `viewManifest()`, every `query*()` | SQLite | 1 — correct |
+| `getManifestHash()` | **hybrid** | correct, and identical to a freshly reopened object's |
+
+Two things that follow, both worth knowing before anyone sizes this:
+
+- **Task-rerun detection is not affected.** `getManifestHash()` takes its row set from
+  SQLite and only reaches into `.manifest` for definition hashes keyed by those rows, so a
+  stale entry with no surviving row is simply never read. Verified: the post-delete hash
+  equals the hash from a reopened manifest. This is *not* a hash-correctness bug, and it
+  does not belong anywhere near #157's migration.
+- **The sharp edge is a dangling `ConceptSetDef`.** `getConceptSetById(2)` still returns a
+  live object whose `filePath` no longer exists on disk — verified. Anything that gets a
+  def from the manifest and then reads its file gets a file-not-found on an entry the
+  manifest just said was there.
+
+**Severity is interactive-only.** Nothing in `R/` or `inst/templates/` consumes the
+memory-backed readers; the only reference is `picard_repository_structure.Rmd:488`, which
+documents them as analyst-facing. So this bites someone deleting a concept set and then
+querying in the same R session — not a pipeline run.
+
+The F5 concept-set test in `test-ConceptSetManifest-management.R` works around it by
+reopening the manifest on the same sqlite file, with a comment pointing here.
+
+### What has to be settled before fixing it
+
+Not a one-liner, because two of the three parts are decisions:
+
+1. **Add `private$load_manifest_from_db()` to `deleteConceptSet()`.** Mechanical, no
+   decision, and safe on its own — it is the one part that could land immediately.
+2. **Add a public `reloadFromDb()` to `ConceptSetManifest`.** New exported surface on the
+   class, so it wants #161's allowlist to exist first; otherwise it is one more
+   method added to one class by hand, which is the process that produced this drift.
+   Signature should copy `CohortManifest$reloadFromDb()` exactly — `invisible(self)`, so it
+   chains.
+3. **Decide whether "refresh after every write" is an invariant or a habit.** This is the
+   real question, and #161's parity test is where it gets answered. Nine of the eleven
+   writing methods across the two classes refresh; `syncManifest()` does not, in *either*
+   class (symmetric, so the parity test will not catch it), and neither do
+   `cleanCohortTable()` or `executeCohortGeneration()` — the last two arguably correctly,
+   since they change DBMS state rather than manifest rows. Until that line is drawn,
+   "add the missing refresh" is guesswork about which omissions are bugs. **Draw it in
+   #161, then fix all of them in one pass.**
+
+The false-success-on-failed-UPDATE row in §3's table is a third, independent fix in the
+same function, and it affects both classes — worth doing in the same pass.
+
+---
+
+### Taking PR #175 — the git recipe
+
+**State as of this writing.** `ml_manifest_work` ends at `5f40457`, matching
+`origin/ml_manifest_work`. The local #167 attempt sits on `ml-167-local` (one commit,
+`fix max int plus 1 to be in transaction`), unpushed. Nothing about #167 is on the working
+branch, which is deliberate: the contributor rebases onto the pushed tip, so there is
+nothing of ours for their rebase to collide with.
+
+**Why it was moved rather than kept.** With the local commit on `ml_manifest_work`, a trial
+merge of the PR produced **seven conflict regions across four files** — every R/ one being
+the same two lines, `private$safe_connect()` (ours, from `cdd45db`/#69, absent on `main`)
+versus the PR's `DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)`, plus the two
+`dbWithTransaction` idioms. Keeping both would have meant resolving the same fix against
+itself eleven times and risked silently reverting #69's guard in every function the PR
+touches. Parking the duplicate makes the contributor's rebase a clean apply and gives them
+the credit.
+
+**It was never stashed.** A stash would have been strictly worse than the commit it
+replaced: no named ref, invisible to `git branch` and `git log --all`, and one
+`git stash drop` from unrecoverable. A branch pointer costs the same and loses nothing.
+
+#### When the rebase lands
+
+```bash
+git fetch origin pull/175/head:pr175 && git log --oneline 5f40457..pr175
+```
+
+Confirm it is based on `5f40457` or later and that `safe_connect()` survived — the one
+thing to actually check, since the PR was authored against `main` where it does not exist:
+
+```bash
+git grep -c "safe_connect()" pr175 -- R/CohortManifest.R R/ConceptSetManifest.R
+```
+
+Expect the same counts as `ml_manifest_work` (33 and 21). A lower number means the rebase
+resolved a conflict the wrong way and reintroduced raw `DBI::dbConnect()` calls — reject
+and ask again rather than fixing it locally, so their branch stays the source of truth.
+
+Then merge, verify, and retire the parked branch:
+
+```bash
+git checkout ml_manifest_work && git merge --no-ff pr175
+```
+
+```bash
+Rscript -e 'devtools::load_all(quiet = TRUE); testthat::test_dir("tests/testthat")'
+```
+
+```bash
+git branch -D ml-167-local pr175 pr175-review
+```
+
+#### If the contributor does not follow through
+
+```bash
+git cherry-pick ml-167-local
+```
+
+Then close the gap the local attempt left — the ten tag queries and the two `remove*Tag`
+fall-throughs listed above. Without those, cherry-picking alone closes #167's letter and
+leaves its substance: F4 fixed in the one place that was never reachable, and unfixed in
+the five per class that are.
+
+#### Either way
+
+The `removeCohortTag()`/`removeConceptSetTag()` false success is the only **user-visible**
+defect in #167's whole set, it is two lines, and it sits in functions the PR's SQL-binding
+hunks also touch but does not conflict with. If #175 stalls, that one is worth taking on
+its own rather than waiting.
+
+---
+
 ## 7. Review comments from Katy — open input
 
 Four comments from @katy-sadowski bear on this plan. Recorded here because three of them
@@ -664,7 +894,7 @@ so that "reproducibility is handled" is not mistaken for "reproducibility is shi
 | **#139** | **done** (`8d49426` + this branch) — the item sort fixed the reported symptom; the key-order remainder is now closed. See §5.1 |
 | **#121** | `importAtlasConceptSets` can't update a label | reported bug with a traceback |
 | **#69** | builder free functions create a table-less sqlite | largely defused by exec D11 (scaffold creates both manifests); the root-cause guard still lands |
-| **#167** | F4 + F5 + F6 | F4 **must** land before #160 exports the function containing it; F5 folds into #157's diff |
+| **#167** | F4 + F5 + F6 | **in flight as PR #175** (outside contributor), awaiting a rebase onto this branch. Lands ahead of #157 rather than folded into it, so F4 is in before #160 exports `registerDerivedCohort()`. §6.3 |
 
 ### The v1 chain
 
@@ -711,7 +941,7 @@ manifest classes:
 |---|---|---|
 | ~~#139~~ | ~~concept-set canonicalization on fetch~~ | **done.** The premise was wrong — see §5.1. The reported symptom was fixed in `8d49426`; the latent key-order half is now closed too |
 | **#121** | `importAtlasConceptSets` can't update a label even with `stopIfExists = FALSE` | Reported bug with a traceback; a user is blocked |
-| **#167** | F4 parameter binding, F5 the two no-op returns, F6 id allocation in a transaction | Three one-liners. **F4 must precede #160** |
+| **#167** | F4 parameter binding, F5 the no-op returns, F6 id allocation in a transaction | **PR #175 covers all three plus twelve sites the review missed.** No longer three one-liners: F4 is eleven queries and F5 is four returns, two of them a user-visible false success. Do not re-implement — review and take the PR. §6.3 |
 | **#69** (guard half only) | reject a nonexistent `dbPath` in the `cohort_builders.R` free functions | The scaffolding half belongs to exec D11 → #163. Do the guard, leave the scaffolding |
 
 ### P2 — one small decision each
