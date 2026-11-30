@@ -176,6 +176,18 @@ ConceptSetManifest <- R6::R6Class(
       as.integer(existing$id[1])
     },
 
+    # Abort if this label is already registered. Lockstep with
+    # CohortManifest$validate_label_unique(): both own the "label in use"
+    # message so the two classes fail the same way on the same mistake.
+    validate_label_unique = function(label) {
+      existing_id <- private$find_active_id_by_label(label)
+      if (!is.na(existing_id)) {
+        cli::cli_abort("Label '{label}' is already in use by concept set {existing_id}")
+      }
+
+      return(invisible(NULL))
+    },
+
     # Insert a new concept set record into SQLite and refresh the in-memory manifest
     insert_concept_set = function(label, category, tags, file_path) {
       conn <- private$safe_connect()
@@ -804,6 +816,13 @@ ConceptSetManifest <- R6::R6Class(
       if (ext != "json") {
         cli::cli_abort("filePath must be a .json file, got: .{ext}")
       }
+
+      # Check the label before touching disk. Without this, a duplicate label
+      # fell through to the filename-collision guard in destination_for(),
+      # which reported it as a staging problem ("both labels map to
+      # 'x.json'") and compared the label to itself. addCirceCohort() has
+      # always checked here; this is the concept-set side catching up.
+      private$validate_label_unique(label)
 
       # Stage the caller's file into inputs/conceptSets/json/ under a
       # label-derived name and register the copy, so a row can never point

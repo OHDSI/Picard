@@ -664,3 +664,28 @@ testthat::test_that("concept set labels colliding on a filename are rejected", {
   testthat::expect_identical(readr::read_file(registered), before)
   testthat::expect_equal(setup$manifest$nConceptSets(), 1L)
 })
+
+# Testing: a duplicate label fails the same way in both manifests. Before this,
+# addConceptSetFile() had no label check at all — the duplicate fell through to
+# destination_for()'s filename-collision guard, which reported it as a staging
+# problem and emitted the nonsense hint that "Dup Label" and "Dup Label" differ
+# only in characters snake_case drops. addCirceCohort() has always checked the
+# label first; this pins the two to one message shape.
+testthat::test_that("a duplicate label is reported as a label collision, not a filename collision", {
+  setup <- csm_test_new_manifest("label-unique-parity")
+
+  csm_test_add_file(setup, label = "Dup Label")
+
+  err <- tryCatch(
+    suppressMessages(csm_test_add_file(setup, label = "Dup Label")),
+    error = function(e) conditionMessage(e)
+  )
+
+  testthat::expect_match(err, "already in use by concept set 1", fixed = TRUE)
+  # the staging guard must not be what fires
+  testthat::expect_no_match(err, "would overwrite", fixed = TRUE)
+  testthat::expect_no_match(err, "snake_case", fixed = TRUE)
+
+  # and nothing was registered on the rejected call
+  testthat::expect_equal(nrow(setup$manifest$tabulateManifest(filter = "all")), 1L)
+})

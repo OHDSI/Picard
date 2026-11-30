@@ -284,6 +284,8 @@ CohortManifest <- R6::R6Class(
       if (!is.na(existing_id)) {
         cli::cli_abort("Label '{label}' is already in use by cohort {existing_id}")
       }
+
+      return(invisible(NULL))
     },
 
     # Return the id of the registered ('active' or 'stale') cohort with this
