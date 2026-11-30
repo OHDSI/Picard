@@ -133,6 +133,293 @@ resolve_manifest_path <- function(stored_path, project_root, manifest_dir) {
   root_relative
 }
 
+# Assert that a manifest SQLite file exists and holds its expected table, before
+# anything connects to it.
+#
+# DBI::dbConnect(RSQLite::SQLite(), path) *creates* a zero-byte file when `path`
+# does not exist, so an unguarded connection silently manufactures a table-less
+# database and every later query fails with an opaque "no such table" (#69).
+# Worse, the bogus file then exists, so the next run looks like a corrupt
+# manifest rather than a missing one.
+#
+# @param dbPath Character(1). Path to the manifest SQLite file.
+# @param table Character(1). The table the caller expects to query.
+# @param checkTable Logical(1). Also verify the table is present, which needs a
+#   connection. The R6 classes pass FALSE from private$connect(): existence is a
+#   pure stat, so it is free on the hot per-cohort paths, and it is sufficient to
+#   stop a bogus file being created. The table check matters only for a database
+#   already left in the broken state, which the loaders and the dbPath-taking
+#   free functions already cover.
+# @return Invisibly TRUE. Aborts otherwise.
+assert_manifest_db <- function(dbPath,
+                               table = c("cohort_manifest", "concept_set_manifest"),
+                               checkTable = TRUE) {
+  table <- match.arg(table)
+  checkmate::assert_string(as.character(dbPath), min.chars = 1)
+  checkmate::assert_flag(checkTable)
+
+  if (identical(table, "cohort_manifest")) {
+    initFn <- "initCohortManifest()"
+    loadFn <- "loadCohortManifest()"
+  } else {
+    initFn <- "initConceptSetManifest()"
+    loadFn <- "loadConceptSetManifest()"
+  }
+
+  if (!fs::file_exists(dbPath)) {
+    cli::cli_abort(c(
+      "No manifest database at {.path {dbPath}}.",
+      i = "Create one with {.code {initFn}}, or open an existing study's with {.code {loadFn}}.",
+      i = "If it existed earlier in this session it may have been removed since \u2014 {.code resetCohortManifest()} deletes it at {.val manifest} and {.val full} scope.",
+      i = "Connecting would have created an empty database at that path rather than failing."
+    ))
+  }
+
+  if (!checkTable) {
+    return(invisible(TRUE))
+  }
+
+  conn <- DBI::dbConnect(RSQLite::SQLite(), dbPath)
+  on.exit(DBI::dbDisconnect(conn), add = TRUE)
+
+  if (!(table %in% DBI::dbListTables(conn))) {
+    cli::cli_abort(c(
+      "{.path {dbPath}} is not a picard manifest: it has no {.field {table}} table.",
+      i = "An earlier run may have created an empty database at this path.",
+      i = "Delete the file, then re-create the manifest with {.code {initFn}}."
+    ))
+  }
+
+  invisible(TRUE)
+}
+
+# Turn an analyst-facing label into the filename stem for a definition file
+# registered under that label. snake_case is the package-wide convention for
+# deriving a filename from a human name (makeTaskFile(), makeSrcFile(),
+# makeSqlFile(), the per-database result folders in postProcess.R,
+# ExecutionSettings$getDatabaseFolder()).
+#
+# The mapping is deliberately *not* injective: two distinct labels can produce
+# the same stem ("T2D (broad)" and "T2D broad" both give "t_2_d_broad"). Label
+# uniqueness therefore does not imply filename uniqueness, so callers must check
+# the destination before writing anything - see manifest_resolve_destination().
+#
+# @param label Character(1). The manifest label.
+# @return Character(1). A filename stem, without extension.
+manifest_label_to_filename <- function(label) {
+  checkmate::assert_string(label, min.chars = 1)
+
+  stem <- snakecase::to_snake_case(label)
+
+  if (!nzchar(stem)) {
+    cli::cli_abort(c(
+      "Label {.val {label}} contains no characters usable in a filename.",
+      i = "Include at least one letter or digit in the label."
+    ))
+  }
+
+  return(stem)
+}
+
+# Resolve where a label-named definition file should be written, and verify that
+# nothing else already owns that path. Performs no disk writes - callers stage or
+# render only after this returns.
+#
+# The check exists because manifest_label_to_filename() is not injective. Without
+# it, registering a second label that maps to an already-used filename would
+# overwrite the first row's definition file and only *then* fail on the
+# file_path unique index, destroying a definition with no actionable error.
+#
+# On an upsert (`existingId` supplied) the already-registered path wins over the
+# computed one: the label fixes the filename at first registration only, so a
+# later updateCohortLabel() never moves the file. This mirrors
+# derived_output_path() on the derived builder path.
+#
+# @param dbPath Character(1). Path to the manifest SQLite file.
+# @param table Character(1). Manifest table name.
+# @param statuses Character. Row statuses that count as registered.
+# @param label Character(1). The label being registered.
+# @param dir Character(1). Directory the file belongs in (e.g. `<root>/inputs/cohorts/sql`).
+# @param ext Character(1). File extension, without the dot.
+# @param project_root Character(1). Study repository root.
+# @param manifest_dir Character(1). Folder holding the manifest SQLite file.
+# @param existingId Integer(1) or NA. The row being updated, when upserting.
+# @param sourcePath Character(1) or NULL. A caller-supplied file to be staged.
+# @return List with `path` (absolute destination) and `action`: `"noop"` when the
+#   source already *is* the destination and there is nothing to copy, otherwise
+#   `"write"`.
+manifest_resolve_destination <- function(dbPath,
+                                         table,
+                                         statuses,
+                                         label,
+                                         dir,
+                                         ext,
+                                         project_root,
+                                         manifest_dir,
+                                         existingId = NA_integer_,
+                                         sourcePath = NULL) {
+  checkmate::assert_string(dbPath, min.chars = 1)
+  checkmate::assert_string(table, min.chars = 1)
+  checkmate::assert_character(statuses, min.len = 1, any.missing = FALSE)
+  checkmate::assert_string(label, min.chars = 1)
+  checkmate::assert_string(dir, min.chars = 1)
+  checkmate::assert_string(ext, min.chars = 1)
+  checkmate::assert_string(project_root, min.chars = 1)
+  checkmate::assert_string(manifest_dir, min.chars = 1)
+  checkmate::assert_int(existingId, na.ok = TRUE)
+  checkmate::assert_string(sourcePath, min.chars = 1, null.ok = TRUE)
+
+  assert_manifest_db(dbPath, table = table)
+
+  conn <- DBI::dbConnect(RSQLite::SQLite(), dbPath)
+  on.exit(DBI::dbDisconnect(conn))
+
+  # Two distinct jobs, kept distinct (the same split #159 proposes for
+  # resolve_manifest_path() itself):
+  #
+  #   input_path()  - a path supplied by this call, made comparable.
+  #   stored_path() - a path read out of a manifest row, which additionally
+  #                   needs the row's path convention applied.
+  #
+  # Both reduce to one spelling: absolute, normalized, plain character.
+  # fs::path_abs() already resolves "..", and resolve_manifest_path() already
+  # returns a normalized absolute path, so neither needs fs::path_norm() on top.
+  # as.character() does matter - identical() treats an fs_path and a string as
+  # different values.
+  input_path <- function(p) {
+    as.character(fs::path_abs(p))
+  }
+
+  stored_path <- function(p) {
+    as.character(resolve_manifest_path(p, project_root, manifest_dir))
+  }
+
+  dest <- input_path(fs::path(dir, manifest_label_to_filename(label), ext = ext))
+
+  # Upsert: keep writing to the registered file rather than a freshly computed
+  # name, so renaming a cohort does not move (or orphan) its definition.
+  if (!is.na(existingId)) {
+    registered <- DBI::dbGetQuery(
+      conn,
+      paste0("SELECT file_path FROM ", table, " WHERE id = ?"),
+      list(as.integer(existingId))
+    )
+    if (nrow(registered) > 0 &&
+          !is.na(registered$file_path[1]) &&
+          nzchar(registered$file_path[1])) {
+      dest <- stored_path(registered$file_path[1])
+    }
+  }
+
+  same_source <- !is.null(sourcePath) && identical(dest, input_path(sourcePath))
+
+  # Which registered row, if any, already owns this path. Stored paths may use
+  # any of the legacy conventions, so compare resolved-absolute forms.
+  placeholders <- paste(rep("?", length(statuses)), collapse = ", ")
+  rows <- DBI::dbGetQuery(
+    conn,
+    paste0(
+      "SELECT id, label, file_path FROM ", table,
+      " WHERE status IN (", placeholders, ")"
+    ),
+    as.list(statuses)
+  )
+
+  owner <- NULL
+  if (nrow(rows) > 0) {
+    hit <- which(vapply(rows$file_path, stored_path, character(1)) == dest)
+    if (length(hit) > 0) {
+      owner <- rows[hit[1], , drop = FALSE]
+    }
+  }
+
+  owned_by_other <- !is.null(owner) &&
+    (is.na(existingId) || as.integer(owner$id[1]) != as.integer(existingId))
+
+  if (owned_by_other) {
+    cli::cli_abort(c(
+      "Cannot register {.val {label}}: its definition file would overwrite the one registered to entry {owner$id[1]}.",
+      x = "Both labels map to the filename {.file {fs::path_file(dest)}}.",
+      i = "{.val {label}} and {.val {owner$label[1]}} differ only in characters that snake_case drops.",
+      i = "Give one of them a more distinct label, then re-run."
+    ))
+  }
+
+  if (is.null(owner) && !same_source && fs::file_exists(dest)) {
+    cli::cli_abort(c(
+      "Cannot register {.val {label}}: {.file {fs::path_rel(dest, start = project_root)}} already exists but is not in the manifest.",
+      i = "Register that file first, or delete it, then re-run."
+    ))
+  }
+
+  action <- "write"
+  if (same_source) {
+    action <- "noop"
+  }
+
+  ll <- list(
+    path = dest,
+    action = action
+  )
+
+  return(ll)
+}
+
+# Copy a caller-supplied definition file to the path the manifest will register.
+# Always a byte-exact copy: the content hash stored for the row is computed from
+# file contents, and some upsert paths hash the *source* and compare it against
+# the stored hash of the *registered* file. Normalizing anything here (line
+# endings especially) would make those two disagree and report a definition
+# change on every re-run. Generated content is written with readr::write_lines();
+# staged content is copied.
+#
+# @param destination A manifest_resolve_destination() result.
+# @param sourcePath Character(1). The file to stage.
+# @param project_root Character(1). Study repository root, for messages.
+# @return Character(1). The staged (destination) path.
+manifest_stage_file <- function(destination, sourcePath, project_root) {
+  checkmate::assert_list(destination)
+  checkmate::assert_string(sourcePath, min.chars = 1)
+
+  if (identical(destination$action, "noop")) {
+    return(destination$path)
+  }
+
+  fs::dir_create(fs::path_dir(destination$path), recurse = TRUE)
+  fs::file_copy(sourcePath, destination$path, overwrite = TRUE)
+
+  cli::cli_alert_info(
+    "Copied {.file {fs::path_file(sourcePath)}} to {.file {fs::path_rel(destination$path, start = project_root)}}."
+  )
+
+  stagedPath <- destination$path
+
+  return(stagedPath)
+}
+
+# Undo a manifest_stage_file() copy. Used when registration fails after the
+# file was staged, so a failed add*() call does not leave an unregistered file
+# behind - which syncManifest() would then report as an orphan.
+#
+# A "noop" destination is never removed: the file was already in place and
+# belongs to the analyst, not to this call.
+#
+# @param destination A manifest_resolve_destination() result.
+# @return Logical(1), invisibly. TRUE when a staged copy was removed.
+manifest_unstage_file <- function(destination) {
+  if (!is.list(destination) || identical(destination$action, "noop")) {
+    return(invisible(FALSE))
+  }
+
+  if (!fs::file_exists(destination$path)) {
+    return(invisible(FALSE))
+  }
+
+  fs::file_delete(destination$path)
+
+  return(invisible(TRUE))
+}
+
 # Re-serialize a JSON string into a compact form so that two values differing
 # only in whitespace produce the same string. Key and array order are preserved,
 # so a reordering still counts as a change. Used when folding JSON (manifest
@@ -295,75 +582,60 @@ loadCohortManifest <- function(cohortsFolderPath = here::here("inputs/cohorts"),
 
 #' Reset Cohort Manifest
 #'
-#' Cleans up cohort manifest data at one of three scopes. All destructive
-#' operations require the user to type \code{"yes"} at a confirmation prompt
-#' (disable with \code{confirm = FALSE} for scripted use).
+#' Tears down a study's cohort manifest, at one of two scopes. Both delete the
+#' manifest database. All destructive operations require the user to type
+#' \code{"yes"} at a confirmation prompt (disable with \code{confirm = FALSE}
+#' for scripted use).
+#'
+#' To clear only the derived cohort tier while keeping the manifest and its base
+#' cohorts, use \code{manifest$clearDerivedCohorts()} --- that is an
+#' authoring-loop operation and no longer lives behind this verb.
 #'
 #' @section Scope options:
 #' \describe{
-#'   \item{\code{"derived"}}{Removes all derived cohort rows from the SQLite
-#'     database (union, subset, complement, composite) and deletes the
-#'     \code{derived/} folder. Base cohorts (circe, custom) and their files
-#'     are untouched. Use when rebuilding the derived pipeline with new
-#'     parameters. Requires a live \code{manifest} object.}
-#'   \item{\code{"manifest"}}{Deletes the SQLite database and the \code{derived/}
-#'     folder. Source files in \code{json/} and \code{sql/} are archived to a
-#'     timestamped directory (unless \code{archive = FALSE}) and can be restored
-#'     after \code{initCohortManifest()} using \code{$addCirceCohort()} or
-#'     \code{$addSqlCohort()}.}
+#'   \item{\code{"manifest"} (default)}{Deletes the SQLite database, the \code{derived/}
+#'     folder, and the source files in \code{json/} and \code{sql/}. Pass
+#'     \code{archive = TRUE} to copy the source files to a timestamped directory
+#'     first, from which they can be restored after \code{initCohortManifest()}
+#'     using \code{$addCirceCohort()} or \code{$addSqlCohort()}.}
 #'   \item{\code{"full"}}{Deletes the SQLite database, \code{derived/},
 #'     \code{json/}, \code{sql/}, and \code{cohortsLoad.csv}. Also drops OMOP
 #'     cohort tables from the database (requires \code{executionSettings}).}
 #' }
 #'
-#' @param manifest A \code{CohortManifest} R6 object. Required for
-#'   \code{scope = "derived"}; optional for other scopes (extracts path and
-#'   settings automatically when provided).
-#' @param cohortsFolderPath Character. Path to the cohorts folder. Inferred
-#'   from \code{manifest} when provided; otherwise defaults to
+#' @param cohortsFolderPath Character. Path to the cohorts folder. Defaults to
 #'   \code{here::here("inputs/cohorts")}.
-#' @param scope Character. One of \code{"derived"}, \code{"manifest"},
-#'   or \code{"full"}. Defaults to \code{"derived"}.
+#' @param scope Character. One of \code{"manifest"} (default) or \code{"full"}.
+#'   Both delete the manifest database --- this function is a teardown. To clear
+#'   only the derived tier and keep the manifest, use the manifest's own
+#'   \code{$clearDerivedCohorts()} method; the former \code{scope = "derived"} has
+#'   been removed.
 #' @param executionSettings An \code{ExecutionSettings} object. Required for
-#'   \code{scope = "full"} to drop OMOP cohort tables. If \code{manifest} is
-#'   provided and already has settings attached, those are used automatically;
-#'   this argument overrides them.
-#' @param archive Logical. For \code{scope = "manifest"}, if \code{TRUE} (default),
-#'   archives source files in \code{json/} and \code{sql/} to a timestamped
-#'   directory instead of deleting them. Set to \code{FALSE} to delete without archiving.
+#'   \code{scope = "full"} to drop OMOP cohort tables. Must be passed
+#'   explicitly --- this is a path operation and does not take a manifest object
+#'   to read settings off.
+#' @param archive Logical. For \code{scope = "manifest"}. Defaults to
+#'   \code{FALSE}: source files in \code{json/} and \code{sql/} are deleted
+#'   outright. Set to \code{TRUE} to copy them to a timestamped directory under
+#'   \code{_archive/} first, so they can be restored.
 #' @param confirm Logical. If \code{TRUE} (default), the user must type
 #'   \code{"yes"} to proceed. Set to \code{FALSE} for non-interactive use.
 #'
 #' @return Invisibly returns NULL.
 #'
+#' @seealso \code{CohortManifest$clearDerivedCohorts()} for clearing the
+#'   derived tier without touching the manifest.
+#'
 #' @export
-resetCohortManifest <- function(manifest = NULL,
-                                cohortsFolderPath = here::here("inputs/cohorts"),
-                                scope = c("derived", "manifest", "full"),
+resetCohortManifest <- function(cohortsFolderPath = here::here("inputs/cohorts"),
+                                scope = c("manifest", "full"),
                                 executionSettings = NULL,
                                 archive = FALSE,
                                 confirm = TRUE) {
   scope <- match.arg(scope)
   checkmate::assert_logical(confirm, len = 1)
   checkmate::assert_logical(archive, len = 1)
-
-  # Resolve cohortsFolderPath and executionSettings from manifest object
-  if (!is.null(manifest)) {
-    checkmate::assert_r6(manifest, classes = "CohortManifest")
-    cohortsFolderPath <- dirname(manifest$getDbPath())
-    if (is.null(executionSettings)) {
-      executionSettings <- manifest$getExecutionSettings()
-    }
-  }
-
   checkmate::assert_string(cohortsFolderPath)
-
-  if (scope == "derived" && is.null(manifest)) {
-    cli::cli_abort(
-      c("`scope = 'derived'` requires a live {.cls CohortManifest} object.",
-        "i" = "Load one with {.code loadCohortManifest()} and pass it as {.arg manifest}.")
-    )
-  }
 
   if (scope == "full" && is.null(executionSettings)) {
     cli::cli_abort(
@@ -387,30 +659,10 @@ resetCohortManifest <- function(manifest = NULL,
   n_json <- if (dir.exists(json_dir)) length(list.files(json_dir, recursive = TRUE)) else 0L
   n_sql  <- if (dir.exists(sql_dir))  length(list.files(sql_dir,  recursive = TRUE)) else 0L
 
-  # Count derived rows in SQLite (for scope = derived)
-  n_derived_rows <- 0L
-  if (scope == "derived" && file.exists(dbPath)) {
-    conn_sq <- DBI::dbConnect(RSQLite::SQLite(), dbPath)
-    n_derived_rows <- DBI::dbGetQuery(
-      conn_sq,
-      "SELECT COUNT(*) AS n FROM cohort_manifest
-       WHERE status IN ('active', 'stale') AND cohort_type NOT IN ('circe', 'custom')"
-    )$n
-    DBI::dbDisconnect(conn_sq)
-  }
-
   # ── Print summary of what will be deleted ────────────────────────────────
   cli::cli_rule("Cohort Manifest Reset")
 
-  if (scope == "derived") {
-    cli::cli_alert_danger("The following will be {.strong permanently deleted}:")
-    cli::cli_bullets(c(
-      "x" = "{n_derived_rows} derived cohort record(s) from the manifest database",
-      "x" = "{n_derived} file(s) in {.file {fs::path_rel(derived_dir)}}"
-    ))
-    cli::cli_alert_info("Base cohorts (circe, custom) and their source files will be preserved.")
-
-  } else if (scope == "manifest") {
+  if (scope == "manifest") {
     cli::cli_alert_danger("The following will be {.strong deleted}:")
     cli::cli_bullets(c(
       "x" = "Manifest database: {.file {fs::path_rel(dbPath)}}",
@@ -456,32 +708,7 @@ resetCohortManifest <- function(manifest = NULL,
 
   # ── Execute deletions ─────────────────────────────────────────────────────
 
-  if (scope == "derived") {
-    # Hard-delete derived rows from SQLite
-    conn_sq <- DBI::dbConnect(RSQLite::SQLite(), dbPath)
-    DBI::dbExecute(
-      conn_sq,
-      "DELETE FROM cohort_manifest WHERE cohort_type NOT IN ('circe', 'custom')"
-    )
-    DBI::dbDisconnect(conn_sq)
-    cli::cli_alert_success("Removed {n_derived_rows} derived cohort record(s) from manifest database.")
-
-    # Remove derived folder files (keep directory)
-    if (dir.exists(derived_dir)) {
-      unlink(list.files(derived_dir, full.names = TRUE, recursive = TRUE))
-      cli::cli_alert_success("Cleared {.file {fs::path_rel(derived_dir)}} ({n_derived} file(s)).")
-    }
-
-    # Evict derived entries from in-memory manifest
-    if (!is.null(manifest)) {
-      manifest$reloadFromDb()
-    }
-
-    cli::cli_alert_info(
-      "Derived pipeline cleared. Rebuild with {.code manifest$buildUnionCohort()}, {.code $buildSubsetCohortTemporal()}, etc."
-    )
-
-  } else if (scope == "manifest") {
+  if (scope == "manifest") {
     if (file.exists(dbPath)) {
       file.remove(dbPath)
       cli::cli_alert_success("Deleted manifest database: {.file {fs::path_rel(dbPath)}}")
@@ -526,18 +753,14 @@ resetCohortManifest <- function(manifest = NULL,
     # Drop OMOP cohort tables first (while we still have settings)
     cli::cli_rule("Dropping OMOP Cohort Tables")
     tryCatch({
-      # Reuse the manifest's dropCohortTables() if available
-      if (!is.null(manifest)) {
-        manifest$dropCohortTables()
+      # dropCohortTables() is a manifest method, so open the manifest just long
+      # enough to call it. This runs before the database is deleted below.
+      if (file.exists(dbPath)) {
+        tmp_manifest <- CohortManifest$new(dbPath = dbPath)
+        tmp_manifest$setExecutionSettings(executionSettings)
+        tmp_manifest$dropCohortTables()
       } else {
-        # Construct a temporary manifest to call the method
-        if (file.exists(dbPath)) {
-          tmp_manifest <- CohortManifest$new(dbPath = dbPath)
-          tmp_manifest$setExecutionSettings(executionSettings)
-          tmp_manifest$dropCohortTables()
-        } else {
-          cli::cli_alert_warning("Manifest database not found — skipping OMOP table drop.")
-        }
+        cli::cli_alert_warning("Manifest database not found — skipping OMOP table drop.")
       }
     }, error = function(e) {
       cli::cli_alert_warning("Could not drop OMOP cohort tables: {e$message}")
@@ -1073,43 +1296,36 @@ loadConceptSetManifest <- function(conceptSetsFolderPath = here::here("inputs/co
 #'
 #' @section Scope options:
 #' \describe{
-#'   \item{\code{"manifest"} (default)}{Deletes only the SQLite database.
-#'     JSON files in \code{json/} are archived to a timestamped directory
-#'     (unless \code{archive = FALSE}) and can be restored after
-#'     \code{initConceptSetManifest()} using \code{$addConceptSetFile()}.}
+#'   \item{\code{"manifest"} (default)}{Deletes the SQLite database and the
+#'     JSON files in \code{json/}. Pass \code{archive = TRUE} to copy the JSON
+#'     files to a timestamped directory first, from which they can be restored
+#'     after \code{initConceptSetManifest()} using \code{$addConceptSetFile()}.}
 #'   \item{\code{"full"}}{Deletes the SQLite database, the \code{json/}
 #'     folder, and \code{conceptSetsLoad.csv}. Complete wipe.}
 #' }
 #'
-#' @param manifest A \code{ConceptSetManifest} R6 object. Optional; when
-#'   provided the folder path is inferred automatically.
 #' @param conceptSetsFolderPath Character. Path to the conceptSets folder.
 #'   Inferred from \code{manifest} when provided; otherwise defaults to
 #'   \code{here::here("inputs/conceptSets")}.
 #' @param scope Character. One of \code{"manifest"} (default) or
 #'   \code{"full"}.
-#' @param archive Logical. For \code{scope = "manifest"}, if \code{TRUE} (default),
-#'   archives JSON files in \code{json/} to a timestamped directory instead of
-#'   deleting them. Set to \code{FALSE} to delete without archiving.
+#' @param archive Logical. For \code{scope = "manifest"}. Defaults to
+#'   \code{FALSE}: JSON files in \code{json/} are deleted outright. Set to
+#'   \code{TRUE} to copy them to a timestamped directory under
+#'   \code{_archive/} first, so they can be restored.
 #' @param confirm Logical. If \code{TRUE} (default), the user must type
 #'   \code{"yes"} to proceed. Set to \code{FALSE} for non-interactive use.
 #'
 #' @return Invisibly returns NULL.
 #'
 #' @export
-resetConceptSetManifest <- function(manifest = NULL,
-                                    conceptSetsFolderPath = here::here("inputs/conceptSets"),
+resetConceptSetManifest <- function(conceptSetsFolderPath = here::here("inputs/conceptSets"),
                                     scope = c("manifest", "full"),
                                     archive = FALSE,
                                     confirm = TRUE) {
   scope <- match.arg(scope)
   checkmate::assert_logical(archive, len = 1)
   checkmate::assert_logical(confirm, len = 1)
-
-  if (!is.null(manifest)) {
-    checkmate::assert_r6(manifest, classes = "ConceptSetManifest")
-    conceptSetsFolderPath <- dirname(manifest$getDbPath())
-  }
 
   checkmate::assert_string(conceptSetsFolderPath)
 
@@ -1617,6 +1833,8 @@ manifestValueUnchanged <- function(newValue, storedValue) {
 findTransitiveDependents <- function(dbPath, cohort_ids) {
   cohort_ids <- as.integer(cohort_ids)
 
+  assert_manifest_db(dbPath, table = "cohort_manifest")
+
   conn <- DBI::dbConnect(RSQLite::SQLite(), dbPath)
   on.exit(DBI::dbDisconnect(conn))
 
@@ -1680,6 +1898,8 @@ findTransitiveDependents <- function(dbPath, cohort_ids) {
 #' @return Invisibly returns the integer vector of IDs marked stale.
 #' @keywords internal
 cascadeStaleDownstream <- function(dbPath, cohort_ids) {
+  assert_manifest_db(dbPath, table = "cohort_manifest")
+
   visited <- findTransitiveDependents(dbPath, cohort_ids)
 
   conn <- DBI::dbConnect(RSQLite::SQLite(), dbPath)
@@ -1781,8 +2001,31 @@ safe_tag_value <- function(tags, tagName, default = NA_character_) {
   value[[1]]
 }
 
+# Reject load-file columns that picard no longer honours. Columns are otherwise
+# turned into tags by list_tags_in_row(), so a retired column left in a CSV
+# would silently become a tag - and land in getManifestHash() and
+# tabulateManifest() - rather than being ignored. Fail loudly instead.
+assert_no_retired_load_columns <- function(load_table, arg_name) {
+  retired <- c(file_name = "filenames are now derived from the label")
+
+  present <- intersect(names(retired), names(load_table))
+  if (length(present) == 0) {
+    return(invisible(NULL))
+  }
+
+  cli::cli_abort(c(
+    "{.arg {arg_name}} contains column(s) picard no longer uses: {.field {present}}.",
+    i = "{retired[[present[1]]]}.",
+    i = "Delete the column(s) from the load file and re-run."
+  ))
+}
+
+
 list_tags_in_row <- function(row) {
-  reserved_cols <- c("atlasId","label", "category", "file_name") # file_name is legacy
+  # Every column that is not reserved becomes a tag. Retired columns are
+  # rejected up front by assert_no_retired_load_columns(), so they cannot reach
+  # this point and be mistaken for study metadata.
+  reserved_cols <- c("atlasId", "label", "category")
   tag_cols <- setdiff(names(row), reserved_cols)
   tags <- list() # atlasId and other columns become tags
   for (col in tag_cols) {

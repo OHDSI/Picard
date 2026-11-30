@@ -1,3 +1,79 @@
+# picard 0.0.9
+
+## Breaking Changes
+
+- `resetCohortManifest(scope = "derived")` is **removed**, replaced by
+  `CohortManifest$clearDerivedCohorts()` (#173). Clearing the derived tier is an
+  authoring-loop action run repeatedly while iterating on build parameters; it
+  no longer sits behind the same verb as deleting the manifest, one string
+  literal away from `scope = "full"`, which also drops the study's OMOP cohort
+  tables. The new method drops the derived rows and the generated SQL in
+  `derived/`, leaves the manifest database and base cohorts intact, refreshes
+  the in-memory object, and returns the number of records removed.
+- `resetCohortManifest()` and `resetConceptSetManifest()` no longer take a
+  `manifest` argument, and `scope` now defaults to `"manifest"`. Both are
+  teardowns of what is on disk, so they take a folder path; `executionSettings`
+  must be passed explicitly for `scope = "full"` rather than being read off an
+  attached manifest. **Note the default changed** — a bare
+  `resetCohortManifest()` now tears the manifest down rather than clearing the
+  derived tier. The confirmation prompt lists exactly what will be deleted; pass
+  `confirm = FALSE` only when you are sure.
+- `addSqlCohort()`, `addCirceCohort()` and `addConceptSetFile()` now **copy** the
+  file they are given into `inputs/` and register the copy, named after the
+  `label`. Previously they registered the caller's path as-is, so a file from
+  outside the repository was stored as a `../` escape: the manifest worked on the
+  machine that created it and silently broke everywhere else, with
+  `syncManifest()` soft-deleting the row and cascading to its dependents (#158).
+  The label fixes the filename at first registration only — `updateCohortLabel()`
+  never moves a file, and an upsert restages over the registered file rather than
+  moving the row.
+- The retired `file_name` column in `cohortsLoad.csv` / `conceptSetsLoad.csv` is
+  now rejected with an actionable error. It could not simply be ignored:
+  unrecognized load-file columns become tags, so it would have silently entered
+  `getManifestHash()` as study metadata.
+
+## Bug Fixes
+
+- Two labels reducing to the same filename (`"T2D broad"` and `"T2D (broad)"`)
+  are rejected instead of overwriting each other. This closes a data-loss bug in
+  the derived builders, where the second build destroyed the first cohort's SQL
+  file and only then failed on the file-path unique index.
+- Derived cohort SQL is written with `readr::write_lines()` instead of base
+  `writeLines()`, which emitted CRLF on Windows. Because a row's hash is read
+  back off the file, the same cohort hashed differently per platform, so
+  collaborators disagreed about what needed regenerating. **Windows users will
+  see existing derived cohorts regenerate once.**
+- `importAtlasCohorts()` / `importAtlasConceptSets()` validate the load table
+  before requiring an ATLAS connection, so a malformed load file is reported
+  directly.
+- ATLAS imports now sort the keys of every JSON object before serializing, not
+  just the `items` array of a concept set and the top-level circe slots of a
+  cohort (#139). WebAPI appears to serialize a concept from a hash-ordered map —
+  the key order seen in the wild is alphabetical except for the two
+  `VALID_*_DATE` fields — which is free to vary between calls, and a varying key
+  order rewrites the JSON file, its content hash and therefore the manifest
+  sqlite, showing up as an uncommitted change in git. The `items` sort added in
+  0.0.8 fixed the reported symptom; this closes the remaining latent half, and
+  applies to the cohort path too, which had the same exposure below its top
+  level. Expect one refetch to rewrite existing ATLAS-sourced JSON, after which
+  it is stable.
+- Corrected the `archive` documentation on `resetCohortManifest()` and
+  `resetConceptSetManifest()`. It claimed `archive` defaults to `TRUE` and that
+  source files "can be restored"; the default is `FALSE` and a `"manifest"`
+  reset deletes `json/`, `sql/` and `derived/` outright. The behaviour is
+  intended and unchanged — pass `archive = TRUE` to keep a restorable copy. The
+  interactive prompt was always accurate; the help page was not, which mattered
+  for scripted callers passing `confirm = FALSE` (#173).
+- A manifest object whose SQLite file is deleted beneath it — by
+  `resetCohortManifest(scope = "manifest"/"full")`, a `git checkout`, or a manual
+  delete — now aborts on its next method call instead of silently recreating the
+  file as an empty database and failing with `no such table` (#69). Because the
+  bogus file then existed, the next `loadCohortManifest()` passed its own
+  existence check and failed deeper still. Every method that opens a connection
+  now goes through a guarded `safe_connect()`; only manifest creation connects
+  directly. A database already left in the broken state is now reported as not
+  being a picard manifest, rather than raising a raw SQLite error.
+
 # picard 0.0.8
 
 ## Breaking Changes

@@ -23,6 +23,35 @@ ConceptSetManifest <- R6::R6Class(
     .atlasConnection = NULL,
 
     # Initialize the SQLite database schema (creates if needed, migrates if upgrading)
+    # Open a connection to the manifest database, but only after checking the
+    # file is still there -- hence safe_connect() rather than a bare dbConnect().
+    #
+    # DBI::dbConnect(RSQLite::SQLite(), path) *creates* a zero-byte file when
+    # path does not exist, so an unguarded connection manufactures a table-less
+    # database and the query that follows fails with an opaque "no such table"
+    # (#69). The bogus file then exists, so the next loadCohortManifest() passes
+    # its own existence check and fails deeper instead.
+    #
+    # This object holds a path, not a handle, so the file can disappear beneath
+    # it mid-session -- resetCohortManifest() at "manifest" or "full" scope
+    # deletes it, and so does a git checkout or a manual delete. Every method
+    # that opens its own connection goes through here; only init_manifest()
+    # connects directly, because creating the database is its job.
+    #
+    # Existence only, deliberately: it is a pure stat, so it stays free on the
+    # per-cohort generation paths. See assert_manifest_db().
+    safe_connect = function() {
+      assert_manifest_db(
+        private$.dbPath,
+        table = "concept_set_manifest",
+        checkTable = FALSE
+      )
+
+      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+
+      return(conn)
+    },
+
     init_manifest = function(dbPath) {
       # Create directory if it doesn't exist
       dbDir <- dirname(dbPath)
@@ -69,7 +98,7 @@ ConceptSetManifest <- R6::R6Class(
 
     # Load active concept sets from SQLite into the in-memory manifest list
     load_manifest_from_db = function() {
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       db_records <- DBI::dbGetQuery(
@@ -112,7 +141,7 @@ ConceptSetManifest <- R6::R6Class(
     # Find the active concept set registered with this ATLAS id (via the
     # atlasId tag). Returns a one-row data frame (id, label), or zero rows.
     find_active_atlas_registration = function(atlasId) {
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       rows <- DBI::dbGetQuery(
@@ -132,7 +161,7 @@ ConceptSetManifest <- R6::R6Class(
 
     # Return the id of the active concept set with this label, or NA if none exists
     find_active_id_by_label = function(label) {
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       existing <- DBI::dbGetQuery(
@@ -174,7 +203,7 @@ ConceptSetManifest <- R6::R6Class(
       # loads correctly regardless of who registered the file or from where.
       rel_path <- private$to_manifest_path(file_path)
 
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       next_id <- DBI::dbWithTransaction(conn, {
@@ -209,7 +238,8 @@ ConceptSetManifest <- R6::R6Class(
       )
       
       if (domain %in% names(vocab_map)) {
-        return(vocab_map[[domain]])
+        sug_vocab <- vocab_map[[domain]]
+        return(sug_vocab)
       } else {
         return(NULL)
       }
@@ -253,7 +283,30 @@ ConceptSetManifest <- R6::R6Class(
     # Express a path relative to the study repository root, the form stored in
     # the file_path column for newly registered files.
     to_manifest_path = function(path) {
-      manifest_path_relative(path, private$.projectRoot)
+      man_path <- manifest_path_relative(path, private$.projectRoot)
+      return(man_path)
+    },
+
+    # Resolve where a concept set definition belongs, and verify no other
+    # registered row already owns that path. Mirrors
+    # CohortManifest$destination_for(); concept sets are JSON only, so there is
+    # no `kind` to choose.
+    destination_for = function(label, existingId = NA_integer_,
+                               sourcePath = NULL) {
+      destination <- manifest_resolve_destination(
+        dbPath = private$.dbPath,
+        table = "concept_set_manifest",
+        statuses = "active",
+        label = label,
+        dir = fs::path(private$.manifestDir, "json"),
+        ext = "json",
+        project_root = private$.projectRoot,
+        manifest_dir = private$.manifestDir,
+        existingId = existingId,
+        sourcePath = sourcePath
+      )
+
+      return(destination)
     },
 
     # Resolve a stored file_path to an absolute path on disk, tolerating the
@@ -262,16 +315,17 @@ ConceptSetManifest <- R6::R6Class(
     # manifest_helpers.R. Path resolution never touches file contents, so it
     # never affects a content hash.
     resolve_file_path = function(stored_path) {
-      resolve_manifest_path(
+      resolved_path <- resolve_manifest_path(
         stored_path = stored_path,
         project_root = private$.projectRoot,
         manifest_dir = private$.manifestDir
       )
+      return(resolved_path)
     },
 
     # Detect missing concept set files and update status in database
     detect_missing_conceptsets = function() {
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
       
       # Get all active concept sets from database
@@ -386,7 +440,7 @@ ConceptSetManifest <- R6::R6Class(
     update_concept_set_def = function(conceptSetId, label = NULL, category = NULL, tags = NULL, silent = FALSE) {
       checkmate::assert_int(conceptSetId)
 
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       # Check that concept set exists and is active
@@ -540,7 +594,7 @@ ConceptSetManifest <- R6::R6Class(
     #' @return Character. A SHA256 hash string. An empty manifest hashes to a
     #'   stable constant.
     getManifestHash = function() {
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       rows <- DBI::dbGetQuery(
@@ -604,7 +658,7 @@ ConceptSetManifest <- R6::R6Class(
         all     = ""
       )
 
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       sql <- paste(
@@ -728,7 +782,12 @@ ConceptSetManifest <- R6::R6Class(
 
     #' @description Register a local CIRCE JSON file in the manifest
     #'
-    #' @param filePath Character. Absolute or relative path to a valid CIRCE JSON file.
+    #' @param filePath Character. Path to the source concept set JSON file.
+    #'   Read and **copied** into `inputs/conceptSets/json/` under a name derived
+    #'   from `label`; the copy is what the manifest registers, so a row always
+    #'   points at a file inside the study repository. The caller's original file
+    #'   is left untouched. Two labels reducing to the same filename are rejected
+    #'   rather than overwriting each other.
     #' @param label Character. Display name for the concept set.
     #' @param category Character. Category for the concept set. Defaults to `"init"`.
     #' @param tags Named list. Optional extra metadata tags. Defaults to `list()`.
@@ -749,12 +808,33 @@ ConceptSetManifest <- R6::R6Class(
         cli::cli_abort("filePath must be a .json file, got: .{ext}")
       }
 
+      # Stage the caller's file into inputs/conceptSets/json/ under a
+      # label-derived name and register the copy, so a row can never point
+      # outside the study repo - otherwise syncManifest() on another machine
+      # cannot find the file and soft-deletes the row.
+      destination <- private$destination_for(label = label, sourcePath = filePath)
+      staged_path <- manifest_stage_file(destination, filePath, private$.projectRoot)
+
+      # A registration that fails after the copy would leave an unregistered
+      # file behind, which syncManifest() then reports as an orphan.
+      registered <- FALSE
+      on.exit(
+        {
+          if (!registered) {
+            manifest_unstage_file(destination)
+          }
+        },
+        add = TRUE
+      )
+
       cs_id <- private$insert_concept_set(
         label = label,
         category = category,
         tags = tags,
-        file_path = filePath
+        file_path = staged_path
       )
+
+      registered <- TRUE
 
       cli::cli_alert_success("Added concept set {cs_id}: {label}")
       invisible(cs_id)
@@ -811,7 +891,7 @@ ConceptSetManifest <- R6::R6Class(
         # Upsert path: refresh the registered concept set from ATLAS in place
         cli::cli_alert_info("Concept set {.val {label}} already exists (ID {existing_id}) — updating from ATLAS in place")
 
-        conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+        conn <- private$safe_connect()
         on.exit(DBI::dbDisconnect(conn))
 
         existing <- DBI::dbGetQuery(
@@ -917,7 +997,14 @@ ConceptSetManifest <- R6::R6Class(
         dir.create(json_dir, recursive = TRUE)
       }
 
-      cs_name <- ifelse(!is.null(cs_def$saveName[1]) && cs_def$saveName[1] != "", cs_def$saveName[1], label)
+      # ATLAS supplies saveName (already snake_case, and carrying the ATLAS id
+      # which is part of the import identity) - it keeps winning. The fallback
+      # used the raw label, so a label containing "/" would try to write into a
+      # subdirectory; route it through the shared filename helper instead.
+      cs_name <- manifest_label_to_filename(label)
+      if (!is.null(cs_def$saveName[1]) && cs_def$saveName[1] != "") {
+        cs_name <- cs_def$saveName[1]
+      }
       json_path <- fs::path(json_dir, paste0(cs_name, ".json"))
       readr::write_lines(expression_json, json_path) # make line ending always \\n
 
@@ -972,7 +1059,7 @@ ConceptSetManifest <- R6::R6Class(
           cli::cli_abort("Label '{label}' is already in use by concept set {existing_id}")
         }
 
-        conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+        conn <- private$safe_connect()
         before <- DBI::dbGetQuery(
           conn,
           "SELECT category, tags FROM concept_set_manifest WHERE id = ?",
@@ -1049,7 +1136,7 @@ ConceptSetManifest <- R6::R6Class(
 
       checkmate::assert_string(label, min.chars = 1)
 
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       existing <- DBI::dbGetQuery(
@@ -1141,6 +1228,11 @@ ConceptSetManifest <- R6::R6Class(
     importAtlasConceptSets = function(conceptSetsLoad,
                                       atlasConnection = NULL,
                                       stopIfExists = TRUE) {
+      # Validate the load table before requiring a connection: a malformed
+      # load file is the caller's problem either way, and reporting it only
+      # after an ATLAS connection is configured hides it behind unrelated setup.
+      assert_no_retired_load_columns(conceptSetsLoad, "conceptSetsLoad")
+
       if (is.null(atlasConnection)) {
         atlasConnection <- private$.atlasConnection
       }
@@ -1714,7 +1806,7 @@ ConceptSetManifest <- R6::R6Class(
     #'
     #' @return A tibble with columns: id, label, status (active/missing/deleted), deleted_at, file_exists
     validateManifest = function() {
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
       
       # Get all concept sets from database (including deleted ones)
@@ -1787,7 +1879,7 @@ ConceptSetManifest <- R6::R6Class(
       checkmate::assert_int(id)
       checkmate::assert_flag(confirm)
       
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       # Retrieve cohort record
@@ -2037,7 +2129,7 @@ ConceptSetManifest <- R6::R6Class(
       checkmate::assert_string(tagName, min.chars = 1)
 
       # Get current tags
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       current_tags_json <- DBI::dbGetQuery(
@@ -2082,7 +2174,7 @@ ConceptSetManifest <- R6::R6Class(
       checkmate::assert_string(newValue, min.chars = 1)
 
       # Get current tags
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       current_tags_json <- DBI::dbGetQuery(
@@ -2129,7 +2221,7 @@ ConceptSetManifest <- R6::R6Class(
       checkmate::assert_string(tagValue, min.chars = 1)
 
       # Get current tags
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       current_tags_json <- DBI::dbGetQuery(
@@ -2163,7 +2255,7 @@ ConceptSetManifest <- R6::R6Class(
     getConceptSetTags = function(conceptSetId) {
       checkmate::assert_int(conceptSetId, lower = 1)
 
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       current_tags_json <- DBI::dbGetQuery(
@@ -2191,7 +2283,7 @@ ConceptSetManifest <- R6::R6Class(
       checkmate::assert_list(newTags, names = "named")
 
       # Get current tags
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       current_tags_json <- DBI::dbGetQuery(
@@ -2552,8 +2644,8 @@ ConceptSetManifest <- R6::R6Class(
       }
 
       # Get SQLite connection
-      dbPath <- private$.dbPath
-      sqlite_conn <- DBI::dbConnect(RSQLite::SQLite(), dbPath)
+            dbPath <- private$.dbPath
+      sqlite_conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(sqlite_conn))
 
       # Header
@@ -2703,7 +2795,7 @@ ConceptSetManifest <- R6::R6Class(
       }
 
       # Pull current records from the SQLite manifest
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       db_records <- DBI::dbGetQuery(

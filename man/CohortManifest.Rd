@@ -88,6 +88,7 @@ Requires that executionSettings has been set and includes:
     \item \href{#method-CohortManifest-tabulateManifest}{\code{CohortManifest$tabulateManifest()}}
     \item \href{#method-CohortManifest-viewManifest}{\code{CohortManifest$viewManifest()}}
     \item \href{#method-CohortManifest-reviewStaleCohorts}{\code{CohortManifest$reviewStaleCohorts()}}
+    \item \href{#method-CohortManifest-clearDerivedCohorts}{\code{CohortManifest$clearDerivedCohorts()}}
     \item \href{#method-CohortManifest-reloadFromDb}{\code{CohortManifest$reloadFromDb()}}
     \item \href{#method-CohortManifest-getDbPath}{\code{CohortManifest$getDbPath()}}
     \item \href{#method-CohortManifest-getProjectRoot}{\code{CohortManifest$getProjectRoot()}}
@@ -351,7 +352,7 @@ was last executed. Stale cohorts are still fully registered members of the study
 valid SQL; they just need to be re-executed. \code{executeCohortGeneration()}
 will run them automatically regardless of checksum state, and clear the flag.
 
-Use \code{resetCohortManifest(scope = "derived")} followed by re-running your build
+Use \code{$clearDerivedCohorts()} followed by re-running your build
 script if you need to change build parameters rather than just re-execute.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
@@ -361,6 +362,48 @@ script if you need to change build parameters rather than just re-execute.
   \subsection{Returns}{
     A tibble with columns: id, label, cohort_type, category, depends_on, updated_at.
 Returns \code{NULL} invisibly if no stale cohorts exist.
+Clear the derived cohort tier
+  }
+}
+
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-CohortManifest-clearDerivedCohorts"></a>}}
+\if{latex}{\out{\hypertarget{method-CohortManifest-clearDerivedCohorts}{}}}
+\subsection{\code{CohortManifest$clearDerivedCohorts()}}{
+  Drops every derived cohort row and its generated SQL so the derived tier
+can be rebuilt with new parameters. Base cohorts (\code{circe},
+\code{custom}) and their source files are untouched, and the manifest
+database itself survives -- this is an authoring-loop operation, safe to
+run repeatedly, not a teardown.
+
+Derived cohorts are identified by exclusion (any \code{cohort_type} that
+is not \code{circe} or \code{custom}), so a cohort type added later is
+covered without this method having to know about it.
+
+\code{inputs/cohorts/derived/} holds build output, not source: every file
+in it is regenerated from a manifest row plus a template, so clearing it
+loses nothing that cannot be rebuilt. Hand-written SQL belongs in
+\code{inputs/cohorts/sql/} and is untouched.
+
+Replaces \code{resetCohortManifest(scope = "derived")}, which has been
+removed: a routine authoring action should not sit one string literal away
+from \code{scope = "full"}, which also drops the study's OMOP cohort
+tables.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{CohortManifest$clearDerivedCohorts(confirm = TRUE)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{confirm}}{Logical. If TRUE (default), the user must type "yes" to
+proceed. Set to FALSE for non-interactive use.}
+    }
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    Integer. The number of derived cohort records removed.
 Reload the in-memory manifest from the SQLite database
   }
 }
@@ -371,7 +414,7 @@ Reload the in-memory manifest from the SQLite database
 \subsection{\code{CohortManifest$reloadFromDb()}}{
   Re-reads all active cohort records from SQLite and rebuilds the in-memory
 list of CohortDef objects. Useful after external changes to the database
-(e.g., after \code{resetCohortManifest(scope = "derived")}).
+(e.g., after \code{$clearDerivedCohorts()}).
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{CohortManifest$reloadFromDb()}
@@ -652,8 +695,19 @@ nothing is changed.
 \subsection{\code{CohortManifest$addSqlCohort()}}{
   Add a custom SQL cohort
 
-Registers an existing SQL file in the manifest. The file must already exist
-on disk (typically in \verb{sql/}).
+Registers a SQL file in the manifest. The file is \strong{copied} into
+\verb{inputs/cohorts/sql/} under a name derived from \code{label}, and the copy is
+what the manifest registers - so a row always points at a file inside the
+study repository and the manifest stays portable across machines. The
+caller's original file is left untouched.
+
+The label fixes the filename at first registration only: a later
+\code{\link[=updateCohortLabel]{updateCohortLabel()}} changes the label but never moves the file, and an
+upsert (\code{stopIfExists = FALSE}) restages over the already-registered file
+rather than creating a second one.
+
+Two labels that reduce to the same filename (e.g. \code{"T2D broad"} and
+\code{"T2D (broad)"}) are rejected rather than silently overwriting each other.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{CohortManifest$addSqlCohort(
@@ -668,7 +722,8 @@ on disk (typically in \verb{sql/}).
   \subsection{Arguments}{
     \if{html}{\out{<div class="arguments">}}
     \describe{
-      \item{\code{filePath}}{Character. Path to the SQL file.}
+      \item{\code{filePath}}{Character. Path to the source SQL file. Read and copied,
+not registered in place.}
       \item{\code{label}}{Character. Display name for the cohort.}
       \item{\code{category}}{Character. Required classification.}
       \item{\code{tags}}{Named list. Optional metadata tags.}
@@ -759,9 +814,15 @@ inputs leaves the cohort exactly as it was. Default: TRUE (fail-safe).}
 \subsection{\code{CohortManifest$addCirceCohort()}}{
   Add a Circe JSON cohort from disk
 
-Registers an existing Circe-compatible JSON file in the manifest.
-The file must already exist on disk (typically in \verb{json/}).
-Validates that the JSON is valid Circe format using CirceR.
+Registers a Circe-compatible JSON file in the manifest. The JSON is
+validated with CirceR first, then \strong{copied} into \verb{inputs/cohorts/json/}
+under a name derived from \code{label}; the copy is what gets registered, so a
+row always points at a file inside the study repository. The caller's
+original file is left untouched.
+
+As with \code{\link[=addSqlCohort]{addSqlCohort()}}, the label fixes the filename at first
+registration only, and two labels reducing to the same filename are
+rejected rather than overwriting each other.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{CohortManifest$addCirceCohort(filePath, label, category, tags = list())}
@@ -770,7 +831,8 @@ Validates that the JSON is valid Circe format using CirceR.
   \subsection{Arguments}{
     \if{html}{\out{<div class="arguments">}}
     \describe{
-      \item{\code{filePath}}{Character. Path to the Circe JSON file.}
+      \item{\code{filePath}}{Character. Path to the source Circe JSON file. Read and
+copied, not registered in place.}
       \item{\code{label}}{Character. Display name for the cohort.}
       \item{\code{category}}{Character. Required classification.}
       \item{\code{tags}}{Named list. Optional metadata tags.}
