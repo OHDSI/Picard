@@ -1830,6 +1830,44 @@ manifestValueUnchanged <- function(newValue, storedValue) {
 #' @return Integer vector of transitive dependent IDs in BFS (parent-first)
 #'   order, excluding the seeds themselves.
 #' @keywords internal
+# Definition files on disk under one manifest input folder, as normalized
+# absolute paths.
+#
+# Replaces a `dir.exists()` + `list.files(pattern=, full.names=, recursive=)`
+# pair. Two deliberate choices:
+#
+#   * the existence check stays. `fs::dir_ls()` *warns* on a missing directory
+#     even with `fail = FALSE`, where `list.files()` was silent -- and a study
+#     that uses no SQL cohorts has no `sql/` folder, so the warning would fire
+#     on every sync.
+#   * `type = "file"` keeps a *directory* that merely looks like a definition
+#     file (`inputs/cohorts/json/foo.json/`) out of the set. `list.files()`
+#     included it, which made it an orphan candidate that `unlink()` then
+#     silently failed to remove.
+#
+# @param dir Character or fs_path. The input folder (may not exist).
+# @param ext Character. Extension without the dot, e.g. "json" or "sql".
+# @return Character vector of normalized absolute paths; empty if none.
+#
+# @noRd
+manifest_input_files <- function(dir, ext) {
+  checkmate::assert_string(ext, min.chars = 1)
+
+  if (!fs::dir_exists(dir)) {
+    return(character(0))
+  }
+
+  found <- fs::dir_ls(
+    dir,
+    recurse = TRUE,
+    type = "file",
+    regexp = paste0("[.]", ext, "$")
+  )
+
+  return(as.character(found))
+}
+
+
 findTransitiveDependents <- function(dbPath, cohort_ids) {
   cohort_ids <- as.integer(cohort_ids)
 

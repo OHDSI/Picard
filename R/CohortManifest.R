@@ -3407,7 +3407,9 @@ CohortManifest <- R6::R6Class(
 
       cohorts_dir <- dirname(private$.dbPath)
       derived_dir <- fs::path(cohorts_dir, "derived")
-      if (!dir.exists(derived_dir)) dir.create(derived_dir, recursive = TRUE)
+      if (!dir.exists(derived_dir)) {
+        dir.create(derived_dir, recursive = TRUE)
+      }
 
       template_path <- system.file("sql", "createStratifiedCohort_Stratum.sql", package = "picard")
       template_sql <- readr::read_file(template_path)
@@ -5077,27 +5079,15 @@ CohortManifest <- R6::R6Class(
       checkmate::assert_flag(strict_mode)
       
       cohorts_folder <- private$.manifestDir
-      json_dir <- file.path(cohorts_folder, "json")
-      sql_dir  <- file.path(cohorts_folder, "sql")
 
-      # Collect all source files currently on disk (as normalized absolute paths)
-      on_disk <- c()
-
-      if (dir.exists(json_dir)) {
-        on_disk <- c(on_disk, list.files(json_dir, pattern = "\\.json$",
-                                          full.names = TRUE, recursive = TRUE))
-      }
-
-      if (dir.exists(sql_dir)) {
-        on_disk <- c(on_disk, list.files(sql_dir, pattern = "\\.sql$",
-                                          full.names = TRUE, recursive = TRUE))
-      }
-
-      on_disk <- if (length(on_disk) > 0) {
-        as.character(fs::path_norm(fs::path_abs(on_disk)))
-      } else {
-        character(0)
-      }
+      # Source files currently on disk, as normalized absolute paths.
+      # manifest_input_files() returns them in that form, so the existence
+      # guards and the path_abs()/path_norm() post-step this block used to need
+      # are gone with it.
+      on_disk <- c(
+        manifest_input_files(fs::path(cohorts_folder, "json"), "json"),
+        manifest_input_files(fs::path(cohorts_folder, "sql"), "sql")
+      )
 
       # Pull current active source records from the SQLite manifest
       conn <- private$safe_connect()
@@ -5113,20 +5103,18 @@ CohortManifest <- R6::R6Class(
       # Resolved-absolute form of every stored path, so disk/DB comparisons are
       # independent of which path convention a row was written with. Resolving a
       # path never changes file contents, so this cannot affect a hash.
-      db_resolved <- if (nrow(db_records) > 0) {
-        vapply(db_records$file_path,
+      if (nrow(db_records) > 0) {
+        db_resolved <- vapply(db_records$file_path,
                function(p) as.character(private$resolve_path(p)),
                character(1))
       } else {
-        character(0)
+        db_resolved <- character(0)
       }
 
-      results <- data.frame(
-        id     = integer(),
-        label  = character(),
-        action = character(),
-        stringsAsFactors = FALSE
-      )
+      # Accumulated as a list and bound once at the end: the previous
+      # rbind(results, data.frame(...)) per row reallocated the whole frame on
+      # every append, which dominated sync cost on a large manifest.
+      result_rows <- list()
 
       cli::cli_rule("Syncing Manifest")
 
@@ -5138,7 +5126,7 @@ CohortManifest <- R6::R6Class(
         rec_status <- rec$status
         file_path  <- db_resolved[i]
 
-        if (rec_status %in% c("active", "stale") && !file.exists(file_path)) {
+        if (rec_status %in% c("active", "stale") && !fs::file_exists(file_path)) {
           # File has gone missing — soft-delete, along with any derived
           # dependents (without their parent they can never generate)
           dependents <- findTransitiveDependents(private$.dbPath, rec_id)
@@ -5167,8 +5155,9 @@ CohortManifest <- R6::R6Class(
           } else {
             cli::cli_alert_warning("Missing: {rec_label} (ID {rec_id}) — marked as deleted")
           }
-          results <- rbind(results, data.frame(id = rec_id, label = rec_label,
-                                                action = "missing_flagged", stringsAsFactors = FALSE))
+          result_rows[[length(result_rows) + 1L]] <- data.frame(
+            id = rec_id, label = rec_label, action = "missing_flagged", stringsAsFactors = FALSE
+          )
 
           for (dep_id in dependents) {
             dep_row <- DBI::dbGetQuery(
@@ -5184,13 +5173,14 @@ CohortManifest <- R6::R6Class(
             )
             private$.manifest <- Filter(function(c) c$getId() != dep_id, private$.manifest)
             cli::cli_alert_warning("Cascade: {dep_label} (ID {dep_id}) depends on missing cohort {rec_id} — marked as deleted")
-            results <- rbind(results, data.frame(id = dep_id, label = dep_label,
-                                                  action = "cascade_deleted", stringsAsFactors = FALSE))
+            result_rows[[length(result_rows) + 1L]] <- data.frame(
+              id = dep_id, label = dep_label, action = "cascade_deleted", stringsAsFactors = FALSE
+            )
           }
           next
         }
 
-        if (!file.exists(file_path)) {
+        if (!fs::file_exists(file_path)) {
           next  # Already deleted/purged record with missing file — skip
         }
 
@@ -5212,26 +5202,32 @@ CohortManifest <- R6::R6Class(
               list(new_hash, rec_id)
             )
             # Update in-memory entry if present
-            for (cohort in private$.manifest) {
-              if (cohort$getId() == rec_id) {
-                tmp_def$setId(as.integer(rec_id))
-                tmp_def$setCohortType(rec$cohort_type)
-                if (!is.na(rec$tags) && rec$tags != "") {
-                  tmp_def$tags <- jsonlite::fromJSON(rec$tags, simplifyVector = FALSE)
-                }
-                private$.manifest[[which(sapply(private$.manifest, function(c) c$getId() == rec_id))]] <- tmp_def
-                break
+            # One search. The previous version walked the list to find the
+            # match and then recomputed the index with which(sapply(...)).
+            idx <- which(vapply(
+              private$.manifest,
+              function(cd) cd$getId() == rec_id,
+              logical(1)
+            ))
+            if (length(idx) > 0) {
+              tmp_def$setId(as.integer(rec_id))
+              tmp_def$setCohortType(rec$cohort_type)
+              if (!is.na(rec$tags) && nzchar(rec$tags)) {
+                tmp_def$tags <- jsonlite::fromJSON(rec$tags, simplifyVector = FALSE)
               }
+              private$.manifest[[idx[1]]] <- tmp_def
             }
             cli::cli_alert_warning("Hash updated: {rec_label} (ID {rec_id})")
-            results <- rbind(results, data.frame(id = rec_id, label = rec_label,
-                                                  action = "hash_updated", stringsAsFactors = FALSE))
+            result_rows[[length(result_rows) + 1L]] <- data.frame(
+              id = rec_id, label = rec_label, action = "hash_updated", stringsAsFactors = FALSE
+            )
 
             # Cascade stale to all derived cohorts that depend on this one
             private$cascade_stale_downstream(rec_id)
           } else {
-            results <- rbind(results, data.frame(id = rec_id, label = rec_label,
-                                                  action = "unchanged", stringsAsFactors = FALSE))
+            result_rows[[length(result_rows) + 1L]] <- data.frame(
+              id = rec_id, label = rec_label, action = "unchanged", stringsAsFactors = FALSE
+            )
           }
         }, error = function(e) {
           cli::cli_alert_danger("Error checking {rec_label}: {e$message}")
@@ -5246,14 +5242,18 @@ CohortManifest <- R6::R6Class(
           cli::cli_rule("Removing {length(orphaned_files)} orphaned file(s) from disk")
           
           for (f in orphaned_files) {
-            f_rel <- fs::path_rel(f)
+            f_rel <- fs::path_rel(f, start = private$.projectRoot)
             tryCatch({
-              unlink(f)
+              # fs::file_delete() throws where unlink() only returns a status
+              # code, so this tryCatch can finally fire.
+              fs::file_delete(f)
               cli::cli_alert_success("Deleted orphaned file: {f_rel}")
-              results <- rbind(results, data.frame(id = NA_integer_, 
-                                                    label = tools::file_path_sans_ext(basename(f_rel)),
-                                                    action = "auto_removed_orphan", 
-                                                    stringsAsFactors = FALSE))
+              result_rows[[length(result_rows) + 1L]] <- data.frame(
+                id = NA_integer_,
+                label = as.character(fs::path_ext_remove(fs::path_file(f_rel))),
+                action = "auto_removed_orphan",
+                stringsAsFactors = FALSE
+              )
             }, error = function(e) {
               cli::cli_alert_warning("Could not delete orphaned file {f_rel}: {e$message}")
             })
@@ -5262,7 +5262,7 @@ CohortManifest <- R6::R6Class(
           # Warn-only mode (for testing or audit trails)
           cli::cli_alert_warning("{length(orphaned_files)} orphaned file(s) on disk not in manifest:")
           for (f in utils::head(orphaned_files, 5)) {
-            f_rel <- fs::path_rel(f)
+            f_rel <- fs::path_rel(f, start = private$.projectRoot)
             cli::cli_bullets(c("!" = "{f_rel}"))
           }
           if (length(orphaned_files) > 5) {
@@ -5273,6 +5273,17 @@ CohortManifest <- R6::R6Class(
       }
 
       # ── Summary ──────────────────────────────────────────────────────────────
+      if (length(result_rows) == 0) {
+        results <- data.frame(
+          id     = integer(),
+          label  = character(),
+          action = character(),
+          stringsAsFactors = FALSE
+        )
+      } else {
+        results <- dplyr::bind_rows(result_rows)
+      }
+
       n_hash_updated <- sum(results$action == "hash_updated")
       n_missing <- sum(results$action == "missing_flagged")
       n_orphan_removed <- sum(results$action == "auto_removed_orphan")

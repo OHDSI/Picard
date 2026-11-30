@@ -2825,21 +2825,10 @@ ConceptSetManifest <- R6::R6Class(
       checkmate::assert_flag(strict_mode)
       
       concept_sets_folder <- private$.manifestDir
-      json_dir <- file.path(concept_sets_folder, "json")
 
-      # Collect all JSON files currently on disk (as normalized absolute paths)
-      on_disk <- c()
-
-      if (dir.exists(json_dir)) {
-        on_disk <- c(on_disk, list.files(json_dir, pattern = "\\.json$",
-                                         full.names = TRUE, recursive = TRUE))
-      }
-
-      on_disk <- if (length(on_disk) > 0) {
-        as.character(fs::path_norm(fs::path_abs(on_disk)))
-      } else {
-        character(0)
-      }
+      # JSON files currently on disk, as normalized absolute paths. Lockstep
+      # with CohortManifest$syncManifest(), which lists json/ and sql/.
+      on_disk <- manifest_input_files(fs::path(concept_sets_folder, "json"), "json")
 
       # Pull current records from the SQLite manifest
       conn <- private$safe_connect()
@@ -2854,20 +2843,17 @@ ConceptSetManifest <- R6::R6Class(
 
       # Resolved-absolute form of every stored path, so disk/DB comparisons are
       # independent of which path convention a row was written with.
-      db_resolved <- if (nrow(db_records) > 0) {
-        vapply(db_records$file_path,
+      if (nrow(db_records) > 0) {
+        db_resolved <- vapply(db_records$file_path,
                function(p) as.character(private$resolve_file_path(p)),
                character(1))
       } else {
-        character(0)
+        db_resolved <- character(0)
       }
 
-      results <- data.frame(
-        id     = integer(),
-        label  = character(),
-        action = character(),
-        stringsAsFactors = FALSE
-      )
+      # Accumulated as a list and bound once at the end; see the note in
+      # CohortManifest$syncManifest().
+      result_rows <- list()
 
       cli::cli_rule("Syncing Concept Set Manifest")
 
@@ -2879,7 +2865,7 @@ ConceptSetManifest <- R6::R6Class(
         rec_status <- rec$status
         file_path  <- db_resolved[i]
 
-        if (rec_status == "active" && !file.exists(file_path)) {
+        if (rec_status == "active" && !fs::file_exists(file_path)) {
           # File has gone missing — soft-delete
           DBI::dbExecute(
             conn,
@@ -2889,12 +2875,13 @@ ConceptSetManifest <- R6::R6Class(
           # Remove from in-memory list
           private$.manifest <- Filter(function(cs) cs$getId() != rec_id, private$.manifest)
           cli::cli_alert_warning("Missing: {rec_label} (ID {rec_id}) — soft-deleted")
-          results <- rbind(results, data.frame(id = rec_id, label = rec_label,
-                                               action = "missing_flagged", stringsAsFactors = FALSE))
+          result_rows[[length(result_rows) + 1L]] <- data.frame(
+            id = rec_id, label = rec_label, action = "missing_flagged", stringsAsFactors = FALSE
+          )
           next
         }
 
-        if (!file.exists(file_path)) {
+        if (!fs::file_exists(file_path)) {
           next  # already deleted/purged record with missing file — skip
         }
 
@@ -2910,7 +2897,7 @@ ConceptSetManifest <- R6::R6Class(
               list(new_hash, rec_id)
             )
             # Update in-memory entry if present
-            idx <- which(sapply(private$.manifest, function(cs) cs$getId() == rec_id))
+            idx <- which(vapply(private$.manifest, function(cs) cs$getId() == rec_id, logical(1)))
 
             if (length(idx) > 0) {
               tmp_def$setId(as.integer(rec_id))
@@ -2923,11 +2910,13 @@ ConceptSetManifest <- R6::R6Class(
             }
 
             cli::cli_alert_warning("Hash updated: {rec_label} (ID {rec_id})")
-            results <- rbind(results, data.frame(id = rec_id, label = rec_label,
-                                                 action = "hash_updated", stringsAsFactors = FALSE))
+            result_rows[[length(result_rows) + 1L]] <- data.frame(
+              id = rec_id, label = rec_label, action = "hash_updated", stringsAsFactors = FALSE
+            )
           } else {
-            results <- rbind(results, data.frame(id = rec_id, label = rec_label,
-                                                 action = "unchanged", stringsAsFactors = FALSE))
+            result_rows[[length(result_rows) + 1L]] <- data.frame(
+              id = rec_id, label = rec_label, action = "unchanged", stringsAsFactors = FALSE
+            )
           }
         }, error = function(e) {
           cli::cli_alert_danger("Error checking {rec_label}: {e$message}")
@@ -2942,14 +2931,18 @@ ConceptSetManifest <- R6::R6Class(
           cli::cli_rule("Removing {length(orphaned_files)} orphaned file(s) from disk")
           
           for (f in orphaned_files) {
-            f_rel <- fs::path_rel(f)
+            f_rel <- fs::path_rel(f, start = private$.projectRoot)
             tryCatch({
-              unlink(f)
+              # fs::file_delete() throws where unlink() only returns a status
+              # code, so this tryCatch can finally fire.
+              fs::file_delete(f)
               cli::cli_alert_success("Deleted orphaned file: {f_rel}")
-              results <- rbind(results, data.frame(id = NA_integer_, 
-                                                    label = tools::file_path_sans_ext(basename(f_rel)),
-                                                    action = "auto_removed_orphan", 
-                                                    stringsAsFactors = FALSE))
+              result_rows[[length(result_rows) + 1L]] <- data.frame(
+                id = NA_integer_,
+                label = as.character(fs::path_ext_remove(fs::path_file(f_rel))),
+                action = "auto_removed_orphan",
+                stringsAsFactors = FALSE
+              )
             }, error = function(e) {
               cli::cli_alert_warning("Could not delete orphaned file {f_rel}: {e$message}")
             })
@@ -2969,6 +2962,17 @@ ConceptSetManifest <- R6::R6Class(
       }
 
       # ── Summary ──────────────────────────────────────────────────────────────
+      if (length(result_rows) == 0) {
+        results <- data.frame(
+          id     = integer(),
+          label  = character(),
+          action = character(),
+          stringsAsFactors = FALSE
+        )
+      } else {
+        results <- dplyr::bind_rows(result_rows)
+      }
+
       n_updated <- sum(results$action == "hash_updated")
       n_missing <- sum(results$action == "missing_flagged")
       n_orphan_removed <- sum(results$action == "auto_removed_orphan")

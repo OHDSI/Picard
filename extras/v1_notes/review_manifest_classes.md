@@ -12,7 +12,7 @@ Supersedes `manifest_class_review.md` and `notes_v1_pathway.md`.
 
 **How to read it.** The two tables below are the index. **§1–§6** describe how the code
 works today, with file:line references — the implementation reference. **§5.1** withdraws a wrong finding; **§6.1** is the one major open
-decision; **§6.2** proposes splitting `resetCohortManifest()`; **§6.3** records the #167 outcome. **§7** records Katy's review input, **§8** is the issue map, **§9** the
+decision; **§6.2** proposes splitting `resetCohortManifest()`; **§6.3** records the #167 outcome and **§6.4** the #121 identity decision. **§7** records Katy's review input, **§8** is the issue map, **§9** the
 priority list to work from now, **§10** the full dependency graph. Decisions and open
 questions are up front.
 
@@ -22,19 +22,20 @@ questions are up front.
 
 | | |
 |---|---|
-| **0.0.9 — data loss fixes** | **done:** #158 (`4260771`), #69 (`659c458`, `cdd45db`), #173 (`caa78b8`, `548f68f`), #139 (`8d49426`, `918df68`). **open:** #166, #121. **#167 → external PR #175**, awaiting its rebase onto this branch — §6.3 |
+| **0.0.9 — data loss fixes** | **done:** #158 (`4260771`), #69 (`659c458`, `cdd45db`), #173 (`caa78b8`, `548f68f`), #139 (`8d49426`, `918df68`), #121 (`b601bb5`, `5dcbf0d`). **open:** #166 — the last item needing a decision. **#167 → external PR #175**, awaiting its rebase onto this branch — §6.3 |
 | **Wave 2 (the gate)** | #157 + #165's H1/H3/H4/H8 — not started |
 | **Waves 3–4** | #144, #159, then #161, #165-remainder, #168, #160 — not started |
 | **Issues closed** | #46 and #64 (both retired into #163), #132 (superseded by #139), #156, #158 |
-| **Issues filed from this review** | #165, #166, #167, #168, #173 (closed), #174 |
+| **Issues filed from this review** | #165, #166, #167, #168, #173 (closed), #174, **#177** (filed from #167's test pass — §6.3) |
 | **Blocked on the execution track** | #163's verify mode, pending the disagreement in §7. #162 (D12) is settled and unimplemented |
 | **Blocking the execution track** | **#144** — exec D11's builder-loop collapse and D13.8b both wait on it |
-| **Open review input** | Katy objects to exec D11's verify mode (#163) and has answered #144's `databaseId` question. §7 |
+| **Open review input** | Katy objects to exec D11's verify mode (#163) and has answered #144's `databaseId` question. §7. **#176** is further input on #163(a) — §6.1 |
 | **Outside contribution in flight** | **PR #175** (@chenyangsu) closes #167 and is a **superset** of the local attempt — it fixes twelve sites the review never found. Rebase requested onto `ml_manifest_work`; the local attempt is parked unpushed. **§6.3** |
 | ⚠️ **Major decision point** | **#163 — how input builder scripts are sourced.** Not a defect and not a default: it decides the shape of the builder workflow. #46 and #64 are both closed into it. **Do not implement around it** — §6.1 |
 
-**Picking this back up.** §9 is the next work. **#166 needs a decision before code**; #139,
-#121 and #69 do not.
+**Picking this back up.** 0.0.9 is down to **#166**, which is a decision, not code — §9's
+P2 row has the recommendation. After that the gate (#157 + #165's H1/H3/H4/H8) is the next
+real work and needs nothing from anybody. **#121 is done** — §6.4.
 
 ---
 
@@ -51,6 +52,7 @@ questions are up front.
 | **M7** | Generated vs staged file writes | Generated content uses `readr::write_lines()` (always LF); staged content is a **byte-exact `fs::file_copy()`**. Base `writeLines()` emitted CRLF on Windows, so one cohort hashed differently per platform |
 | **M8** | Input-builder workflow (#163) | **Settled in exec D11**, not here: `skipInputBuilders` removed, both manifests scaffolded by `initUlyssesRepo()`, init functions made quiet-idempotent. ⚠️ **Verify mode is contested** — Katy objects (§7); treat it as open |
 | **M9** | Script evaluation (#162) | **Settled in exec D12**: the pipeline never uses `globalenv()`; one child env per script |
+| **M10** | What identifies a manifest row | **`label`, uniformly.** `atlasId` is an **API locator**, meaningful only on the ATLAS route and absent everywhere else — it is never promoted to an identity. #121's rename works by consulting it *only* when the label lookup misses and the caller passed `stopIfExists = FALSE`. §6.4 |
 
 ### Still outstanding
 
@@ -262,10 +264,12 @@ only.
 | concept-set indexes are plain `IF NOT EXISTS`, so can never be widened | → #161 |
 | naming: `resolve_path`/`resolve_file_path`, `insert_cohort`/`insert_concept_set`, `find_registered_*`/`find_active_*` | → #161 |
 | `print`, `statusReport`, `reloadFromDb`, entry-tibble resolvers are cohort-only | → #161 |
-| **`deleteConceptSet()` never refreshes `.manifest`** — a literal `TODO` at `ConceptSetManifest.R:1951`. `deleteCohort()` refreshes (`CohortManifest.R:6054`). The write-side half of the missing `reloadFromDb` above, and the more serious half: with no public reload there is no workaround either | → #161, **see §6.3** |
+| **`deleteConceptSet()` never refreshes `.manifest`** — a literal `TODO` at `ConceptSetManifest.R:1951`. `deleteCohort()` refreshes (`CohortManifest.R:6054`). The write-side half of the missing `reloadFromDb` above, and the more serious half: with no public reload there is no workaround either | → **#177**, gated on #161's refresh rule. §6.3 |
 | both deletes print `cli_alert_success` after a *failed* status UPDATE — the `tryCatch` handler only alerts, so execution falls through. `ConceptSetManifest.R:1949`'s `return(invisible(NULL))` is inside the handler and returns from it, not from the method (F5's family, missed because the review only grepped the two `load_manifest_from_db()` cases) | → #161 |
 | `viewManifest()` signatures diverge materially (`tagDelimiter` vs `tags_format`) | → #161 |
 | `insert_concept_set()` relativizes *inside* the insert (`:151`); `insert_cohort()` expects the caller to have done it | → #161 |
+| ~~`addConceptSetFile()` never checked label uniqueness~~ — `addCirceCohort()` always called `validate_label_unique()` before staging; the concept-set side had no check, so a duplicate label surfaced as #158's *filename* collision instead | **fixed** (`b601bb5`) — §6.4 |
+| the label lookup sits in different places: `ConceptSetManifest` looks it up unconditionally then branches on `stopIfExists`; `CohortManifest` looks it up only inside `if (!stopIfExists)` and relies on `validate_label_unique()` afterwards. Same outcomes, different control flow in the function #121 just touched | → #161 |
 | `loadConceptSetManifest()` not root-aware (`manifest_helpers.R:1242`) | → #159 |
 
 **Make lockstep enforceable:** a test diffing the two member sets against an explicit
@@ -437,9 +441,19 @@ Three questions, each of which changes the code rather than a parameter:
 
 | | Question | Status |
 |---|---|---|
-| **a** | **What is the script set?** A fixed, hardcoded six in a mandatory order, or analyst-organized files discovered at runtime? | open — #46's navigability concern, closed into #163 |
+| **a** | **What is the script set?** A fixed, hardcoded six in a mandatory order, or analyst-organized files discovered at runtime? | open — #46's navigability concern, closed into #163, **plus #176** (below) |
 | **b** | **May a run mutate the manifest?** Verify mode default-on in the release lane, or opt-in, or definition-changes-only | open — **Katy objects** (§7) |
 | **c** | **How many times do builders run?** Once, or once per config block? | **forced by #144**, not by #163 — see §9 |
+
+**#176 belongs here** (@katy-sadowski, 2026-11-28 — filed after this document's last
+revision and otherwise uncatalogued). The builder templates are cluttered with
+commented-out code that is already out of step with the package, and
+`loading_inputs.html` is hard to follow; she suggests some of its guidance should be
+helper functions instead (create the `src` folder, emit a SQL template with the required
+DELETE/INSERT). Her own framing is the reason it is not a separate task:
+*"It sounds like there will be a major refactor of these scripts anyways."* That refactor
+is #163(a). Treat #176 as **requirements input on (a) from the person who uses the
+templates**, not as a docs chore to schedule around it.
 
 Why each is load-bearing:
 
@@ -796,6 +810,97 @@ its own rather than waiting.
 
 ---
 
+## 6.4 `atlasId` is a locator, not an identity (#121, **done**)
+
+`b601bb5` + `5dcbf0d`. Katy's report: re-running `importAtlasConceptSets()` with a concept
+set whose **label had changed**, already passing `stopIfExists = FALSE`, aborted with
+*"ATLAS concept set 5104 is already registered as concept set 44 (Class GLP-1 receptor
+agonists)."*
+
+### Root cause: two dispatch keys, disagreeing
+
+| Step | Keyed on |
+|---|---|
+| `importAtlasConceptSets()` classifies new-vs-registered, via `check_which_atlas_exist()` (`manifest_helpers.R:2040`) | **`atlasId`** — and the `left_join` keeps the *load file's* label |
+| it then delegates to `addAtlasConceptSet()`, which resolves the row to update | **`label`** — misses, because the label moved |
+| execution falls through to the duplicate guard | **`atlasId`** — finds the row, aborts |
+
+The wrapper said "this is an update", the callee said "this is a new row", and the guard
+then correctly refused to register one ATLAS asset twice. Every individual check was
+right; the disagreement was the bug. `stopIfExists = FALSE` could not help — it only gated
+the *label-collision* branch, while the `atlasId` guard was unconditional.
+
+**Both error-message remedies were dead ends**, which is why the report had no workaround:
+*"call `addAtlasConceptSet()` with that label"* means the **old** label, so a rename was
+impossible; and `updateAtlasConceptSets()` only ever writes `hash` and `updated_at`
+(`ConceptSetManifest.R:2691`) — it never touches a label. Both now say what actually works.
+
+### M10 — the decision
+
+**`label` remains the manifest's identity, uniformly. `atlasId` is an API locator, not an
+identity.** It is meaningful only on the ATLAS route and does not exist on any other, so it
+earns no standing outside the functions that talk to ATLAS.
+
+This was explicitly chosen over the tempting alternative — making `atlasId` the primary
+lookup in `addAtlas*()` — which would have promoted it to a de facto identity for every row
+that ever passed through ATLAS and left two classes of row behaving differently forever.
+
+The fix is therefore narrow: `label` stays the primary lookup, and the `atlasId` fallback
+fires only when **both** the label lookup missed **and** `stopIfExists = FALSE` — i.e. only
+inside the ATLAS route, and only once the caller has already asked for an in-place update.
+
+```r
+existing_id <- private$find_active_id_by_label(label)   # identity, unchanged
+
+renamed_from <- NA_character_
+if (is.na(existing_id) && !stopIfExists) {
+  prior <- private$find_active_atlas_registration(atlasId)
+  if (nrow(prior) > 0) {
+    existing_id  <- as.integer(prior$id[1])
+    renamed_from <- as.character(prior$label[1])
+  }
+}
+```
+
+That drops into the existing upsert path, so the identity guard, the temp-file write, the
+unchanged-definition short-circuit and the hash comparison all still apply. The only other
+change is passing `label` into the metadata refresh — `update_concept_set_def()` /
+`update_cohort_def()` already exclude self from their uniqueness check, so re-passing an
+unchanged label is a no-op and a changed one lands.
+
+### It was a lockstep bug, and the issue only reported half of it
+
+`CohortManifest$addAtlasCohort()` had the identical defect, reached identically, because
+`importAtlasCohorts()` calls the **same** `check_which_atlas_exist()` helper. Renaming an
+ATLAS *cohort* failed exactly the same way. Fixed in both — note this is not drift: the two
+classes agreed, sharing one design and one helper, so there was no precedent to copy from
+one side to the other.
+
+The remaining seam: `check_which_atlas_exist()` still classifies by `atlasId` while
+`add*()` resolves by `label`. After the fix they agree on outcomes rather than
+contradicting, so there is no bug — but two keys are still live in one flow. Left alone
+deliberately rather than tidied under a bug fix.
+
+### Found while testing: Capr-gated fixtures silently delete concept-set coverage
+
+The three concept-set tests **skipped on first run**: `csm_test_atlas_fixture_jsons()`
+builds its fake ATLAS payloads with `Capr::writeConceptSet()`, and `{Capr}` is not installed
+in this environment. The cohort mirror ran, the concept-set half did not — a lockstep fix
+half-verified, with nothing in the output to say so beyond a `SKIP` line.
+
+A CIRCE concept-set expression is exactly the inner `expression` object of a cohort's
+`ConceptSets` entry, so `csm_test_atlas_fixture_jsons_no_capr()` now extracts one from the
+existing `ckd.json` / `t2d.json` fixtures — verified that `ConceptSetDef` accepts both. The
+three tests run; that file went from 19 skips to 16.
+
+**This is worth its own issue.** 37 of the suite's 39 skips are Capr-gated, and eight more
+call sites in `test-ConceptSetManifest-management.R` still use the Capr fixture. Any
+concept-set behaviour tested only through it is untested wherever Capr is absent — which,
+with no CI running R CMD check, means untested everywhere but a developer's own machine.
+New concept-set tests should prefer the Capr-free helper.
+
+---
+
 ## 7. Review comments from Katy — open input
 
 Four comments from @katy-sadowski bear on this plan. Recorded here because three of them
@@ -892,7 +997,7 @@ so that "reproducibility is handled" is not mistaken for "reproducibility is shi
 | ~~#158~~ | staging | **done**, `4260771` |
 | **#166** | `autoSync` hard-deletes unregistered files | **needs the default decided.** Also surfaces a *seventh* hardcoded `cohort_type` list for #160, and the recursive glob makes `sql/` subfolders unsafe for work in progress |
 | **#139** | **done** (`8d49426` + this branch) — the item sort fixed the reported symptom; the key-order remainder is now closed. See §5.1 |
-| **#121** | `importAtlasConceptSets` can't update a label | reported bug with a traceback |
+| ~~#121~~ | ~~`importAtlasConceptSets` can't update a label~~ | **done** (`b601bb5`, `5dcbf0d`). Was a lockstep bug — the cohort side had it too. §6.4 |
 | **#69** | builder free functions create a table-less sqlite | largely defused by exec D11 (scaffold creates both manifests); the root-cause guard still lands |
 | **#167** | F4 + F5 + F6 | **in flight as PR #175** (outside contributor), awaiting a rebase onto this branch. Lands ahead of #157 rather than folded into it, so F4 is in before #160 exports `registerDerivedCohort()`. §6.3 |
 
@@ -940,7 +1045,7 @@ manifest classes:
 | # | What | Why first |
 |---|---|---|
 | ~~#139~~ | ~~concept-set canonicalization on fetch~~ | **done.** The premise was wrong — see §5.1. The reported symptom was fixed in `8d49426`; the latent key-order half is now closed too |
-| **#121** | `importAtlasConceptSets` can't update a label even with `stopIfExists = FALSE` | Reported bug with a traceback; a user is blocked |
+| ~~#121~~ | ~~`importAtlasConceptSets` can't update a label even with `stopIfExists = FALSE`~~ | **done** (`b601bb5`, `5dcbf0d`) — settled by **M10**: `label` is the identity, `atlasId` only a locator. §6.4 |
 | **#167** | F4 parameter binding, F5 the no-op returns, F6 id allocation in a transaction | **PR #175 covers all three plus twelve sites the review missed.** No longer three one-liners: F4 is eleven queries and F5 is four returns, two of them a user-visible false success. Do not re-implement — review and take the PR. §6.3 |
 | **#69** (guard half only) | reject a nonexistent `dbPath` in the `cohort_builders.R` free functions | The scaffolding half belongs to exec D11 → #163. Do the guard, leave the scaffolding |
 
