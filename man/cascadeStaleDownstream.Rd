@@ -4,12 +4,14 @@
 \alias{cascadeStaleDownstream}
 \title{Cascade stale status to downstream dependents}
 \usage{
-cascadeStaleDownstream(dbPath, cohort_ids)
+cascadeStaleDownstream(dbPath, cohort_ids, conn = NULL)
 }
 \arguments{
 \item{dbPath}{Character. Path to the manifest SQLite database.}
 
 \item{cohort_ids}{Integer vector. The seed cohort IDs that changed.}
+
+\item{conn}{an optional active connection to avoid duplicate manifest connections}
 }
 \value{
 Invisibly returns the integer vector of IDs marked stale.

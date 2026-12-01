@@ -2998,70 +2998,90 @@ ConceptSetManifest <- R6::R6Class(
       cli::cli_rule("Syncing Concept Set Manifest")
 
       # ── Step 1: check files already in the manifest ──────────────────────────
-      for (i in seq_len(nrow(db_records))) {
-        rec        <- db_records[i, ]
-        rec_id     <- rec$id
-        rec_label  <- rec$label
-        rec_status <- rec$status
-        file_path  <- db_resolved[i]
+      #
+      # One transaction around the whole loop: it soft-deletes rows whose file
+      # is gone and rehashes rows whose file drifted, and a failure partway used
+      # to leave the manifest half-synced. No dependency graph here, so no
+      # cascade -- but the pair still wants atomicity. Lockstep with
+      # CohortManifest$syncManifest(), which carries the full note on why
+      # nothing in here may open a second connection.
+      sync_failed <- TRUE
+      on.exit(
+        {
+          if (sync_failed) {
+            private$load_manifest_from_db()
+          }
+        },
+        add = TRUE
+      )
 
-        if (rec_status == "active" && !fs::file_exists(file_path)) {
-          # File has gone missing — soft-delete
-          DBI::dbExecute(
-            conn,
-            "UPDATE concept_set_manifest SET status = 'deleted', deleted_at = CURRENT_TIMESTAMP WHERE id = ?",
-            list(rec_id)
-          )
-          # Remove from in-memory list
-          private$.manifest <- Filter(function(cs) cs$getId() != rec_id, private$.manifest)
-          cli::cli_alert_warning("Missing: {rec_label} (ID {rec_id}) — soft-deleted")
-          result_rows[[length(result_rows) + 1L]] <- data.frame(
-            id = rec_id, label = rec_label, action = "missing_flagged", stringsAsFactors = FALSE
-          )
-          next
-        }
+      DBI::dbWithTransaction(conn, {
+        for (i in seq_len(nrow(db_records))) {
+          rec        <- db_records[i, ]
+          rec_id     <- rec$id
+          rec_label  <- rec$label
+          rec_status <- rec$status
+          file_path  <- db_resolved[i]
 
-        if (!fs::file_exists(file_path)) {
-          next  # already deleted/purged record with missing file — skip
-        }
-
-        # Recompute hash and compare
-        tryCatch({
-          tmp_def <- ConceptSetDef$new(label = rec_label, category = rec$category, tags = list(), filePath = file_path)
-          new_hash <- tmp_def$getHash()
-
-          if (new_hash != rec$hash) {
+          if (rec_status == "active" && !fs::file_exists(file_path)) {
+            # File has gone missing — soft-delete
             DBI::dbExecute(
               conn,
-              "UPDATE concept_set_manifest SET hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-              list(new_hash, rec_id)
+              "UPDATE concept_set_manifest SET status = 'deleted', deleted_at = CURRENT_TIMESTAMP WHERE id = ?",
+              list(rec_id)
             )
-            # Update in-memory entry if present
-            idx <- which(vapply(private$.manifest, function(cs) cs$getId() == rec_id, logical(1)))
+            # Remove from in-memory list
+            private$.manifest <- Filter(function(cs) cs$getId() != rec_id, private$.manifest)
+            cli::cli_alert_warning("Missing: {rec_label} (ID {rec_id}) — soft-deleted")
+            result_rows[[length(result_rows) + 1L]] <- data.frame(
+              id = rec_id, label = rec_label, action = "missing_flagged", stringsAsFactors = FALSE
+            )
+            next
+          }
 
-            if (length(idx) > 0) {
-              tmp_def$setId(as.integer(rec_id))
+          if (!fs::file_exists(file_path)) {
+            next  # already deleted/purged record with missing file — skip
+          }
 
-              if (!is.na(rec$tags) && rec$tags != "") {
-                tmp_def$tags <- jsonlite::fromJSON(rec$tags, simplifyVector = FALSE)
+          # Recompute hash and compare
+          tryCatch({
+            tmp_def <- ConceptSetDef$new(label = rec_label, category = rec$category, tags = list(), filePath = file_path)
+            new_hash <- tmp_def$getHash()
+
+            if (new_hash != rec$hash) {
+              DBI::dbExecute(
+                conn,
+                "UPDATE concept_set_manifest SET hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                list(new_hash, rec_id)
+              )
+              # Update in-memory entry if present
+              idx <- which(vapply(private$.manifest, function(cs) cs$getId() == rec_id, logical(1)))
+
+              if (length(idx) > 0) {
+                tmp_def$setId(as.integer(rec_id))
+
+                if (!is.na(rec$tags) && rec$tags != "") {
+                  tmp_def$tags <- jsonlite::fromJSON(rec$tags, simplifyVector = FALSE)
+                }
+
+                private$.manifest[[idx]] <- tmp_def
               }
 
-              private$.manifest[[idx]] <- tmp_def
+              cli::cli_alert_warning("Hash updated: {rec_label} (ID {rec_id})")
+              result_rows[[length(result_rows) + 1L]] <- data.frame(
+                id = rec_id, label = rec_label, action = "hash_updated", stringsAsFactors = FALSE
+              )
+            } else {
+              result_rows[[length(result_rows) + 1L]] <- data.frame(
+                id = rec_id, label = rec_label, action = "unchanged", stringsAsFactors = FALSE
+              )
             }
-
-            cli::cli_alert_warning("Hash updated: {rec_label} (ID {rec_id})")
-            result_rows[[length(result_rows) + 1L]] <- data.frame(
-              id = rec_id, label = rec_label, action = "hash_updated", stringsAsFactors = FALSE
-            )
-          } else {
-            result_rows[[length(result_rows) + 1L]] <- data.frame(
-              id = rec_id, label = rec_label, action = "unchanged", stringsAsFactors = FALSE
-            )
-          }
-        }, error = function(e) {
-          cli::cli_alert_danger("Error checking {rec_label}: {e$message}")
-        })
-      }
+          }, error = function(e) {
+            cli::cli_alert_danger("Error checking {rec_label}: {e$message}")
+          })
+        }
+      })
+      sync_failed <- FALSE
 
       # ── Step 2: Auto-remove orphaned files not in manifest ──────────────────
       # A row with no file is broken; a file with no row is inert. Report by

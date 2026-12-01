@@ -925,3 +925,151 @@ testthat::test_that("a deleted row is excluded from sync and stops shielding its
   orphans <- suppressMessages(manifest$cleanupOrphans(confirm = TRUE))
   testthat::expect_true(as.character(registered) %in% as.character(orphans))
 })
+
+# --- transactional syncManifest(): the conn-threading work -------------------
+
+# Testing: the cascade helpers accept a caller's connection and do not close it.
+# This is what makes the transaction below possible — both used to open their own
+# connection by path, which under a write transaction fails with
+# "database is locked".
+testthat::test_that("findTransitiveDependents and cascadeStaleDownstream accept a supplied connection", {
+  setup <- cm_test_seed_manifest_for_builders("tx-helpers-conn")
+  manifest <- setup$manifest
+
+  manifest$buildUnionCohort(
+    label = "Union For Cascade",
+    category = "Derived Cohorts",
+    cohortEntries = manifest$queryCohortsByLabel(
+      c("Chronic Kidney Disease", "Type 2 Diabetes"), matchType = "exact"
+    )
+  )
+
+  rows <- manifest$tabulateManifest(filter = "active")
+  parentId <- as.integer(rows$id[rows$label == "Chronic Kidney Disease"][1])
+
+  conn <- DBI::dbConnect(RSQLite::SQLite(), manifest$getDbPath())
+  on.exit(DBI::dbDisconnect(conn), add = TRUE)
+
+  deps <- findTransitiveDependents(manifest$getDbPath(), parentId, conn = conn)
+  testthat::expect_true(length(deps) > 0)
+
+  # the caller still owns the connection — the helper must not have closed it
+  testthat::expect_true(DBI::dbIsValid(conn))
+
+  staled <- cascadeStaleDownstream(manifest$getDbPath(), parentId, conn = conn)
+  testthat::expect_setequal(staled, deps)
+  testthat::expect_true(DBI::dbIsValid(conn))
+})
+
+# Testing: the standalone route still works with no connection supplied. This is
+# how cohort_builders.R's free functions reach the cascade, so it must not
+# regress when the conn parameter is threaded through the class.
+testthat::test_that("the cascade helpers still work without a supplied connection", {
+  setup <- cm_test_seed_manifest_for_builders("tx-helpers-standalone")
+  manifest <- setup$manifest
+
+  manifest$buildUnionCohort(
+    label = "Union Standalone",
+    category = "Derived Cohorts",
+    cohortEntries = manifest$queryCohortsByLabel(
+      c("Chronic Kidney Disease", "Type 2 Diabetes"), matchType = "exact"
+    )
+  )
+
+  rows <- manifest$tabulateManifest(filter = "active")
+  parentId <- as.integer(rows$id[rows$label == "Chronic Kidney Disease"][1])
+
+  deps <- findTransitiveDependents(manifest$getDbPath(), parentId)
+  testthat::expect_true(length(deps) > 0)
+
+  staled <- cascadeStaleDownstream(manifest$getDbPath(), parentId)
+  testthat::expect_setequal(staled, deps)
+
+  after <- manifest$tabulateManifest(filter = "all")
+  testthat::expect_true(all(after$status[after$id %in% deps] == "stale"))
+})
+
+# Testing: a sync with a derived dependent completes without a locked database.
+# Before the conn threading, syncManifest()'s loop called both helpers, each of
+# which opened its own connection — so wrapping the loop in a transaction
+# deadlocked. The cascade path is the one that exercises both helpers.
+testthat::test_that("syncManifest cascades inside its transaction without locking", {
+  setup <- cm_test_seed_manifest_for_builders("tx-sync-cascade")
+  manifest <- setup$manifest
+
+  manifest$buildUnionCohort(
+    label = "Union To Orphan",
+    category = "Derived Cohorts",
+    cohortEntries = manifest$queryCohortsByLabel(
+      c("Chronic Kidney Disease", "Type 2 Diabetes"), matchType = "exact"
+    )
+  )
+
+  # delete a parent's file so the missing-file branch fires and cascades
+  parentFile <- cm_test_registered_path(manifest, "Chronic Kidney Disease")
+  fs::file_delete(parentFile)
+
+  messages <- testthat::capture_messages(
+    results <- manifest$syncManifest(orphanAction = "warn")
+  )
+
+  testthat::expect_false(any(grepl("database is locked", messages, fixed = TRUE)))
+  testthat::expect_false(any(grepl("Error checking", messages, fixed = TRUE)))
+
+  testthat::expect_true("missing_flagged" %in% results$action)
+  testthat::expect_true("cascade_deleted" %in% results$action)
+
+  after <- manifest$tabulateManifest(filter = "all")
+  testthat::expect_equal(after$status[after$label == "Chronic Kidney Disease"], "deleted")
+  testthat::expect_equal(after$status[after$label == "Union To Orphan"], "deleted")
+})
+
+# Testing: a failure partway through the loop rolls the database back, and the
+# in-memory manifest is resynced so the object cannot disagree with the rows.
+# The second dbExecute() is inside the transaction, after the first soft-delete
+# has already been written.
+testthat::test_that("a syncManifest failure rolls back and leaves the manifest consistent", {
+  setup <- cm_test_seed_manifest_for_builders("tx-sync-rollback")
+  manifest <- setup$manifest
+  paths <- setup$paths
+
+  manifest$buildUnionCohort(
+    label = "Union To Keep",
+    category = "Derived Cohorts",
+    cohortEntries = manifest$queryCohortsByLabel(
+      c("Chronic Kidney Disease", "Type 2 Diabetes"), matchType = "exact"
+    )
+  )
+
+  fs::file_delete(cm_test_registered_path(manifest, "Chronic Kidney Disease"))
+  before <- manifest$tabulateManifest(filter = "all")
+
+  calls <- 0L
+  realExecute <- DBI::dbExecute
+  testthat::expect_error(
+    testthat::with_mocked_bindings(
+      dbExecute = function(conn, statement, ...) {
+        calls <<- calls + 1L
+        if (calls == 2L) {
+          stop("injected failure")
+        }
+        realExecute(conn, statement, ...)
+      },
+      .package = "DBI",
+      suppressMessages(manifest$syncManifest(orphanAction = "warn"))
+    ),
+    regexp = "injected failure"
+  )
+
+  # the database is untouched: no row was soft-deleted despite the first write
+  after <- manifest$tabulateManifest(filter = "all")
+  testthat::expect_equal(after$status, before$status)
+  testthat::expect_equal(after$hash, before$hash)
+
+  # and the in-memory manifest agrees with the rolled-back rows, which is what a
+  # cold reopen of the same database sees
+  reopened <- CohortManifest$new(dbPath = manifest$getDbPath())
+  inMemory <- sort(vapply(manifest$getManifest(), function(d) d$getId(), integer(1)))
+  coldOpen <- sort(vapply(reopened$getManifest(), function(d) d$getId(), integer(1)))
+  testthat::expect_equal(inMemory, coldOpen)
+})

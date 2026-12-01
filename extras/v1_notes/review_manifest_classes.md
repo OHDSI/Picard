@@ -1,7 +1,7 @@
 # Picard — Manifest Classes: Decisions and Findings
 
-**Reviewed:** 2026-11-17 · **Revised:** 2026-11-24
-**Against:** `ml_manifest_work` @ `4260771` (line numbers below are current as of that commit)
+**Reviewed:** 2026-11-17 · **Revised:** 2026-12-01
+**Against:** `ml_manifest_work` @ `8b71360`
 **Code read:** `R/CohortManifest.R`, `R/ConceptSetManifest.R`, `R/CohortDef.R`,
 `R/ConceptSetDef.R`, `R/manifest_helpers.R`, `R/cohort_builders.R`,
 `R/migrateCohortManifest.R`, `R/migrateConceptSetManifest.R`, `R/WebApi.R`
@@ -10,34 +10,141 @@ and its **D12** settles #162, both of which sit in the Manifest Updates mileston
 
 Supersedes `manifest_class_review.md` and `notes_v1_pathway.md`.
 
-**How to read it.** The two tables below are the index. **§1–§6** describe how the code
-works today, with file:line references — the implementation reference. **§5.1** withdraws a wrong finding; **§6.1** is the one major open
-decision; **§6.2** proposes splitting `resetCohortManifest()`; **§6.3** records the #167 outcome and **§6.4** the #121 identity decision; **§6.5** the `syncManifest()` refactor and #166. **§7** records Katy's review input, **§8** is the issue map, **§9** the
-priority list to work from now, **§10** the full dependency graph. Decisions and open
-questions are up front.
+---
+
+## How to read it
+
+Three parts.
+
+- **Part I — what remains.** The current state, the remaining work in order, the open
+  decisions that block it, and what is not yet filed. **Start here.**
+- **Part II — reference.** How the code works today, with file:line references: the
+  three-layer model (§1), the two classes (§2, §3), path handling (§4), hashing (§5),
+  input builders and the #163 decision (§6, §6.1), and Katy's review input (§7).
+- **Part III — completed.** The record of work already landed, kept for the reasoning
+  rather than the status: #173 (§6.2), #167 (§6.3), #121 (§6.4), #166 (§6.5), the
+  withdrawn H7 finding (§5.1), and the original F1–F8 / H1–H8 disposition.
+
+Section numbers are stable — they are cited throughout and in commit messages, so
+completed sections keep their original numbers even though they now sit at the back.
+Decision records are **M1–M12**, in Part II.
 
 ---
+
+# PART I — WHAT REMAINS
 
 ## Where this stands
 
+**0.0.9 is closed.** Every issue in the milestone is done: #158, #69, #173, #139, #121,
+#166, #167. Nothing in that milestone is open.
+
 | | |
 |---|---|
-| **0.0.9 — data loss fixes** | **done:** #158 (`4260771`), #69 (`659c458`, `cdd45db`), #173 (`caa78b8`, `548f68f`), #139 (`8d49426`, `918df68`), #121 (`b601bb5`, `5dcbf0d`). **open:** #166 — the last item needing a decision. **#167 → external PR #175**, awaiting its rebase onto this branch — §6.3 |
-| **Wave 2 (the gate)** | #157 + #165's H1/H3/H4/H8 — not started |
-| **Waves 3–4** | #144, #159, then #161, #165-remainder, #168, #160 — not started |
-| **Issues closed** | #46 and #64 (both retired into #163), #132 (superseded by #139), #156, #158 |
-| **Issues filed from this review** | #165, #166, #167, #168, #173 (closed), #174, **#177** (filed from #167's test pass — §6.3) |
-| **Blocked on the execution track** | #163's verify mode, pending the disagreement in §7. #162 (D12) is settled and unimplemented |
-| **Blocking the execution track** | **#144** — exec D11's builder-loop collapse and D13.8b both wait on it |
-| **Open review input** | Katy objects to exec D11's verify mode (#163) and has answered #144's `databaseId` question. §7. **#176** is further input on #163(a) — §6.1 |
-| **Outside contribution in flight** | **PR #175** (@chenyangsu) closes #167 and is a **superset** of the local attempt — it fixes twelve sites the review never found. Rebase requested onto `ml_manifest_work`; the local attempt is parked unpushed. **§6.3** |
-| ⚠️ **Major decision point** | **#163 — how input builder scripts are sourced.** Not a defect and not a default: it decides the shape of the builder workflow. #46 and #64 are both closed into it. **Do not implement around it** — §6.1 |
-
-**Picking this back up.** 0.0.9 is down to **#166**, which is a decision, not code — §9's
-P2 row has the recommendation. After that the gate (#157 + #165's H1/H3/H4/H8) is the next
-real work and needs nothing from anybody. **#121 is done** — §6.4.
+| **Next real work** | **#157 + #165's H1/H3/H4/H8 — the gate.** Not started. Needs no decision from anyone, and unblocks #159, #160, #161 as well as being #144's prerequisite |
+| **Strategic blocker** | **#163** — how input builder scripts are sourced. Three open questions, Katy objecting on one. Do not implement around it — §6.1 |
+| **Blocking the execution track** | **#144** — exec D11's builder-loop collapse and D13.8b both wait on it. Three of four questions still open |
+| **Unfiled** | the `conn`-threading work that makes `syncManifest()` transactional. Draft at `hidden/misc/issue-draft-thread-conn-cascade-helpers.md` |
+| **Open review input** | Katy objects to exec D11's verify mode (#163); #176 is further input on #163(a). §7 |
 
 ---
+
+## The work remaining, in order
+
+### Now — needs nothing from anybody
+
+| # | What | Note |
+|---|---|---|
+| **#157 + #165** H1/H3/H4/H8 | `migrate_schema()` on `CohortManifest`, a schema + hash version stamp, retire both `migrate*.R`, and the four hash fixes that invalidate every stored hash | **The highest-value item in the plan.** The only open choice is the stamp mechanism — `PRAGMA user_version` to branch on, plus a `picard_meta` row for provenance. H1 and H4 each invalidate every stored hash in every study repo; the stamp is the only thing that turns that from a silent cache bust into a controlled migration, which is why they are one pass and not two |
+| **conn-threading** (unfiled) | optional `conn` on `findTransitiveDependents()` / `cascadeStaleDownstream()`, then wrap `syncManifest()`'s row loop in a transaction | Both helpers open their own connection by path, so the obvious `dbWithTransaction()` wrap deadlocks — reproduced, `database is locked`. Seven call sites. §6.5's step 1 |
+| **#168** (contained half) | hoist the atlasId index out of the `importAtlasCohorts()` loop | The structural fix — promoting `atlasId` to an indexed column — should ride #144's schema event rather than a standalone `ALTER TABLE` |
+
+### After the gate
+
+| # | What | Blocked by |
+|---|---|---|
+| **#159** | split `resolve_stored_path()` / `resolve_input_path()`, drop legacy tier 3, retire `normalize_manifest_paths()` | #157's stamp |
+| **#165** H5/H6 | unify the two concept-set definition hashes; hash-after-write in the four ATLAS sites | #157's stamp (H5 only) |
+| **#161** | align the two classes, parity test with an intentional-deviation allowlist | #159 |
+| **#177** | `deleteConceptSet()` leaves `.manifest` stale with no way to reload; both deletes report success after a failed UPDATE | #161 for two of three parts. **The third is independent and safe**: the file is deleted *before* the status UPDATE, so a failure leaves the file gone and the row active |
+| **#160** | cohort-type registry | #161. ⚠️ Carries a data-loss trap — see *Open decisions*. Last for a reason: #157, #159 and #161 all rewrite the code it sits on, and its unknown-type handling reuses the "manifest must always open" guarantee #157 establishes, so doing it alongside means refactoring the same code twice |
+
+### Decision-gated, not dependency-gated
+
+**#144** and **#163**. Both sit late because of open questions, not missing code. One
+inversion worth knowing: **#144 answers #163's question (c)** — collapsing the per-block
+builder loop — so landing #144 makes #163 a smaller decision. The dependency runs
+#144 → #163, not the reverse.
+
+### Not v1-sequenced
+
+**#145** (concept-set-based cohorts) — new capability, easier after #160's registry.
+**#162** is mechanically independent but rewrites `sourceInputBuilderScripts()`'s
+signature, the same function #163 restructures — hold it with #163.
+**#153** (Database class) is the one cross-milestone coupling.
+**#174** (nine query methods return `NULL`, one returns a tibble) — unmilestoned, and a
+real footgun: `nrow(NULL)` is `NULL`, so the obvious guard passes vacuously and the
+failure surfaces several calls later.
+
+### The dependency graph
+
+```
+ 0.0.9  ──  CLOSED  (#158, #69, #173, #139, #121, #166, #167)
+              │
+ Gate  ───────┴── #157 + #165 H1/H3/H4/H8        <- everything below waits on this
+                    │
+ Next  ─────────────┼── #144  (settle the open questions; unblocks exec D11 + D13.8b)
+                    └── #159
+                          │
+ Then  ────────────────────┴── #161 ── #160
+                               #165 H2/H5/H6
+                               #177
+                               #168
+```
+
+Independent of the graph entirely: the unfiled **conn-threading** work, and #168's
+loop-hoisting half.
+
+---
+
+## Open decisions
+
+These block code. Everything in *The work remaining* above is independent of them.
+
+| | Needs |
+|---|---|
+| **#163** — verify mode | **Katy objects** (§7). Exec D11 made it default-on in the release lane; she wants to edit builders and re-run in one pass |
+| **#163** — script organization | #46 closed *into* #163: is the builder set a fixed six, or analyst-organized? Changes the shape of the code, not a default. **#176 is requirements input on this from the person who uses the templates** — §6.1 |
+| **#144** — three questions | ~~scalar vs. array~~ answered: a list (Katy, §7). Still open: whether concept sets get both fields; whether a `databaseId` change is definition or metadata; `displayName` uniqueness |
+| **#144** — `databaseId` meaning | picard already uses the name for two things (`databaseName` value vs. config-block name). Recommend **config block name**, which needs `configBlock` plumbed onto `ExecutionSettings` |
+| **#144 vs #153** | `databaseId` should ultimately be a foreign key into #153's Database class. Either accept that #144 ships a field #153 reshapes, or pull #153 forward |
+| **#157** — stamp mechanism | `PRAGMA user_version` to branch on plus a `picard_meta` row for provenance is the recommendation |
+| **#165 H2** | Is `.fileHash == .sqlHash` for `.sql` cohorts intended collapse or accident? A decision, not code |
+| ⚠️ **#160** — unknown types | Must a manifest open when it references a `cohort_type` whose package is absent? **Not only about opening.** Items 4–10 of the layout table move to an extension package, and all seven render into `derived/`, which core still globs because `custom_derived` lives there. An absent extension drops them from the row side while the disk side keeps listing their folder, so their files become orphans — reported under `orphanAction = "warn"`, **deleted** under `"remove"`. Verified by simulation. **Rule: an undeclared `cohort_type` must put its folder out of scope, never make its files orphans.** §6.5 |
+
+---
+
+## Not yet filed
+
+| | |
+|---|---|
+| **conn-threading** | draft ready at `hidden/misc/issue-draft-thread-conn-cascade-helpers.md`. Blocks transactional sync |
+| **Capr-gated fixtures** | 37 of the suite's 39 skips are Capr-gated, and eight call sites in `test-ConceptSetManifest-management.R` still use the Capr fixture. Concept-set behaviour tested only through it is untested wherever Capr is absent — which, with no CI running tests, means everywhere but a developer's machine. Hit directly during #121: the concept-set half of a lockstep fix silently skipped. `csm_test_atlas_fixture_jsons_no_capr()` is the pattern to prefer |
+| **Inline `if`/`else` assignments** | ~10 outside the manifest classes: `renv.R:132`, `make.R:761`/`:944`, `validation.R:757`/`:860`/`:929`, `cohort_builders.R:37-38`, `secrets.R:60`, `execute.R:368`. Same CLAUDE.md violation already cleaned up in the manifests |
+| **`deparse(body(...))` assertions** | `test-renv.R:103` — a source-text assertion rather than a behavioural one. The two in the manifest tests came in with PR #175 and were removed; this one predates it, so the pattern was already in the codebase |
+
+---
+
+## Walkthrough script
+
+`hidden/misc/syncManifest_walkthrough.R` builds a disposable study repo under `tempdir()`
+carrying one of every case `syncManifest()` can hit — healthy row, hash drift, missing
+file, parent with a derived child, a row soft-deleted with its file left behind, orphans at
+top level and in subfolders, and a directory named like a definition file. Sourcing it
+defines helpers and runs nothing; section 7 is a step-through script.
+
+---
+
+# PART II — REFERENCE: how the manifests work today
 
 ## Decisions at a glance
 
@@ -55,52 +162,6 @@ real work and needs nothing from anybody. **#121 is done** — §6.4.
 | **M11** | What an unregistered file means | **Not a defect, so not deleted.** A row with no file is broken — it claims an input that is not there. A file with no row is *inert*: never hashed, never generated, never exported, so nothing needs enforcing. `syncManifest()` reports it; `cleanupOrphans()` removes it only when called. The 1 row = 1 file invariant binds rows, not files. §6.5 |
 | **M12** | Where the manifest's files live | **Top level of `json/`, `sql/`, `derived/` only.** Registered destinations are always flat (`fs::path(dir, label_filename, ext)`), so a nested path is by construction *not* a manifest file — it is builder support material. The orphan glob therefore goes **non-recursive**, which is a correct description of scope rather than an ignore convention. §6.5 |
 | **M10** | What identifies a manifest row | **`label`, uniformly.** `atlasId` is an **API locator**, meaningful only on the ATLAS route and absent everywhere else — it is never promoted to an identity. #121's rename works by consulting it *only* when the label lookup misses and the caller passed `stopIfExists = FALSE`. §6.4 |
-
-### Still outstanding
-
-| | Needs |
-|---|---|
-| ~~**#166** — the default~~ | **decided: warn-only** (M11), with deletion moved to an explicit `cleanupOrphans()`. Glob goes non-recursive rather than gaining an ignore list. §6.5 |
-| **#163** — verify mode | **Reopened by Katy's objection** (§7). Exec D11 made it default-on in the release lane; Katy wants to edit builders and re-run in one pass |
-| **#163** — script organization | #46 closed *into* #163: is the builder set a fixed six, or analyst-organized? Changes the shape of the code, not just a default. Together with verify mode this makes #163 **the strategic blocker** — see §9 |
-| **#144** — four questions | ~~scalar vs. array~~ **answered: a list** (Katy, #144, 2026-10-09 — see §7). Still open: whether concept sets get both fields; whether a `databaseId` change is definition or metadata; `displayName` uniqueness; whether concept sets are gated at all |
-| **#144** — the `databaseId` meaning | picard already uses the name for two different things (`databaseName` value vs. config-block name). Recommend **config block name**, which needs `configBlock` plumbed onto `ExecutionSettings` |
-| **#144 vs #153** | `databaseId` should ultimately be a foreign key into #153's Database class. Either accept that #144 ships a field #153 reshapes, or pull #153 forward |
-| **#165 H2** | Is `.fileHash == .sqlHash` for `.sql` cohorts intended collapse or accident? A decision, not code |
-| **#160** — unknown types | Must a manifest open when it references a `cohort_type` whose package is not installed? Determines whether the registry lookup is an assertion or a lookup-with-fallback. ⚠️ **Not only about opening**: an undeclared type also makes `syncManifest()` treat its files as orphans — §6.5's *#160 seam* |
-| **#157** — stamp mechanism | `PRAGMA user_version` as the branch driver plus a `picard_meta` row for provenance is the recommendation |
-
----
-
-## Defects, and what was filed
-
-Eight findings (**F1–F8**) came from the class review and eight (**H1–H8**) from the hash
-layer. Disposition:
-
-| | Status |
-|---|---|
-| **F1** `runPreflightChecks()` bypassed `get_current_branch()` | **fixed** in code |
-| **F2** `loadConceptSetManifest()` not root-aware | → #159 (fallback: #161) |
-| **F3** `CohortManifest` has no incremental migration | → **#157** |
-| **F4** SQL string interpolation in `validate_parent_cohorts_exist()` | → #167 → **PR #175**. The review undercounted: **eleven** interpolated queries, not one — §6.3 |
-| **F5** no-op `invisible(NULL)` early returns in both classes | → #167 → **PR #175**. The review found two; there are **four**, and the two it missed are user-visible — §6.3 |
-| **F6** `MAX(id)+1` outside a transaction | → #167 → **PR #175** |
-| **F7** O(n²) ATLAS import | → **#168** (and #159 kills the costlier half) |
-| **F8** `syncManifest(strict_mode=TRUE)` deletes files on load | → **#166** |
-| **H1** `getSqlHash()` documents a normalization it does not do | → #165, **rides with #157** |
-| **H2** `.fileHash == .sqlHash` for `.sql` cohorts | → #165, a decision |
-| **H3** "MD5" misdocumented (it is xxHash128) ×3 | → #165, rides with #157 |
-| **H4** `manifest_canonical_json()` does not sort keys | → #165, **rides with #157** |
-| **H5** two competing concept-set definition hashes | → #165, after the stamp |
-| **H6** ATLAS comparison hash is a hand-rolled write simulation ×4 | → #165 |
-| ~~**H7** concept sets get no canonicalization on fetch~~ | **wrong — withdrawn.** They are canonicalized, at `WebApi.R:333`. See §5.1 |
-| **H8** the hash column's definition inlined 8× | → #165, rides with #157 |
-
-**Why H1/H3/H4/H8 must ride with #157.** Each changes the stored hash of every cohort in
-every existing study repo. Landed alone that is an unannounced cache bust — full
-regeneration and a full task rerun with no way for a study to know why. Landed with #157's
-version stamp it is a controlled migration: *a manifest stamped below version N was hashed
-the old way → rehash from disk, re-stamp, warn once.*
 
 ---
 
@@ -346,69 +407,6 @@ keys (so the "cosmetic reformat" promise holds for whitespace and fails for key 
 
 ---
 
-## 5.1 ATLAS JSON canonicalization — H7 withdrawn
-
-**H7 as filed was wrong**, and the error was repeated through §5, §8 and §9 of this
-document and in #165. Recording it here rather than quietly deleting it, because the wrong
-version was acted on for a week.
-
-**The claim:** *"`getCohortDefinition()` applies `formatCohortExpression()`;
-`getConceptSetDefinition()` has no equivalent — there is no `formatConceptSetExpression()`
-in the package. Cohorts are canonicalized on the way in from ATLAS; concept sets are
-not."*
-
-**The reality:** `pluckConceptSetExpression()` calls
-`canonicalize_concept_set_expression()` at `WebApi.R:333`. There is no function *named*
-`formatConceptSetExpression` — which is what the audit pattern-matched on — but the
-canonicalization is applied inline. It landed in `8d49426` (2026-08-30), five weeks after
-#139 was filed, and it is what fixed Katy's reported churn.
-
-### The asymmetry is correct, not drift
-
-Worth stating so nobody "aligns" it later. The two WebAPI endpoints have different shapes:
-
-| | Endpoint(s) | Returns |
-|---|---|---|
-| cohort | `/cohortdefinition/{id}` | one object whose `expression` is a JSON **string**, re-parsed with `RJSONIO::fromJSON` |
-| concept set | `/conceptset/{id}` **and** `/conceptset/{id}/expression` | metadata and expression from **two separate calls** |
-
-`formatCohortExpression()` exists to rebuild a circe cohort's **top-level envelope** —
-eleven named slots in a fixed sequence. A concept set expression has no envelope; it is
-`{items: [...]}`. There is nothing for a `formatConceptSetExpression()` to reorder, so its
-absence is the right design.
-
-### What was actually still broken, and is now fixed
-
-Neither path normalized the key order *inside* each node. `formatCohortExpression()` pinned
-the top level and nothing below it; `canonicalize_concept_set_expression()` ordered the
-`items` array and nothing within each item. Measured before the fix:
-
-```
-concept-set path stable under concept key reorder?  FALSE
-cohort path stable under concept key reorder?       FALSE
-cohort path stable under TOP-LEVEL reorder?         TRUE   <- formatCohortExpression's job
-```
-
-WebAPI appears to serialize a concept from a hash-ordered map — the key order in the wild is
-alphabetical except for the two `VALID_*_DATE` fields, which is the signature of a map
-rather than a declared field order — and is therefore free to vary between calls.
-
-Closed with `canonicalize_json_keys()`, a recursive object-key sort applied to both paths.
-Two details that matter: it is applied **per-slot** in `formatCohortExpression()` (via
-`lapply`) so the deliberate circe slot order survives, and it leaves **unnamed lists**
-alone, since a JSON array's order is meaning and `items` is one.
-
-**Note this does not invalidate stored hashes** the way #165's H1/H4 do — nothing changes
-until an ATLAS definition is actually refetched. So it did not need to ride with #157's
-version stamp, contrary to what an earlier draft of this document suggested.
-
-### Lesson for the rest of this audit
-
-H7 was derived from a function-name grep, not from reading the call path. The other H
-findings were verified by measurement; this one was not, and it was the one that was wrong.
-Worth re-measuring **H5** and **H6** before implementing them, since both were established
-the same way.
-
 ---
 
 ## 6. Input builders — see exec D11
@@ -445,7 +443,7 @@ Three questions, each of which changes the code rather than a parameter:
 |---|---|---|
 | **a** | **What is the script set?** A fixed, hardcoded six in a mandatory order, or analyst-organized files discovered at runtime? | open — #46's navigability concern, closed into #163, **plus #176** (below) |
 | **b** | **May a run mutate the manifest?** Verify mode default-on in the release lane, or opt-in, or definition-changes-only | open — **Katy objects** (§7) |
-| **c** | **How many times do builders run?** Once, or once per config block? | **forced by #144**, not by #163 — see §9 |
+| **c** | **How many times do builders run?** Once, or once per config block? | **forced by #144**, not by #163 — see Part I |
 
 **#176 belongs here** (@katy-sadowski, 2026-11-28 — filed after this document's last
 revision and otherwise uncatalogued). The builder templates are cluttered with
@@ -471,9 +469,127 @@ Why each is load-bearing:
   **So this one is answered by landing #144, not by deciding #163.**
 
 **Consequence.** (c) resolves itself once #144 lands. (a) and (b) need a conversation. None
-of the manifest-class work in §9 depends on any of the three — the four files this plan is
-about contain *zero* references to the builder machinery (§9). So #163 can stay open without
+of the remaining manifest-class work depends on any of the three — the four files this plan
+is about contain *zero* references to the builder machinery. So #163 can stay open without
 holding anything up.
+
+---
+
+---
+
+## 7. Review comments from Katy — open input
+
+Four comments from @katy-sadowski bear on this plan. Recorded here because three of them
+change a decision and one closes a question.
+
+### Verify mode — a direct objection (#163, 2026-11-21)
+
+Posted the day *after* exec D11 settled verify mode as default-on:
+
+> I do not agree with this. I should be able to make changes to my builder scripts and then
+> re-run the pipeline in one swoop, not needing there to be 2 separate steps. It would be
+> very inconvenient to need to isolate and commit cohort changes before running the pipeline.
+
+This is the strongest open disagreement in either track, and it is about workflow cost, not
+correctness — so it will not be settled by argument from reproducibility alone.
+
+**Where the two positions may already reconcile.** D11 scopes verify mode to the **release
+lane** only; D7's internal lane creates and mutates freely. If Katy is describing day-to-day
+iteration, the two-lane split already gives her the one-swoop workflow and verify mode never
+fires. Worth establishing first, because it may be a communication gap rather than a design
+conflict.
+
+**Where they genuinely conflict.** If she means a *release* run, D11 and D6 both require a
+clean tree anyway — pre-flight's code-state check already rejects uncommitted changes
+(exec X-1), so "commit cohort changes before running" is a pre-existing requirement of the
+release lane that verify mode merely names. If that requirement is itself the objection,
+the argument is with D6, not D11.
+
+**Options if it does not reconcile:**
+
+| | |
+|---|---|
+| opt-in for one release | what #163 originally proposed and D11 closed. Lowest friction, defers the guarantee |
+| error only on a *definition* change | metadata-only mutations pass. Uses the distinction `upsert_derived_cohort()` already draws (`:408`), so it is cheap. Narrower guarantee, much lower friction |
+| keep default-on | relies on the lane split answering her. Needs her agreement, not just the rationale |
+
+My read: offer the **definition-change-only** variant. It preserves what D10 actually needs
+— that the hash snapshot describes what the release claims — while letting an analyst
+retag or recategorize mid-run. Needs Martin and Katy to agree, not a technical fix.
+
+### `databaseId` holds a list — answered (#144, 2026-10-09)
+
+> Only change is to clarify, I think databaseId should be able to hold a list of databases.
+
+This **closes** the load-bearing #144 question. `database_id` is a JSON array in a TEXT
+column (the `depends_on` pattern), `NULL` meaning all databases, with a scalar accepted and
+wrapped. It also kills the duplicate-label workaround (FILD-US-1, FILD-US-2) that a scalar
+would have forced.
+
+### #46 — retired into #163 (#46, 2026-10-09)
+
+> I still think we should consider it down the road. For studies with lots of cohorts the
+> files become hard to read & navigate.
+
+**#46 is closed and rerouted into #163** (2026-11-24), as #64 was. So #163 now owns two
+questions, not one:
+
+| | |
+|---|---|
+| **verify mode** | should a release run treat a manifest mutation as an error? Katy objects (above) |
+| **script organization** | is the builder set a fixed, hardcoded six, or analyst-organized files? #46's navigability concern |
+
+These belong together — they are the same conversation about what the builder workflow *is*
+— but note they are different *kinds* of question. Verify mode is a default; script
+organization changes the shape of the code, since #163's validation, its mandatory source
+order and its per-block loop are all built on the fixed-six assumption.
+
+**Consequence for sequencing:** #163 is now the single strategic blocker for the builder
+workflow, and it has grown rather than shrunk. Nothing else in this plan should wait on it
+— see Part I.
+
+### #64 — her remaining-work list is done (#64, 2026-08-28)
+
+> This should be the one remaining cohort builder to fix: #61, and this concept set builder:
+> #81
+
+Both are **closed**, and verified in current code: `buildStratifiedCohorts()` takes
+`stopIfExists` (`CohortManifest.R:3158`) and so does `combineConceptSets()`
+(`ConceptSetManifest.R:1963`).
+
+So #64's *stated* remaining scope was complete, and **#64 has since been closed** as
+retired into #163 (2026-11-24). Its reproducibility guarantee now lives entirely in #163's
+verify mode — which means the guarantee is held up by the contested decision above. Noted
+so that "reproducibility is handled" is not mistaken for "reproducibility is shipped".
+
+---
+
+---
+
+# PART III — COMPLETED
+
+Kept for the reasoning, not the status. Every issue below is closed.
+
+## 0.0.9 — the closed milestone
+
+| # | What | Landed |
+|---|---|---|
+| **#158** | `add*()` stages the caller's file into `inputs/` and registers the copy | `4260771` |
+| **#69** | builder free functions created a table-less sqlite; `safe_connect()` guard | `659c458`, `cdd45db` |
+| **#173** | split `resetCohortManifest()`, extract `clearDerivedCohorts()` | `caa78b8`, `548f68f` · §6.2 |
+| **#139** | normalize JSON object key order on ATLAS import | `8d49426`, `918df68` · §5.1 |
+| **#121** | ATLAS rename on re-import; `label` is the identity, `atlasId` a locator | `b601bb5`, `5dcbf0d` · §6.4 |
+| **#166** | `syncManifest()` warns instead of deleting; `cleanupOrphans()`; all ten cohort types reconciled | `51962da`, `c696f33` · §6.5 |
+| **#167** | private-layer hardening — parameter binding, early returns, transactional id allocation | **PR #175** (@chenyangsu), merged `e747817` + `8b71360` · §6.3 |
+
+**On #167 and PR #175.** An outside contributor's PR closed it, and it was a **superset** of
+the local attempt: the same F4/F5/F6 fixes plus **twelve sites the review had missed** —
+ten interpolated tag queries and two `remove*Tag()` fall-throughs that reported success for
+a removal that never happened. The local attempt was parked unpushed on `ml-167-local` and
+retired. The merge conflict was purely both-sides-appended tests, with one trap: deleting
+the conflict markers leaves a file that does not parse, because git matches the shared
+trailing `})` as common context. Full account in §6.3.
+
 
 ---
 
@@ -585,7 +701,7 @@ into `initUlyssesRepo()`).
 
 ---
 
-## 6.3 Private-layer hardening — F4/F5/F6 (#167, **handed to PR #175**)
+## 6.3 Private-layer hardening — F4/F5/F6 (#167, **done** via PR #175)
 
 **Status: not ours to land.** #167 is closed by **PR #175** from @chenyangsu, an outside
 contributor. A local attempt was written first, then set aside once the PR was compared
@@ -903,7 +1019,7 @@ New concept-set tests should prefer the Capr-free helper.
 
 ---
 
-## 6.5 `syncManifest()` — the three-step refactor (#166)
+## 6.5 `syncManifest()` — the three-step refactor (#166, **done**)
 
 `syncManifest()` enforces **1 row = 1 file** between the SQLite manifest and
 `inputs/cohorts/`. The invariant is right; three things about the implementation
@@ -1060,224 +1176,103 @@ effect of an upgrade.
 
 ---
 
-## 7. Review comments from Katy — open input
-
-Four comments from @katy-sadowski bear on this plan. Recorded here because three of them
-change a decision and one closes a question.
-
-### Verify mode — a direct objection (#163, 2026-11-21)
-
-Posted the day *after* exec D11 settled verify mode as default-on:
-
-> I do not agree with this. I should be able to make changes to my builder scripts and then
-> re-run the pipeline in one swoop, not needing there to be 2 separate steps. It would be
-> very inconvenient to need to isolate and commit cohort changes before running the pipeline.
-
-This is the strongest open disagreement in either track, and it is about workflow cost, not
-correctness — so it will not be settled by argument from reproducibility alone.
-
-**Where the two positions may already reconcile.** D11 scopes verify mode to the **release
-lane** only; D7's internal lane creates and mutates freely. If Katy is describing day-to-day
-iteration, the two-lane split already gives her the one-swoop workflow and verify mode never
-fires. Worth establishing first, because it may be a communication gap rather than a design
-conflict.
-
-**Where they genuinely conflict.** If she means a *release* run, D11 and D6 both require a
-clean tree anyway — pre-flight's code-state check already rejects uncommitted changes
-(exec X-1), so "commit cohort changes before running" is a pre-existing requirement of the
-release lane that verify mode merely names. If that requirement is itself the objection,
-the argument is with D6, not D11.
-
-**Options if it does not reconcile:**
-
-| | |
-|---|---|
-| opt-in for one release | what #163 originally proposed and D11 closed. Lowest friction, defers the guarantee |
-| error only on a *definition* change | metadata-only mutations pass. Uses the distinction `upsert_derived_cohort()` already draws (`:408`), so it is cheap. Narrower guarantee, much lower friction |
-| keep default-on | relies on the lane split answering her. Needs her agreement, not just the rationale |
-
-My read: offer the **definition-change-only** variant. It preserves what D10 actually needs
-— that the hash snapshot describes what the release claims — while letting an analyst
-retag or recategorize mid-run. Needs Martin and Katy to agree, not a technical fix.
-
-### `databaseId` holds a list — answered (#144, 2026-10-09)
-
-> Only change is to clarify, I think databaseId should be able to hold a list of databases.
-
-This **closes** the load-bearing #144 question. `database_id` is a JSON array in a TEXT
-column (the `depends_on` pattern), `NULL` meaning all databases, with a scalar accepted and
-wrapped. It also kills the duplicate-label workaround (FILD-US-1, FILD-US-2) that a scalar
-would have forced.
-
-### #46 — retired into #163 (#46, 2026-10-09)
-
-> I still think we should consider it down the road. For studies with lots of cohorts the
-> files become hard to read & navigate.
-
-**#46 is closed and rerouted into #163** (2026-11-24), as #64 was. So #163 now owns two
-questions, not one:
-
-| | |
-|---|---|
-| **verify mode** | should a release run treat a manifest mutation as an error? Katy objects (above) |
-| **script organization** | is the builder set a fixed, hardcoded six, or analyst-organized files? #46's navigability concern |
-
-These belong together — they are the same conversation about what the builder workflow *is*
-— but note they are different *kinds* of question. Verify mode is a default; script
-organization changes the shape of the code, since #163's validation, its mandatory source
-order and its per-block loop are all built on the fixed-six assumption.
-
-**Consequence for sequencing:** #163 is now the single strategic blocker for the builder
-workflow, and it has grown rather than shrunk. Nothing else in this plan should wait on it
-— see §9.
-
-### #64 — her remaining-work list is done (#64, 2026-08-28)
-
-> This should be the one remaining cohort builder to fix: #61, and this concept set builder:
-> #81
-
-Both are **closed**, and verified in current code: `buildStratifiedCohorts()` takes
-`stopIfExists` (`CohortManifest.R:3158`) and so does `combineConceptSets()`
-(`ConceptSetManifest.R:1963`).
-
-So #64's *stated* remaining scope was complete, and **#64 has since been closed** as
-retired into #163 (2026-11-24). Its reproducibility guarantee now lives entirely in #163's
-verify mode — which means the guarantee is held up by the contested decision above. Noted
-so that "reproducibility is handled" is not mistaken for "reproducibility is shipped".
-
 ---
 
-## 8. Open-issue map
+## 5.1 ATLAS JSON canonicalization — H7 withdrawn
 
-### 0.0.9 — data loss fixes
+**H7 as filed was wrong**, and the error was repeated through §5 and the issue map of this
+document and in #165. Recording it here rather than quietly deleting it, because the wrong
+version was acted on for a week.
 
-| # | What | Note |
+**The claim:** *"`getCohortDefinition()` applies `formatCohortExpression()`;
+`getConceptSetDefinition()` has no equivalent — there is no `formatConceptSetExpression()`
+in the package. Cohorts are canonicalized on the way in from ATLAS; concept sets are
+not."*
+
+**The reality:** `pluckConceptSetExpression()` calls
+`canonicalize_concept_set_expression()` at `WebApi.R:333`. There is no function *named*
+`formatConceptSetExpression` — which is what the audit pattern-matched on — but the
+canonicalization is applied inline. It landed in `8d49426` (2026-08-30), five weeks after
+#139 was filed, and it is what fixed Katy's reported churn.
+
+### The asymmetry is correct, not drift
+
+Worth stating so nobody "aligns" it later. The two WebAPI endpoints have different shapes:
+
+| | Endpoint(s) | Returns |
 |---|---|---|
-| ~~#158~~ | staging | **done**, `4260771` |
-| **#166** | `autoSync` hard-deletes unregistered files | **needs the default decided.** Also surfaces a *seventh* hardcoded `cohort_type` list for #160, and the recursive glob makes `sql/` subfolders unsafe for work in progress |
-| **#139** | **done** (`8d49426` + this branch) — the item sort fixed the reported symptom; the key-order remainder is now closed. See §5.1 |
-| ~~#121~~ | ~~`importAtlasConceptSets` can't update a label~~ | **done** (`b601bb5`, `5dcbf0d`). Was a lockstep bug — the cohort side had it too. §6.4 |
-| **#69** | builder free functions create a table-less sqlite | largely defused by exec D11 (scaffold creates both manifests); the root-cause guard still lands |
-| **#167** | F4 + F5 + F6 | **in flight as PR #175** (outside contributor), awaiting a rebase onto this branch. Lands ahead of #157 rather than folded into it, so F4 is in before #160 exports `registerDerivedCohort()`. §6.3 |
+| cohort | `/cohortdefinition/{id}` | one object whose `expression` is a JSON **string**, re-parsed with `RJSONIO::fromJSON` |
+| concept set | `/conceptset/{id}` **and** `/conceptset/{id}/expression` | metadata and expression from **two separate calls** |
 
-### The v1 chain
+`formatCohortExpression()` exists to rebuild a circe cohort's **top-level envelope** —
+eleven named slots in a fixed sequence. A concept set expression has no envelope; it is
+`{items: [...]}`. There is nothing for a `formatConceptSetExpression()` to reorder, so its
+absence is the right design.
 
-| # | What | Blocked by |
-|---|---|---|
-| **#157** | `migrate_schema()` on `CohortManifest`, schema + hash version stamp, retire both `migrate*.R` | — |
-| **#165** H1/H3/H4/H8 | one hash-layer pass | rides *with* #157 |
-| **#144** | `displayName` / `databaseId` | #157; five open questions |
-| **#159** | split stored-path from input-path, drop tier 3 | #157's stamp (#158's guard is in) |
-| **#161** | align the two classes, parity test with allowlist | #159 |
-| **#165** H2/H5/H6 | remainder | #157's stamp |
-| **#168** | `find_registered_atlas_registration()` O(n²) | #159 kills the other half. If `atlasId` becomes a column, do it inside #144's schema event |
-| **#160** | cohort-type registry | #157/#159/#161. **Gate 3 already cleared** by #158's work. Prereq for **`picardTemplates`** |
+### What was actually still broken, and is now fixed
 
-### Not v1-sequenced
-
-**#145** (concept-set-based cohorts) — new capability; easier after #160's registry.
-**#46** and **#64** are closed into #163 — both are builder-workflow concerns rather than
-manifest-class work (§7).
-**#153** (Database class) is the one cross-milestone coupling — see *Still outstanding*.
-
----
-
-## 9. Priority list — what to do before #144 and #163
-
-Both #144 and #163 are held up by decisions: #144 by four open questions (§*Still
-outstanding*) and #163 by the two in §6.1. Everything below is independent of **both**, and
-accounts for the whole of 0.0.9 plus the schema gate plus most of the consolidation work.
-
-**Why this is safe.** #163's blast radius is `R/execute.R` and the templates, not the
-manifest classes:
-
-| File | `sourceInputBuilderScripts` / `skipInputBuilders` / `createInputBuilderEnv` refs |
-|---|---|
-| `R/execute.R` | 26 |
-| `R/validation.R` | 4 |
-| `inst/templates/main.R`, `test_main.R` | 2 each |
-| `R/make.R`, one loader template | 1 each |
-| **`CohortManifest.R`, `ConceptSetManifest.R`, `manifest_helpers.R`, `cohort_builders.R`** | **0** |
-
-### P1 — no decisions, no dependencies
-
-| # | What | Why first |
-|---|---|---|
-| ~~#139~~ | ~~concept-set canonicalization on fetch~~ | **done.** The premise was wrong — see §5.1. The reported symptom was fixed in `8d49426`; the latent key-order half is now closed too |
-| ~~#121~~ | ~~`importAtlasConceptSets` can't update a label even with `stopIfExists = FALSE`~~ | **done** (`b601bb5`, `5dcbf0d`) — settled by **M10**: `label` is the identity, `atlasId` only a locator. §6.4 |
-| **#167** | F4 parameter binding, F5 the no-op returns, F6 id allocation in a transaction | **PR #175 covers all three plus twelve sites the review missed.** No longer three one-liners: F4 is eleven queries and F5 is four returns, two of them a user-visible false success. Do not re-implement — review and take the PR. §6.3 |
-| **#69** (guard half only) | reject a nonexistent `dbPath` in the `cohort_builders.R` free functions | The scaffolding half belongs to exec D11 → #163. Do the guard, leave the scaffolding |
-
-### P2 — one small decision each
-
-| # | Decision | Recommendation |
-|---|---|---|
-| **#166** | warn-only vs. mode-aware default for `autoSync` / `strict_mode` | **Warn-only.** The mode-aware variant means "error in the release lane", which is structurally what Katy objects to in verify mode — warn-only keeps #166 out of the #163 argument entirely. Also narrow the recursive glob so `sql/` subfolders are safe, and record the glob ↔ `cohort_type`-filter coupling as #160's seventh list |
-| **#168** (contained fix only) | hoist the atlasId index out of the `importAtlasCohorts()` loop | Do the **loop-hoisting** half now. The structural fix — promoting `atlasId` to an indexed column — should ride #144's schema event rather than being a separate `ALTER TABLE` |
-| ~~#173 Part 1~~ | ~~`archive` default contradicts the docs~~ | **done** (`caa78b8`) — resolved as a docs fix; the `FALSE` default is intended. Part 2 (the split) is a v1 break and stays out of 0.0.9 |
-
-### P3 — the gate
-
-| # | What | Note |
-|---|---|---|
-| **#157 + #165** H1/H3/H4/H8 | `migrate_schema()` on `CohortManifest`, schema + hash version stamp, retire both `migrate*.R`, and the four hash fixes that invalidate stored hashes | **The single highest-value item that does not need #144.** It is #144's prerequisite, but it also unblocks #159/#160 and the hash fixes are worth having on their own. Only open choice is the stamp mechanism — `PRAGMA user_version` to branch on, plus a `picard_meta` row for provenance |
-
-### P4 — unlocked by the gate, still independent of #144/#163
-
-| # | What | Blocked by |
-|---|---|---|
-| **#159** | split `resolve_stored_path()` / `resolve_input_path()`, drop legacy tier 3, retire `normalize_manifest_paths()` | #157's stamp. #158's guard is already in |
-| **#165** H5/H6 | unify the two concept-set definition hashes; hash-after-write in the four ATLAS sites | #157's stamp (H5 only). H2 is a decision, not code |
-| **#161** | align the two classes, parity test with an intentional-deviation allowlist | #159 |
-| **#160** | cohort-type registry | #161. **Has an open decision** (unknown-type degradation), so it may slip past #144 regardless — Gate 3 is already cleared |
-
-### Not in this list
-
-**#144** and **#163** by definition. **#145** (concept-set-based cohorts) is new capability
-and easier after #160's registry. **#162** is mechanically independent but rewrites
-`sourceInputBuilderScripts()`'s signature — the same function #163 restructures — so it is
-the one item where going first risks touching the same lines twice. Hold it with #163.
-
-### If you want one item
-
-**#139.** No decisions, no dependencies, and it is the fix that stops every study repo
-showing a spurious git diff on every pipeline run.
-
----
-
-## 10. Sequencing
+Neither path normalized the key order *inside* each node. `formatCohortExpression()` pinned
+the top level and nothing below it; `canonicalize_concept_set_expression()` ordered the
+`items` array and nothing within each item. Measured before the fix:
 
 ```
-0.0.9 ──┬── #166  (decide default first)
-        ├── #139  (closes the #132 symptom class)
-        ├── #121
-        ├── #69
-        └── #167  (F4 before #160)
-              │
-Wave 2 ───────┴── #157 + #165 H1/H3/H4/H8        <- the gate; everything below waits
-                    │
-Wave 3 ─────────────┼── #144  (settle the five questions; unblocks exec D11 + D13.8b)
-                    └── #159
-                          │
-Wave 4 ───────────────────┴── #161 ── #160
-                               #165 H2/H5/H6
-                               #168
+concept-set path stable under concept key reorder?  FALSE
+cohort path stable under concept key reorder?       FALSE
+cohort path stable under TOP-LEVEL reorder?         TRUE   <- formatCohortExpression's job
 ```
 
-**Rationale for 0.0.9 before #157.** #166 and #158 were active data-loss bugs — files
-hard-deleted on load, rows silently deleted on other machines — while #157 only blocks
-*future* work. That is a different kind of urgent. #158 is done; #166 is the remaining one.
+WebAPI appears to serialize a concept from a hash-ordered map — the key order in the wild is
+alphabetical except for the two `VALID_*_DATE` fields, which is the signature of a map
+rather than a declared field order — and is therefore free to vary between calls.
 
-**Rationale for #157 + #165 as one pass.** H1 and H4 each invalidate every stored hash in
-every study repo. The version stamp is the only thing that turns that from a silent cache
-bust into a controlled migration.
+Closed with `canonicalize_json_keys()`, a recursive object-key sort applied to both paths.
+Two details that matter: it is applied **per-slot** in `formatCohortExpression()` (via
+`lapply`) so the deliberate circe slot order survives, and it leaves **unnamed lists**
+alone, since a JSON array's order is meaning and `items` is one.
 
-**#144 and #163 are decision-gated, not dependency-gated.** Both sit late in the graph
-above because of open questions (§*Still outstanding*, §6.1), not because the code beneath
-them is missing. §9 is the list that proceeds without them. Note one inversion: **#144
-answers #163's question (c)** — collapsing the per-block builder loop — so landing #144
-makes #163 a smaller decision, and the dependency runs #144 → #163, not the reverse.
+**Note this does not invalidate stored hashes** the way #165's H1/H4 do — nothing changes
+until an ATLAS definition is actually refetched. So it did not need to ride with #157's
+version stamp, contrary to what an earlier draft of this document suggested.
 
-**Rationale for #160 last.** #157, #159 and #161 all rewrite the code it sits on, and its
-unknown-type handling reuses the "manifest must always open" guarantee #157 establishes.
-Doing it alongside means refactoring the same code twice.
+### Lesson for the rest of this audit
+
+H7 was derived from a function-name grep, not from reading the call path. The other H
+findings were verified by measurement; this one was not, and it was the one that was wrong.
+Worth re-measuring **H5** and **H6** before implementing them, since both were established
+the same way.
+
+---
+
+---
+
+## Defects, and what was filed
+
+Eight findings (**F1–F8**) came from the class review and eight (**H1–H8**) from the hash
+layer. Disposition:
+
+| | Status |
+|---|---|
+| **F1** `runPreflightChecks()` bypassed `get_current_branch()` | **fixed** in code |
+| **F2** `loadConceptSetManifest()` not root-aware | → #159 (fallback: #161) |
+| **F3** `CohortManifest` has no incremental migration | → **#157** |
+| **F4** SQL string interpolation in `validate_parent_cohorts_exist()` | → #167 → **PR #175**. The review undercounted: **eleven** interpolated queries, not one — §6.3 |
+| **F5** no-op `invisible(NULL)` early returns in both classes | → #167 → **PR #175**. The review found two; there are **four**, and the two it missed are user-visible — §6.3 |
+| **F6** `MAX(id)+1` outside a transaction | → #167 → **PR #175** |
+| **F7** O(n²) ATLAS import | → **#168** (and #159 kills the costlier half) |
+| **F8** `syncManifest(strict_mode=TRUE)` deletes files on load | → **#166** |
+| **H1** `getSqlHash()` documents a normalization it does not do | → #165, **rides with #157** |
+| **H2** `.fileHash == .sqlHash` for `.sql` cohorts | → #165, a decision |
+| **H3** "MD5" misdocumented (it is xxHash128) ×3 | → #165, rides with #157 |
+| **H4** `manifest_canonical_json()` does not sort keys | → #165, **rides with #157** |
+| **H5** two competing concept-set definition hashes | → #165, after the stamp |
+| **H6** ATLAS comparison hash is a hand-rolled write simulation ×4 | → #165 |
+| ~~**H7** concept sets get no canonicalization on fetch~~ | **wrong — withdrawn.** They are canonicalized, at `WebApi.R:333`. See §5.1 |
+| **H8** the hash column's definition inlined 8× | → #165, rides with #157 |
+
+**Why H1/H3/H4/H8 must ride with #157.** Each changes the stored hash of every cohort in
+every existing study repo. Landed alone that is an unannounced cache bust — full
+regeneration and a full task rerun with no way for a study to know why. Landed with #157's
+version stamp it is a controlled migration: *a manifest stamped below version N was hashed
+the old way → rehash from disk, re-stamp, warn once.*
+
+---

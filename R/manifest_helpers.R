@@ -1982,16 +1982,19 @@ manifest_input_files <- function(dir, ext) {
 #'
 #' @param dbPath Character. Path to the manifest SQLite database.
 #' @param cohort_ids Integer vector. The seed cohort IDs.
+#' @param conn an optional active connection to avoid duplicate manifest connections
 #' @return Integer vector of transitive dependent IDs in BFS (parent-first)
 #'   order, excluding the seeds themselves.
 #' @keywords internal
-findTransitiveDependents <- function(dbPath, cohort_ids) {
+findTransitiveDependents <- function(dbPath, cohort_ids, conn = NULL) {
+  # open connection to sqlite if active connection not supplied
+  if (is.null(conn)) {
+    assert_manifest_db(dbPath, table = "cohort_manifest")
+    conn <- DBI::dbConnect(RSQLite::SQLite(), dbPath)
+    on.exit(DBI::dbDisconnect(conn))
+  }
+
   cohort_ids <- as.integer(cohort_ids)
-
-  assert_manifest_db(dbPath, table = "cohort_manifest")
-
-  conn <- DBI::dbConnect(RSQLite::SQLite(), dbPath)
-  on.exit(DBI::dbDisconnect(conn))
 
   rows <- DBI::dbGetQuery(
     conn,
@@ -2050,15 +2053,18 @@ findTransitiveDependents <- function(dbPath, cohort_ids) {
 #'
 #' @param dbPath Character. Path to the manifest SQLite database.
 #' @param cohort_ids Integer vector. The seed cohort IDs that changed.
+#' @param conn an optional active connection to avoid duplicate manifest connections
 #' @return Invisibly returns the integer vector of IDs marked stale.
 #' @keywords internal
-cascadeStaleDownstream <- function(dbPath, cohort_ids) {
-  assert_manifest_db(dbPath, table = "cohort_manifest")
+cascadeStaleDownstream <- function(dbPath, cohort_ids, conn = NULL) {
+  # open connection to sqlite if active connection not supplied
+  if (is.null(conn)) {
+    assert_manifest_db(dbPath, table = "cohort_manifest")
+    conn <- DBI::dbConnect(RSQLite::SQLite(), dbPath)
+    on.exit(DBI::dbDisconnect(conn))
+  }
 
-  visited <- findTransitiveDependents(dbPath, cohort_ids)
-
-  conn <- DBI::dbConnect(RSQLite::SQLite(), dbPath)
-  on.exit(DBI::dbDisconnect(conn))
+  visited <- findTransitiveDependents(dbPath, cohort_ids, conn = conn)
 
   if (length(visited) == 0) {
     return(invisible(integer(0)))

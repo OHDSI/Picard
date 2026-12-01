@@ -4,12 +4,14 @@
 \alias{findTransitiveDependents}
 \title{Find all transitive downstream dependents of the given cohorts}
 \usage{
-findTransitiveDependents(dbPath, cohort_ids)
+findTransitiveDependents(dbPath, cohort_ids, conn = NULL)
 }
 \arguments{
 \item{dbPath}{Character. Path to the manifest SQLite database.}
 
 \item{cohort_ids}{Integer vector. The seed cohort IDs.}
+
+\item{conn}{an optional active connection to avoid duplicate manifest connections}
 }
 \value{
 Integer vector of transitive dependent IDs in BFS (parent-first)
