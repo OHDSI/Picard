@@ -277,6 +277,11 @@ study uses. By default, re-importing rows that are already registered is an
 error, so the import only adds new rows; pass `stopIfExists = FALSE` to update
 registered rows in place instead.
 
+Each `atlasId` and each `label` may appear **once** in the load file. A repeated
+value is rejected before anything is imported, rather than registering the same
+ATLAS cohort twice — remove or rename the duplicate row. The same applies to
+`conceptSetsLoad.csv`.
+
 **Tip:** You can also pass the dataframe directly without reading from a file, which is useful for programmatic workflows.
 
 #### Step 2: Load and review

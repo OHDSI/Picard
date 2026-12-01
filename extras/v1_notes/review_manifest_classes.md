@@ -67,7 +67,6 @@ behavioural claims until §5.3. The one piece that remains is filed as **#179** 
 | # | What | Note |
 |---|---|---|
 | **#159** | split `resolve_stored_path()` / `resolve_input_path()`, drop legacy tier 3, retire `normalize_manifest_paths()` | Was gated on #157's stamp, which now exists. First in the chain |
-| **#168** (contained half) | hoist the atlasId index out of the `importAtlasCohorts()` loop | The structural fix — promoting `atlasId` to an indexed column — should ride #144's schema event rather than a standalone `ALTER TABLE` |
 
 ### After #159
 
@@ -111,8 +110,8 @@ of every cohort in every study, so it needs #157's disclosure treatment. §5.3.
                          #177
 ```
 
-Independent of the graph entirely: #168's loop-hoisting half, and the unfiled renderer-
-provenance item (§5).
+Independent of the graph entirely: nothing left — #168 is done (§5.4) and the renderer
+item is now #179.
 
 ---
 
@@ -1606,6 +1605,73 @@ not closed until the vignette is checked** — the roxygen is the less-read copy
 
 ---
 
+## 5.4 The ATLAS import index — F7 / #168 (**done**)
+
+`importAtlasCohorts()` computed the atlasId → row lookup once at `:2315`, discarded it,
+then had each `addAtlasCohort()` re-derive it by full scan and a JSON parse of every row's
+tags — twice per add, at the rename check and the duplicate guard. Importing n assets cost
+on the order of n² parses. Same shape on the concept-set side.
+
+Fixed by building the lookup once (`manifest_atlas_index()` in `manifest_helpers.R`, a
+private `build_atlas_index()` on each class) and threading it through
+`addAtlas*(atlasIndex = )`. Measured on a 40-row import: **one scan, down from ~80.**
+
+### The structural option was withdrawn — `atlasId` stays a tag
+
+The issue proposed promoting `atlasId` to an indexed column, riding #144's schema event.
+Declined, on three grounds:
+
+- **The stated root cause was wrong.** The quadratic behaviour is the loop structure, not
+  the storage format — the same loop over an indexed column still issues n queries. A
+  prebuilt map is an O(1) hash hit; an index is O(log n) *plus a query per row*. So keeping
+  it in tags is **faster** for this path. A column only wins for a single ad-hoc lookup.
+- **The argument for the column was a misreading.** The issue cited `atlasId`'s presence in
+  `list_tags_in_row()`'s reserved list as evidence it was "column-shaped". That list governs
+  which *load-file CSV columns* are structural parameters versus free-form tags; where
+  `atlasId` lands is explicit at `CohortManifest.R:2247` — `tags$atlasId <- ...`. (The
+  issue's quote of that list was also stale, still naming `file_name`, retired by M6.)
+- **It would contradict M10.** An indexed column beside `label` is exactly the promotion to
+  an identity that M10 refuses, and #121 was the bug born of two dispatch keys disagreeing.
+  The column would also be NULL for four of five `source_type` values.
+
+This also removed #168's only dependency: it was sequenced behind #144 purely for the
+column.
+
+### The guard the index made necessary
+
+A prebuilt lookup is a snapshot taken before the first insert, so a second load row sharing
+an `atlasId` would not see the row the first one registered — it would register a
+duplicate. The full scan caught that incidentally, by re-reading the table every time.
+
+So `assert_no_duplicate_atlas_load_rows()` rejects a repeated `atlasId` **or** `label`
+before any write. The label half was not in the issue: the existing collision check
+compares new labels against *registered* ones and never against each other, so two new rows
+sharing a label previously got as far as the uniqueness index or an M4 filename collision —
+in both cases after earlier rows had been written. Breaking change, in NEWS.
+
+### Sizing, corrected
+
+The issue's framing ("at 500 it is thousands of redundant JSON parses") is true and not the
+bottleneck. Measured: CIRCE rendering is ~0.106s per cohort, so a 40-row import spends ~4.2s
+of 13.4s in `CirceR::buildCohortQuery()` alone, and the lookup was never dominant.
+Extrapolated to n=500 the quadratic term is ~10s against ~53s of rendering — real, ~15%, not
+a headline. **The fix removes a latent scaling cliff and a duplicate-registration hazard; it
+is not a visible speedup.** Worth recording so nobody benchmarks it expecting one.
+
+The regression guard is therefore a scan *count*, not a timing assertion: it fails if the
+per-add scan returns (count 0, since the helper would not be called) and if the
+`atlasIndex` passthrough is dropped (count 1 + n).
+
+### Audited and left alone
+
+`find_registered_id_by_label()` and both concept-set counterparts are already parameterized
+indexed `SELECT`s against the partial unique index on `label` — not quadratic, nothing to
+change. That closes the issue's "also check" item.
+
+---
+
+---
+
 ## Defects, and what was filed
 
 Eight findings (**F1–F8**) came from the class review and eight (**H1–H8**) from the hash
@@ -1619,7 +1685,7 @@ layer. Disposition:
 | **F4** SQL string interpolation in `validate_parent_cohorts_exist()` | → #167 → **PR #175**. The review undercounted: **eleven** interpolated queries, not one — §6.3 |
 | **F5** no-op `invisible(NULL)` early returns in both classes | → #167 → **PR #175**. The review found two; there are **four**, and the two it missed are user-visible — §6.3 |
 | **F6** `MAX(id)+1` outside a transaction | → #167 → **PR #175** |
-| **F7** O(n²) ATLAS import | → **#168** (and #159 kills the costlier half) |
+| **F7** O(n²) ATLAS import | → **#168**, **done** (§5.4). The structural half was withdrawn: `atlasId` stays a tag. #159 still carries the costlier `validate_filepath_unique()` half |
 | **F8** `syncManifest(strict_mode=TRUE)` deletes files on load | → **#166** |
 | **H1** `getSqlHash()` documents normalized line endings but does not normalize them | **Done** (§5.2). CRLF/CR → LF in `manifest_sql_hash()`; file hashes stay byte-exact |
 | **H2** `.fileHash == .sqlHash` for `.sql` cohorts | **Dissolved,** not decided (§5.1/§5.2). H1's normalization separated them in substance: a CRLF flip now moves the file hash and not the SQL hash. Documented on `CohortDef`. ⚠️ **The converse survives and is unfiled** — the SQL hash tracks the CirceR renderer with no provenance recorded. §5 |

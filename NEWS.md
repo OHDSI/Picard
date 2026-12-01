@@ -2,6 +2,12 @@
 
 ## Breaking Changes
 
+- **A load file may not name the same `atlasId` or `label` twice (#168).**
+  `importAtlasCohorts()` and `importAtlasConceptSets()` now reject a duplicate
+  before importing anything. Previously a repeated `atlasId` registered the same
+  ATLAS asset twice, and a repeated `label` got as far as the uniqueness index or
+  a filename collision — both after some rows had already been written. Remove or
+  rename the duplicate row.
 - **The hash format changed, and every stored hash is rewritten once (#165).**
   All content hashes are now explicit, prefixed SHA-256 (`sha256:<hex>`) produced
   by a single pair of functions, replacing eight independent inline restatements
@@ -122,6 +128,16 @@
 
 ## New Features
 
+- **ATLAS bulk import no longer re-scans the manifest for every row (#168).**
+  `importAtlasCohorts()` / `importAtlasConceptSets()` build the `atlasId` lookup
+  once and reuse it, instead of having each `addAtlas*()` full-scan the table and
+  re-parse every row's tags — importing *n* assets cost on the order of *n²* JSON
+  parses. Measured on a 40-row import: one scan, down from about eighty. `atlasId`
+  remains a tag rather than becoming an indexed column: it is an API locator, not
+  an identity, and a prebuilt lookup is in fact faster than an index here, which
+  would still cost one query per row. Note the network fetch and CIRCE rendering
+  dominate an import's wall time, so this removes a scaling cliff rather than
+  producing a large visible speedup.
 - **The packages that render cohort SQL are now recorded per run (#165).** A new
   `renderer_versions` column in `exec/logs/task_run_history.csv` holds a fingerprint
   such as `"CirceR 1.3.3; SqlRender 1.19.5"`. History files written before the column
