@@ -88,7 +88,7 @@ CohortManifest <- R6::R6Class(
       }
 
       manifest_create_table(conn, "cohort_manifest")
-      manifest_register_schema_version(conn, "cohort_manifest")
+      manifest_migrate_schema(conn, "cohort_manifest")
 
       # Create unique indexes scoped to registered records. 'stale' rows are
       # still registered (they own their label and file path until deleted),

@@ -63,7 +63,7 @@ ConceptSetManifest <- R6::R6Class(
       on.exit(DBI::dbDisconnect(conn))
 
       manifest_create_table(conn, "concept_set_manifest")
-      manifest_register_schema_version(conn, "concept_set_manifest")
+      manifest_migrate_schema(conn, "concept_set_manifest")
 
       # Create unique indexes scoped to active records
       DBI::dbExecute(
