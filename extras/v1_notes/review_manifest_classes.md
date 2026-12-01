@@ -1,7 +1,7 @@
 # Picard — Manifest Classes: Decisions and Findings
 
-**Reviewed:** 2026-11-17 · **Revised:** 2026-12-01 (hash layer closed)
-**Against:** `ml_manifest_work` @ `0efc036`
+**Reviewed:** 2026-11-17 · **Revised:** 2026-12-01 (hash layer closed; #165 done)
+**Against:** `ml_manifest_work` @ `6c77e73`
 **Code read:** `R/CohortManifest.R`, `R/ConceptSetManifest.R`, `R/CohortDef.R`,
 `R/ConceptSetDef.R`, `R/manifest_helpers.R`, `R/manifest_hash.R`,
 `R/manifest_legacy.R`, `R/cohort_builders.R`, `R/WebApi.R`
@@ -24,8 +24,9 @@ Three parts.
   input builders and the #163 decision (§6, §6.1), and Katy's review input (§7).
 - **Part III — completed.** The record of work already landed, kept for the reasoning
   rather than the status: #173 (§6.2), #167 (§6.3), #121 (§6.4), #166 (§6.5), the
-  hash layer and schema baseline (§5.2, #157 + #165), the withdrawn H7 and H5 findings
-  and the demoted H6 (§5.1), and the original F1–F8 / H1–H8 disposition.
+  hash layer and schema baseline (§5.2, #157 + #165), renderer provenance and #179
+  (§5.3), the withdrawn H7 and H5 findings and the demoted H6 (§5.1), and the original
+  F1–F8 / H1–H8 disposition.
 
 Section numbers are stable — they are cited throughout and in commit messages, so
 completed sections keep their original numbers even though they now sit at the back.
@@ -41,8 +42,12 @@ Decision records are **M1–M12**, in Part II.
 #166, #167. Nothing in that milestone is open.
 
 **The gate is closed.** #157 and #165 are both done — the v0 schema baseline, the
-migration runner, the single hash producer, and the hash-format transition. Everything
-that was waiting on them is now unblocked. §5.2.
+migration runner, the single hash producer, the hash-format transition, and renderer
+provenance. Everything that was waiting on them is now unblocked. §5.2, §5.3.
+
+**#165 is closeable.** Every scope item is complete, including the documentation item that
+was checked off early — the vignettes still carried the "MD5" claim and two false
+behavioural claims until §5.3. The one piece that remains is filed as **#179** (post-v1).
 
 | | |
 |---|---|
@@ -50,7 +55,8 @@ that was waiting on them is now unblocked. §5.2.
 | **Strategic blocker** | **#163** — how input builder scripts are sourced. Three open questions, Katy objecting on one. Do not implement around it — §6.1 |
 | **Blocking the execution track** | **#144** — exec D11's builder-loop collapse and D13.8b both wait on it. Three of four questions still open |
 | **Open review input** | Katy objects to exec D11's verify mode (#163); #176 is further input on #163(a). §7 |
-| **Newly surfaced, unfiled** | **Renderer provenance for stored checksums** — the surviving half of H2. A CirceR upgrade regenerates every cohort and reruns every task, correctly, with no recorded cause. §5 |
+| **Newly landed** | **Renderer provenance** — the surviving half of H2 is done: a CirceR/SqlRender fingerprint recorded per run, attribution in both the rerun decision and the generation summary. §5.3 |
+| **Newly filed, post-v1** | **#179** — the cohort checksum covers CirceR rendering but **not** SqlRender translation, so a SqlRender upgrade silently *skips* regeneration and leaves tables built by the old translator. The inverse of H2 and worse. §5.3 |
 
 ---
 
@@ -87,6 +93,9 @@ signature, the same function #163 restructures — hold it with #163.
 **#174** (nine query methods return `NULL`, one returns a tibble) — unmilestoned, and a
 real footgun: `nrow(NULL)` is `NULL`, so the obvious guard passes vacuously and the
 failure surfaces several calls later.
+**#179** (checksum does not cover SqlRender translation) — unmilestoned, post-v1. Blocked
+on a decision that wants **#153** settled first; the likely fix forces a one-time rebuild
+of every cohort in every study, so it needs #157's disclosure treatment. §5.3.
 
 ### The dependency graph
 
@@ -118,7 +127,7 @@ These block code. Everything in *The work remaining* above is independent of the
 | **#144** — three questions | ~~scalar vs. array~~ answered: a list (Katy, §7). Still open: whether concept sets get both fields; whether a `databaseId` change is definition or metadata; `displayName` uniqueness |
 | **#144** — `databaseId` meaning | picard already uses the name for two things (`databaseName` value vs. config-block name). Recommend **config block name**, which needs `configBlock` plumbed onto `ExecutionSettings` |
 | **#144 vs #153** | `databaseId` should ultimately be a foreign key into #153's Database class. Either accept that #144 ships a field #153 reshapes, or pull #153 forward |
-| **Renderer provenance** (unfiled) | Where does the provenance of a stored checksum live — a `picard_meta` row, a column on the `<cohortTable>_checksum` table, or folded into the hashed payload? Couples to #153, since the checksum table is per-database state. §5 |
+| **#179** — how to act on the fingerprint | Four options in the issue, none chosen. The honest obstacle: the obvious fix (hash post-translate SQL) drags `getManifestHash()` into being dialect-dependent, since it folds in `getSqlHash()`. The two options that avoid that both want the checksum table to be migratable and owned — which is **#153**, so settle that first. Post-v1 |
 | ⚠️ **#160** — unknown types | Must a manifest open when it references a `cohort_type` whose package is absent? **Not only about opening.** Items 4–10 of the layout table move to an extension package, and all seven render into `derived/`, which core still globs because `custom_derived` lives there. An absent extension drops them from the row side while the disk side keeps listing their folder, so their files become orphans — reported under `orphanAction = "warn"`, **deleted** under `"remove"`. Verified by simulation. **Rule: an undeclared `cohort_type` must put its folder out of scope, never make its files orphans.** §6.5 |
 
 ---
@@ -456,18 +465,17 @@ is an aggregate and cannot be compared across formats. Note the re-baseline itse
 contributes nothing to the task rerun — `getManifestHash()` does not read the `hash`
 column.
 
-### ⚠️ Unfiled: the renderer is invisible
+### The renderer — attributable now, and only partly covered
 
-The surviving half of H2. For a JSON cohort `getSqlHash()` hashes CirceR's output, so it
-tracks the **renderer**, not just the file. A CirceR upgrade that changes generated SQL
-moves every cohort's hash with no file change — regenerating every cohort on every
-database and rerunning every task. That is correct; the SQL really did change. But there
-is no reference to `CirceR` or `utils::packageVersion()` anywhere in `R/taskTracking.R` or
-`R/cohort_builders.R`, so the cause is unattributable after the fact.
+For a JSON cohort `getSqlHash()` hashes CirceR's output, so it tracks the **renderer**, not
+just the file. A CirceR upgrade that changes generated SQL moves every cohort's hash with
+no file change, regenerating every cohort and rerunning every task. Correct, and now
+explained rather than silent — §5.3.
 
-Same shape as the problem the prefix format solved: a stored value whose provenance is not
-recorded. Same shape of fix — record the renderer version alongside the checksum, or fold
-it into the hashed payload. Needs the placement decision in *Open decisions* first.
+What the checksum does *not* cover is the rest of the chain. `SqlRender::render()` and
+`SqlRender::translate()` run at generation time, after the hashed value, so a SqlRender
+upgrade moves no hash and every cohort is **skipped** — leaving tables built by the old
+translator, with no signal. That is **#179**, post-v1.
 
 ---
 
@@ -1501,6 +1509,98 @@ The tell in both cases was that the "done" note described a different artifact t
 finding. The two tests Martin committed in `99b47c9` encoded H4 correctly and were sitting
 **red** in the suite the whole time — which is the cheapest possible signal that a
 completion claim is wrong, and worth looking for before trusting one.
+
+---
+
+---
+
+## 5.3 Renderer provenance — the second half of H2 (**done**) and #179
+
+H2's recorded converse — *"nothing records which CirceR produced a stored checksum"* —
+turned out to be two problems, only one of which H2 described.
+
+### What landed
+
+`.getRendererVersions()` (`R/taskTracking.R`) returns a one-line fingerprint —
+`"CirceR 1.3.3; SqlRender 1.19.5"` — recorded per run in a new `renderer_versions` column
+in `exec/logs/task_run_history.csv`. Old history files back-fill it to `"unrecorded"`
+through the existing `.ensureHistoryColumns()` pattern, because `""` would compare as a
+change and attribute every first-run-after-upgrade to the renderer.
+
+**The fingerprint is deliberately not folded into any hash.** This was the open placement
+question, and the answer is "nowhere near the hash". Today a hash moves only when the
+rendered SQL actually differs, so a CirceR patch release that leaves the SQL templates
+alone costs nothing. Folding the version in would force a full rebuild on every upgrade,
+including the ones that change nothing — strictly worse than the status quo. The
+checksum-table column was ruled out separately: no migration machinery exists for
+work-schema tables, and provenance is a *run*-level question, not a per-row one.
+
+Attribution in two places, both read-only:
+
+- `shouldRerunTask()` appends an explanation when a hash moved *and* the fingerprint
+  differs. **Never a trigger of its own** — the manifest hash already decided, and it moved
+  because the SQL really is different. A renderer change with every hash steady reruns
+  nothing; there is a test pinning exactly that.
+- `executeCohortGeneration()` emits one summary line (not one per cohort) when leaf
+  cohorts regenerate with no definition file edited.
+
+The generation-time inference needs no new storage: a checksum exists for this database, it
+no longer matches, and the manifest row is `active` rather than `stale` — an edit would have
+moved the `hash` column and cascaded staleness. Worth noting it is only trustworthy
+*because* of §5.2's legacy matcher; before that, picard's own format change produced
+exactly this signature. There is a test for that case.
+
+### What is now #179
+
+Checking what the fingerprint should cover exposed a gap in the opposite direction. The
+checksum is over `cohort$getSql()`, which is **pre-render, pre-translate** CirceR output:
+
+| Stage | Package | In the checksum? |
+|---|---|---|
+| CIRCE JSON → templated SQL | `CirceR::buildCohortQuery` | **yes** |
+| → parameter substitution | `SqlRender::render` | no |
+| → dialect SQL | `SqlRender::translate` | no |
+
+So a SqlRender upgrade that changes translation leaves every checksum intact, every cohort
+is skipped, and the tables keep rows built by the old translator. Three things verified
+rather than assumed: `renv.lock` *does* trigger a task rerun, but the task then skips every
+cohort independently, so the rerun does nothing; there is no force-regenerate argument
+anywhere; and `is_stale` does not override `should_skip` — a stale cohort whose checksum
+matches is skipped and the flag *cleared*. The only current way to rebuild is dropping the
+checksum table by hand.
+
+H2 is correct behaviour with a bad explanation. **#179 is incorrect behaviour with no
+signal at all**, and it is a reproducibility hole: a study cannot rebuild cohorts that
+match its own pinned toolchain. The fingerprint already records SqlRender, so whichever
+option #179 takes, the provenance format does not need revisiting.
+
+### The docs carried the defect #165 fixed in the code
+
+Found while checking whether #165 was closeable. `vignettes/manifest_management.Rmd` — the
+authoritative long-form doc, and the source `inst/agent/05-manifest-management.md` is
+generated from — still said:
+
+1. *"MD5 of the file contents"* and *"Every cohort file has an MD5 hash"* — **H3 verbatim**,
+   and an explicit #165 scope item. Fixed in `R/` weeks before the doc.
+2. *"`generateCohorts()` compares the current file hash to the stored hash"* — it does not;
+   it compares rendered SQL against the per-database checksum. **H2's two-hash confusion
+   stated as fact**, in the sentence most likely to mislead someone reasoning about
+   regeneration.
+3. *"Stale cohorts bypass the hash check and are always re-executed"*, said twice — false,
+   as #179's investigation established. Also the first thing anyone would reach for as a
+   force-rebuild workaround.
+
+All three were live in `inst/agent/`, i.e. shipped into every generated study repo, where
+an agent would read them as ground truth. Rewritten with a two-hash table, the per-database
+consequence, the real stale behaviour, and the mass-regeneration explanation; agent docs
+regenerated via `sync_agent_docs_from_vignettes()`. A fourth "MD5" in
+`vignettes/loading_inputs.Rmd` fixed too.
+
+**Lesson, and it generalizes past #165.** A scope item reading "fix the documentation" was
+checked off against the roxygen alone. Nothing in the code review surfaced the vignettes,
+because the audit read `R/`. For a package whose own CLAUDE.md names the vignettes as the
+source of truth and auto-generates agent instructions from them, **a doc-defect finding is
+not closed until the vignette is checked** — the roxygen is the less-read copy.
 
 ---
 

@@ -53,7 +53,7 @@ from SQLite at startup.
 | `cohort_type` | `circe`, `custom`, `custom_derived`, `union`, `subset`, `complement`, `composite`, `oprior`, `tprior`, `censor` |
 | `source_type` | `circe`, `sql`, `derived` |
 | `file_path` | Path to the SQL/JSON file, stored relative to the study repository root (e.g. `inputs/cohorts/json/mycohort.json`) |
-| `hash` | MD5 of the file **contents** — used by `generateCohorts()` to skip unchanged cohorts |
+| `hash` | SHA-256 of the file **contents**, stored prefixed (`sha256:…`) — used by `syncManifest()` to detect a file that changed on disk. Not the value `generateCohorts()` skips on; see [Hash-based skip logic](#hash-based-skip-logic) |
 | `depends_on` | JSON array of parent cohort IDs (derived cohorts only) |
 | `dependency_rule` | JSON object of build parameters (derived cohorts only) |
 | `status` | `active`, `stale`, `deleted`, or `purged` |
@@ -82,14 +82,54 @@ manifest <- loadCohortManifest(autoSync = FALSE)
 
 ### Hash-based skip logic
 
-Every cohort file has an MD5 hash stored in the manifest. At execution time,
-`generateCohorts()` compares the current file hash to the stored hash and skips
-cohorts whose files have not changed. For derived cohorts, a combined hash of
-parent hashes plus the `dependency_rule` is used.
+There are **two** hashes, and they answer different questions. Mixing them up is
+the usual source of confusion about why a cohort did or did not regenerate.
 
-**Stale cohorts** (`status = 'stale'`) bypass the hash check and are always
-re-executed. They are reset to `'active'` automatically after successful
-execution. See [Section 4](#mid-cycle-changes) for how cohorts become stale.
+| | Over what | Stored | Decides |
+|---|---|---|---|
+| the manifest `hash` column | the definition file's **bytes** | `cohortManifest.sqlite` | whether `syncManifest()` reports the file as changed on disk |
+| the cohort's **SQL** hash | the **rendered SQL**, line endings normalized | a `_checksum` table in each database's work schema | whether `generateCohorts()` regenerates the cohort |
+
+So `generateCohorts()` does **not** compare file hashes. It compares the SQL a
+cohort currently renders to against the checksum recorded in *this* database's
+work schema, and skips when they match. Two consequences worth knowing:
+
+- The decision is **per database**. The same cohort can be skipped in one
+  database and regenerated in another, because each work schema keeps its own
+  checksum. This is deliberate — builders can make database-specific changes.
+- Reformatting a cohort's JSON moves the file hash but **not** the SQL hash,
+  because the renderer discards whitespace and key order. `syncManifest()`
+  reports the file as changed; the cohort is not regenerated. That is correct:
+  the definition file changed, the cohort did not.
+
+For derived cohorts the checksum is a combined hash of the parent hashes, the
+`dependency_rule`, and the cohort's own rendered SQL — so an edit to a custom
+derived SQL file is detected even when its parents are untouched.
+
+**Stale cohorts** (`status = 'stale'`) do *not* bypass the check. A stale cohort
+whose checksum still matches this database is skipped, and its status is reset to
+`'active'` — the per-database checksum is the authority, not the shared manifest
+flag. Marking a row stale is therefore **not** a way to force regeneration;
+there is currently no force option, so rebuilding means dropping the checksum
+table. See [Section 4](#mid-cycle-changes) for how cohorts become stale.
+
+#### When everything regenerates at once
+
+A cohort's SQL hash covers the output of `CirceR`, which renders a CIRCE JSON
+definition into SQL. Upgrading `CirceR` can therefore change every JSON cohort's
+SQL hash **with no definition file edited**, regenerating every cohort and
+rerunning every task. This is correct — the SQL really is different — and
+`generateCohorts()` now says so rather than leaving it looking like corruption:
+
+```
+ℹ 12 cohorts regenerated with no change to their definition files.
+  • The rendered SQL changed, which usually means the renderer was upgraded.
+  • Now: "CirceR 1.3.3; SqlRender 1.19.5"
+```
+
+The renderer versions behind each run are recorded in the
+`renderer_versions` column of `exec/logs/task_run_history.csv`, so a rebuild can
+be attributed after the fact.
 
 ### File paths and portability
 
@@ -199,8 +239,11 @@ an older convention (see [File paths and portability](#file-paths-and-portabilit
 syncs cleanly with no spurious updates.
 
 Stale derived cohorts still have valid SQL — their parent data has changed but
-their build logic has not. They will be **re-executed automatically** the next
-time `generateCohorts()` runs (the hash-skip is bypassed for stale cohorts).
+their build logic has not. The next `generateCohorts()` run recomputes each
+one's dependency checksum, which has moved because a parent's has, so they are
+re-executed and reset to `'active'`. Note the stale flag itself does not force
+this: a stale cohort whose checksum still matches *this* database is skipped and
+reset anyway. See [Hash-based skip logic](#hash-based-skip-logic).
 
 ### Checking for ATLAS updates (mid-cycle)
 

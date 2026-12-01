@@ -25,7 +25,7 @@ Before running your study pipeline you need two types of inputs:
   etc.
 
 Picard tracks both through *manifests* — SQLite databases that record every
-definition's file path, MD5 hash, metadata, and provenance. Each session you
+definition's file path, content hash, metadata, and provenance. Each session you
 load the manifest into memory; the SQLite file is the durable source of truth.
 
 This guide focuses on **loading and registering inputs** for day-to-day pipeline

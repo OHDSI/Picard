@@ -120,6 +120,32 @@
   unrecognized load-file columns become tags, so it would have silently entered
   `getManifestHash()` as study metadata.
 
+## New Features
+
+- **The packages that render cohort SQL are now recorded per run (#165).** A new
+  `renderer_versions` column in `exec/logs/task_run_history.csv` holds a fingerprint
+  such as `"CirceR 1.3.3; SqlRender 1.19.5"`. History files written before the column
+  existed back-fill it as `"unrecorded"` rather than empty, so an old row is never read
+  as a recorded value.
+
+  A cohort's SQL hash covers CirceR's output, so **upgrading CirceR can change every
+  JSON cohort's hash with no definition file edited** — correctly regenerating every
+  cohort and rerunning every task, since the SQL really is different. Previously that
+  was indistinguishable from corruption. Now:
+    - `generateCohorts()` reports it once per run: *"N cohorts regenerated with no change
+      to their definition files — the rendered SQL changed, which usually means the
+      renderer was upgraded."*
+    - `shouldRerunTask()` names the renderer change alongside the hash change it explains.
+
+  The version is deliberately **not** part of any hash. A hash moves only when the
+  rendered SQL actually differs, so a patch release that leaves the SQL templates alone
+  still costs nothing; folding the version in would force a full rebuild on every
+  upgrade, including ones that change nothing. The renderer is never a rerun trigger in
+  its own right — it only explains a rerun something else already decided.
+
+  Note this covers CirceR rendering and **not** SqlRender translation, which happens
+  after the hashed value. See OHDSI/Picard#179.
+
 ## Bug Fixes
 
 - Two labels reducing to the same filename (`"T2D broad"` and `"T2D (broad)"`)
