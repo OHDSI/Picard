@@ -4,6 +4,54 @@
 # structure). It must be a pure read, deterministic, and independent of where
 # cohort files are stored on disk.
 
+testthat::test_that("manifest_canonical_json ignores recursive object key order", {
+  first <- '{"outer":{"z":1,"a":2},"items":[{"z":3,"a":4}]}'
+  reordered <- '{"items":[{"a":4,"z":3}],"outer":{"a":2,"z":1}}'
+
+  testthat::expect_identical(
+    manifest_canonical_json(first),
+    manifest_canonical_json(reordered)
+  )
+})
+
+testthat::test_that("manifest_canonical_json preserves array order", {
+  first <- '{"items":[1,2]}'
+  reordered <- '{"items":[2,1]}'
+
+  testthat::expect_false(identical(
+    manifest_canonical_json(first),
+    manifest_canonical_json(reordered)
+  ))
+})
+
+testthat::test_that("cohort manifest hash ignores tag object key order", {
+  setup <- cm_test_new_manifest("tt-hash-tag-key-order")
+  manifest <- setup$manifest
+  root <- manifest$getProjectRoot()
+  cm_test_add_sql_cohort(manifest, setup$paths, label = "tag key order")
+  row <- cm_test_all_rows(manifest)
+  cohort_id <- row$id[[1]]
+
+  conn <- DBI::dbConnect(RSQLite::SQLite(), manifest$getDbPath())
+  on.exit(DBI::dbDisconnect(conn))
+
+  DBI::dbExecute(
+    conn,
+    "UPDATE cohort_manifest SET tags = ? WHERE id = ?",
+    list('{"z":"last","a":"first"}', cohort_id)
+  )
+  first_hash <- .getCohortManifestHash(projectPath = root)
+
+  DBI::dbExecute(
+    conn,
+    "UPDATE cohort_manifest SET tags = ? WHERE id = ?",
+    list('{"a":"first","z":"last"}', cohort_id)
+  )
+  reordered_hash <- .getCohortManifestHash(projectPath = root)
+
+  testthat::expect_identical(first_hash, reordered_hash)
+})
+
 testthat::test_that(".getCohortManifestHash returns NA when there is no manifest", {
   setup <- cm_test_new_manifest("tt-hash-nodb")
   fs::file_delete(setup$paths$db_path)
