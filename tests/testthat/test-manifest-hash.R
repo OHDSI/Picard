@@ -1,0 +1,285 @@
+# Write bytes to a temp file without going through a text-mode connection, so a
+# test that pins a byte-exact hash is not quietly testing the platform's line
+# ending instead. `readr::write_file()` writes the string as given.
+manifest_hash_test_file <- function(content, ext = ".json") {
+  path <- withr::local_tempfile(fileext = ext, .local_envir = parent.frame())
+  readr::write_file(content, path)
+
+  return(path)
+}
+
+# The hash 0.0.9 and earlier wrote into the manifest `hash` column, reproduced
+# here from the call it actually made rather than from the helper under test.
+manifest_hash_test_stored_legacy <- function(path) {
+  hash <- rlang::hash(readr::read_file(path))
+  return(hash)
+}
+
+# ============================================================
+# FORMAT
+# ============================================================
+
+testthat::test_that("produced hashes are prefixed sha256 digests", {
+  path <- manifest_hash_test_file("picard")
+
+  hashes <- c(
+    file = manifest_file_hash(path),
+    content = manifest_content_hash("picard"),
+    domained = manifest_content_hash("picard", domain = "sql"),
+    sql = manifest_sql_hash("select 1")
+  )
+
+  for (hash in hashes) {
+    testthat::expect_match(hash, "^sha256:[0-9a-f]{64}$")
+  }
+})
+
+testthat::test_that("a produced hash is recognized as current and a legacy one is not", {
+  testthat::expect_true(manifest_hash_is_current(manifest_content_hash("picard")))
+  testthat::expect_false(manifest_hash_is_current(rlang::hash("picard")))
+})
+
+testthat::test_that("manifest_hash_is_current treats absent values as legacy rather than erroring", {
+  for (value in list(NA, NA_character_, "", NULL, character(0), c("a", "b"))) {
+    testthat::expect_false(manifest_hash_is_current(value))
+  }
+})
+
+# ============================================================
+# STABILITY
+# ============================================================
+#
+# These pin literal digests. That is the point: the whole reason for the
+# transition is that the stored value should depend on the file's bytes and
+# nothing else -- not on `rlang`'s choice of algorithm, not on R's
+# serialization version, not on the platform. A literal is the only assertion
+# that actually catches a silent change in any of those.
+
+testthat::test_that("the file hash is the plain sha256 of the file's bytes", {
+  # Verifiable outside R: `sha256sum` on a file holding exactly `picard`.
+  path <- manifest_hash_test_file("picard")
+
+  testthat::expect_identical(
+    manifest_file_hash(path),
+    "sha256:b4e6bf0156a0ef1c6427f9b2f82654757c7bce8327a9bf2f6afe83b8a5254067"
+  )
+})
+
+testthat::test_that("the content hash does not depend on R's serialization", {
+  # `digest::digest()` defaults to hashing the serialized object; this is the
+  # value for the string itself.
+  testthat::expect_identical(
+    manifest_content_hash("picard"),
+    "sha256:b4e6bf0156a0ef1c6427f9b2f82654757c7bce8327a9bf2f6afe83b8a5254067"
+  )
+})
+
+testthat::test_that("an empty definition file hashes to the sha256 of no bytes", {
+  path <- manifest_hash_test_file("")
+
+  testthat::expect_identical(
+    manifest_file_hash(path),
+    "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  )
+  testthat::expect_identical(manifest_content_hash(""), manifest_file_hash(path))
+})
+
+# ============================================================
+# CONSISTENCY ACROSS PRODUCERS
+# ============================================================
+
+testthat::test_that("hashing a file and hashing its content agree", {
+  # The manifest `hash` column has two kinds of writer: the `add*()` and ATLAS
+  # paths, which hash a file, and `syncManifest()`'s reconciler, which hashes
+  # content through a Def object. A value written by one is compared against a
+  # value written by the other, so they have to converge. If they ever do not,
+  # every sync reports every row as drift.
+  content <- "{\n  \"x\": 1\n}\n"
+  path <- manifest_hash_test_file(content)
+
+  testthat::expect_identical(manifest_file_hash(path), manifest_content_hash(content))
+})
+
+testthat::test_that("the file hash stays byte-sensitive", {
+  # The counterpart to normalizing SQL: the `hash` column is defined as the
+  # content of the registered file, so a file that differs only in line
+  # endings is a different file. Collapsing this would make drift detection
+  # blind to a CRLF rewrite.
+  lf <- manifest_hash_test_file("select 1\nselect 2\n", ext = ".sql")
+  crlf <- manifest_hash_test_file("select 1\r\nselect 2\r\n", ext = ".sql")
+
+  testthat::expect_false(identical(manifest_file_hash(lf), manifest_file_hash(crlf)))
+})
+
+# ============================================================
+# H1 — RENDERED SQL IS NORMALIZED
+# ============================================================
+
+testthat::test_that("the SQL hash is invariant to line endings", {
+  lf <- manifest_sql_hash("select 1\nselect 2")
+
+  testthat::expect_identical(manifest_sql_hash("select 1\r\nselect 2"), lf)
+  testthat::expect_identical(manifest_sql_hash("select 1\rselect 2"), lf)
+})
+
+testthat::test_that("the SQL hash still responds to a real edit", {
+  testthat::expect_false(
+    identical(manifest_sql_hash("select 1"), manifest_sql_hash("select 2"))
+  )
+})
+
+testthat::test_that("manifest_normalize_newlines collapses CRLF and lone CR only", {
+  testthat::expect_identical(manifest_normalize_newlines("a\r\nb\rc\nd"), "a\nb\nc\nd")
+  testthat::expect_identical(manifest_normalize_newlines("select 1"), "select 1")
+  testthat::expect_identical(manifest_normalize_newlines(""), "")
+})
+
+# ============================================================
+# H2 — DOMAIN SEPARATION
+# ============================================================
+
+testthat::test_that("a .sql cohort's file hash and SQL hash are different values", {
+  # For a `.sql` cohort the file content *is* the rendered SQL, so without a
+  # domain tag the two hashes are identical and the values are accidentally
+  # comparable -- the collapse H2 asks about.
+  sql <- "select 1\n"
+  path <- manifest_hash_test_file(sql, ext = ".sql")
+
+  testthat::expect_false(
+    identical(manifest_file_hash(path), manifest_sql_hash(sql))
+  )
+})
+
+testthat::test_that("the domain changes the hash and different domains do not collide", {
+  undomained <- manifest_content_hash("select 1")
+
+  testthat::expect_false(identical(manifest_content_hash("select 1", domain = "sql"), undomained))
+  testthat::expect_false(
+    identical(
+      manifest_content_hash("select 1", domain = "sql"),
+      manifest_content_hash("select 1", domain = "file")
+    )
+  )
+})
+
+testthat::test_that("the domain separator is a plain prefix, not a barrier", {
+  # Documenting the limit rather than asserting a guarantee the code does not
+  # make: content that begins with the tag hashes as that domain applied to the
+  # remainder. Separation here is against accidental equality between the file
+  # and SQL hashes, not against a crafted input -- domains are a fixed set of
+  # literals chosen in `manifest_hash.R`, and the two values are never compared
+  # to each other. Closing this would require domain-tagging file hashes, which
+  # would end their reproducibility by `sha256sum`.
+  testthat::expect_identical(
+    manifest_content_hash("1", domain = "sql"),
+    manifest_content_hash("sql\u001f1")
+  )
+})
+
+# ============================================================
+# THE LEGACY COMPARISON — what keeps the transition cheap
+# ============================================================
+
+testthat::test_that("manifest_hash_legacy_content reproduces what 0.0.9 stored", {
+  path <- manifest_hash_test_file("picard")
+
+  testthat::expect_identical(
+    manifest_hash_legacy_content(readr::read_file(path)),
+    manifest_hash_test_stored_legacy(path)
+  )
+  testthat::expect_identical(manifest_hash_legacy_content("picard"), "62cead0b8fac68c73e9dcf8fdf6a57f8")
+})
+
+testthat::test_that("a legacy stored hash recognizes an unchanged file", {
+  # The property the whole prefix scheme exists for. Without it the first run
+  # after upgrade reports every row as drift, reruns every task and regenerates
+  # every cohort on every database.
+  path <- manifest_hash_test_file("{\"x\": 1}\n")
+  stored <- manifest_hash_test_stored_legacy(path)
+
+  testthat::expect_true(manifest_file_hash_matches(stored, path))
+})
+
+testthat::test_that("a legacy stored hash still detects a real edit", {
+  path <- manifest_hash_test_file("{\"x\": 1}\n")
+  stored <- manifest_hash_test_stored_legacy(path)
+  readr::write_file("{\"x\": 2}\n", path)
+
+  testthat::expect_false(manifest_file_hash_matches(stored, path))
+})
+
+testthat::test_that("a current stored hash matches an unchanged file and not an edited one", {
+  path <- manifest_hash_test_file("{\"x\": 1}\n")
+  stored <- manifest_file_hash(path)
+
+  testthat::expect_true(manifest_file_hash_matches(stored, path))
+
+  readr::write_file("{\"x\": 2}\n", path)
+  testthat::expect_false(manifest_file_hash_matches(stored, path))
+})
+
+testthat::test_that("the file matcher treats an absent stored hash as a mismatch", {
+  # `stored` arrives straight out of DBI, where a NULL-valued column reads back
+  # as NA. A new row has nothing to compare against, which is a mismatch, not
+  # an error.
+  path <- manifest_hash_test_file("picard")
+
+  for (value in list(NA, NA_character_, "", NULL, character(0), c("a", "b"))) {
+    testthat::expect_false(manifest_file_hash_matches(value, path))
+  }
+})
+
+testthat::test_that("a legacy stored SQL checksum recognizes unchanged SQL", {
+  # The cohort checksum table lives in each CDM work schema, where picard has
+  # no metadata row to stamp -- so the stored value's own format is the only
+  # signal, and this is what prevents a fleet-wide cohort rebuild.
+  sql <- "select 1\nselect 2"
+  stored <- rlang::hash(sql)
+
+  testthat::expect_true(manifest_sql_hash_matches(stored, sql))
+  testthat::expect_false(manifest_sql_hash_matches(stored, "select 3"))
+})
+
+testthat::test_that("a legacy SQL checksum is compared before normalization", {
+  # A legacy value was made from the un-normalized string, so CRLF-rendered SQL
+  # stored under the old format has to be recognized against its CRLF form.
+  # Comparing it to the normalized hash would read as an edit and regenerate a
+  # cohort that did not change.
+  sql <- "select 1\r\nselect 2"
+  stored <- rlang::hash(sql)
+
+  testthat::expect_true(manifest_sql_hash_matches(stored, sql))
+})
+
+testthat::test_that("a current stored SQL checksum matches normalized SQL", {
+  stored <- manifest_sql_hash("select 1\nselect 2")
+
+  testthat::expect_true(manifest_sql_hash_matches(stored, "select 1\r\nselect 2"))
+  testthat::expect_false(manifest_sql_hash_matches(stored, "select 3"))
+})
+
+testthat::test_that("the SQL matcher treats an absent stored checksum as a mismatch", {
+  for (value in list(NA, NA_character_, "", NULL, character(0), c("a", "b"))) {
+    testthat::expect_false(manifest_sql_hash_matches(value, "select 1"))
+  }
+})
+
+# ============================================================
+# ASSERTIONS
+# ============================================================
+
+testthat::test_that("hashing a file that is not there is an error, not a hash", {
+  missing <- fs::path(withr::local_tempdir(), "absent.json")
+
+  testthat::expect_error(manifest_file_hash(missing))
+  testthat::expect_error(manifest_file_hash_matches("sha256:0", missing))
+})
+
+testthat::test_that("the content producers reject non-string input", {
+  testthat::expect_error(manifest_content_hash(NA_character_))
+  testthat::expect_error(manifest_content_hash(1L))
+  testthat::expect_error(manifest_content_hash(c("a", "b")))
+  testthat::expect_error(manifest_content_hash("a", domain = ""))
+  testthat::expect_error(manifest_sql_hash(NULL))
+  testthat::expect_error(manifest_normalize_newlines(NA_character_))
+})

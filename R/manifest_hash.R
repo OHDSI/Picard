@@ -43,9 +43,17 @@ manifest_normalize_newlines <- function(text) {
 # Hash an in-memory definition string.
 #
 # `domain` is folded into the payload so two hashes over the same bytes with
-# different meanings cannot collide. This is what settles H2: a `.sql` cohort's
+# different meanings do not collide. This is what settles H2: a `.sql` cohort's
 # file content and its rendered SQL are the same string, so an undomained hash
 # of each is identical and the two values become accidentally comparable.
+#
+# The separation is against accident, not against an adversary: the tag is a
+# plain prefix, so content that itself begins with `<domain>` hashes the
+# same as that domain applied to the remainder. Closing that would mean
+# domain-tagging file hashes too, which costs the property that
+# `manifest_file_hash()` is reproducible by `sha256sum` -- a real benefit
+# traded for a collision nothing compares. Domains are a fixed set of literals
+# chosen in this file, and the two values are never compared to each other.
 #
 # `serialize = FALSE` is required, not stylistic: the default hashes R's
 # serialization of the object rather than the string itself, which couples the
