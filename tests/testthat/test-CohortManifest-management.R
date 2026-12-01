@@ -1318,76 +1318,107 @@ testthat::test_that("stale cohorts remain valid parents and keep their label", {
 
 # ── Path portability: normalization + sync hash semantics ─────────────────────
 
-# Testing: normalizeCohortManifestPaths rewrites legacy stored paths to the
-# repo-root-relative form and leaves content hashes untouched (step 6/7).
-testthat::test_that("normalizeCohortManifestPaths rewrites legacy paths and preserves hashes", {
-  setup <- cm_test_seed_manifest_for_queries("mgmt-normalize")
+# --- #159: legacy stored paths are migrated on open, not resolved on read ----
+#
+# Path resolution used to try several conventions and let whichever one existed
+# on disk win, which made a stored value's meaning depend on the filesystem at
+# read time. Now a stored path is repo-root-relative by construction and the
+# v0 -> v1 migration rewrites legacy rows once, when the manifest is opened.
+# `normalizeCohortManifestPaths()` is gone; these replace its tests.
+
+# Purpose: make a manifest look like one written before #159 — legacy stored
+# paths and a schema stamp below v1, so opening it runs the path migration.
+cm_test_make_pre_v1 <- function(manifest, version = 0L) {
+  conn <- DBI::dbConnect(RSQLite::SQLite(), manifest$getDbPath())
+  on.exit(DBI::dbDisconnect(conn))
+  DBI::dbExecute(
+    conn,
+    "UPDATE picard_meta SET value = ? WHERE key = 'picard_manifest_version'",
+    list(as.character(version))
+  )
+  return(invisible(NULL))
+}
+
+testthat::test_that("opening a pre-v1 manifest rewrites legacy paths and preserves hashes", {
+  setup <- cm_test_seed_manifest_for_queries("mgmt-migrate-paths")
   manifest <- setup$manifest
   root <- manifest$getProjectRoot()
 
   before <- cm_test_all_rows(manifest)
   circe_id <- before$id[before$cohort_type == "circe"][1]
   sql_id   <- before$id[before$cohort_type == "custom"][1]
-  canonical_circe <- before$file_path[before$id == circe_id]
 
   # legacy: manifest-folder-relative and absolute
-  cm_test_set_stored_path(manifest, circe_id, sub("^inputs/cohorts/", "", canonical_circe))
-  cm_test_set_stored_path(manifest, sql_id, fs::path(root, before$file_path[before$id == sql_id]))
-
+  cm_test_set_stored_path(
+    manifest, circe_id,
+    sub("^inputs/cohorts/", "", before$file_path[before$id == circe_id])
+  )
+  cm_test_set_stored_path(
+    manifest, sql_id,
+    fs::path(root, before$file_path[before$id == sql_id])
+  )
   cm_test_stamp_updated_at(manifest, "2000-01-01 00:00:00")
+  cm_test_make_pre_v1(manifest)
 
-  report <- normalizeCohortManifestPaths(cohortsFolderPath = fs::path(root, "inputs", "cohorts"))
+  reopened <- suppressMessages(CohortManifest$new(dbPath = manifest$getDbPath()))
 
-  after <- cm_test_all_rows(manifest)
-  # every active path now repo-root-relative and resolvable
+  after <- cm_test_all_rows(reopened)
+  # every stored path is now repo-root-relative and resolvable
   testthat::expect_true(all(!fs::is_absolute_path(after$file_path)))
   testthat::expect_true(all(fs::file_exists(fs::path(root, after$file_path))))
-  # hashes and change-detection timestamps untouched
+  # every row loaded as a CohortDef
+  testthat::expect_equal(length(reopened$getManifest()), nrow(after))
+  # content hashes and change-detection timestamps untouched: a path is not a
+  # definition, so normalizing one must not look like an edit
   testthat::expect_equal(after$hash, before$hash)
   testthat::expect_true(all(after$updated_at == "2000-01-01 00:00:00"))
-  # report shape
-  testthat::expect_setequal(colnames(report), c("id", "old_path", "new_path", "status"))
-  testthat::expect_true(all(report$status[report$id %in% c(circe_id, sql_id)] == "rewritten"))
 })
 
-# Testing: normalizeCohortManifestPaths dryRun reports changes without writing (step 6).
-testthat::test_that("normalizeCohortManifestPaths dryRun writes nothing", {
-  setup <- cm_test_seed_manifest_for_queries("mgmt-normalize-dry")
+testthat::test_that("the path migration runs once and the next open is a pure read", {
+  setup <- cm_test_seed_manifest_for_queries("mgmt-migrate-once")
   manifest <- setup$manifest
-  root <- manifest$getProjectRoot()
-
   rows <- cm_test_all_rows(manifest)
   circe_id <- rows$id[rows$cohort_type == "circe"][1]
-  cm_test_set_stored_path(manifest, circe_id, sub("^inputs/cohorts/", "", rows$file_path[rows$id == circe_id]))
-  before <- cm_test_all_rows(manifest)
 
-  report <- normalizeCohortManifestPaths(
-    cohortsFolderPath = fs::path(root, "inputs", "cohorts"), dryRun = TRUE
+  cm_test_set_stored_path(
+    manifest, circe_id,
+    sub("^inputs/cohorts/", "", rows$file_path[rows$id == circe_id])
   )
+  cm_test_make_pre_v1(manifest)
 
-  testthat::expect_identical(cm_test_all_rows(manifest)$file_path, before$file_path)
-  testthat::expect_true(any(report$status == "would_rewrite"))
+  suppressMessages(CohortManifest$new(dbPath = manifest$getDbPath()))
+  first <- cm_test_all_rows(manifest)$file_path
+  sqlite_after_first <- digest::digest(file = manifest$getDbPath(), algo = "sha256")
+
+  suppressMessages(CohortManifest$new(dbPath = manifest$getDbPath()))
+
+  testthat::expect_identical(cm_test_all_rows(manifest)$file_path, first)
+  testthat::expect_identical(
+    digest::digest(file = manifest$getDbPath(), algo = "sha256"),
+    sqlite_after_first
+  )
 })
 
-# Testing: normalizeCohortManifestPaths flags rows whose file is missing and
-# leaves them untouched (step 6).
-testthat::test_that("normalizeCohortManifestPaths reports broken rows", {
-  setup <- cm_test_seed_manifest_for_queries("mgmt-normalize-broken")
+testthat::test_that("the path migration leaves a row whose file is missing alone", {
+  # A broken row is already broken. Aborting the migration over one would make
+  # the manifest unopenable, which is the opposite of the migration's purpose;
+  # syncManifest() is the channel that reports it.
+  setup <- cm_test_seed_manifest_for_queries("mgmt-migrate-broken")
   manifest <- setup$manifest
-  root <- manifest$getProjectRoot()
-
   rows <- cm_test_all_rows(manifest)
   broken_id <- rows$id[rows$cohort_type == "circe"][1]
+
   cm_test_set_stored_path(manifest, broken_id, "inputs/cohorts/json/gone.json")
+  cm_test_make_pre_v1(manifest)
 
-  report <- normalizeCohortManifestPaths(cohortsFolderPath = fs::path(root, "inputs", "cohorts"))
+  reopened <- suppressMessages(CohortManifest$new(dbPath = manifest$getDbPath()))
 
-  testthat::expect_equal(report$status[report$id == broken_id], "broken")
   testthat::expect_equal(
-    cm_test_all_rows(manifest)$file_path[cm_test_all_rows(manifest)$id == broken_id],
+    cm_test_all_rows(reopened)$file_path[cm_test_all_rows(reopened)$id == broken_id],
     "inputs/cohorts/json/gone.json"
   )
 })
+
 
 # Testing: syncManifest does not report hash_updated when only the stored path
 # convention differs from the current one (step 7).

@@ -58,13 +58,16 @@ Cohort file paths are stored \strong{relative to the study repository root} (e.g
 so a manifest loads identically on any machine and from any working
 directory — you do not need to \code{setwd()} into the study repo first.
 
-Manifests created before this convention may hold working-directory-relative,
-manifest-folder-relative, or absolute paths. Those still resolve through a
-compatibility fallback, but you can rewrite them to the current convention
-once with \code{\link[=normalizeCohortManifestPaths]{normalizeCohortManifestPaths()}}. Ordinary loads never modify the
-SQLite file.
+Manifests created before this convention held working-directory-relative,
+manifest-folder-relative, or absolute paths. Opening one rewrites those to
+the repo-root-relative form once, as part of the schema migration to v1, and
+reports how many it changed. Nothing else about the row moves: the \code{hash}
+column is over file contents and \code{getManifestHash()} excludes \code{file_path}, so
+normalizing a path neither marks a cohort stale nor reruns a task. A row whose
+file cannot be found under any convention is left alone and reported by
+\code{syncManifest()} as missing.
 }
 }
 \seealso{
-\code{\link[=normalizeCohortManifestPaths]{normalizeCohortManifestPaths()}}, \code{\link[=findStudyProjectRoot]{findStudyProjectRoot()}}
+\code{\link[=findStudyProjectRoot]{findStudyProjectRoot()}}
 }

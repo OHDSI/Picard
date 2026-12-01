@@ -416,3 +416,98 @@ testthat::test_that("the lookup returns the same shape the scan it replaces did"
   testthat::expect_identical(names(miss), c("id", "label"))
   testthat::expect_identical(hit$id[1], 5L)
 })
+
+# ============================================================
+# #159 — PATH RESOLUTION
+# ============================================================
+#
+# One function used to serve two jobs and compensated by probing the disk:
+# "try each candidate, the first that exists wins". That made a stored value's
+# meaning depend on the state of the filesystem at read time. These pin the
+# split, and in particular that resolution no longer touches the disk.
+
+testthat::test_that("resolve_stored_path composes against the root without touching disk", {
+  root <- withr::local_tempdir()
+
+  # Nothing exists on disk; resolution still returns the one expected answer.
+  testthat::expect_identical(
+    as.character(resolve_stored_path("inputs/cohorts/json/x.json", root)),
+    as.character(fs::path_norm(fs::path(root, "inputs/cohorts/json/x.json")))
+  )
+})
+
+testthat::test_that("resolve_stored_path returns one answer regardless of what exists", {
+  # The behaviour the probe used to break: a manifest-folder-relative file
+  # existing on disk must not change what a stored path means.
+  root <- withr::local_tempdir()
+  fs::dir_create(fs::path(root, "inputs", "cohorts", "json"))
+  decoy <- fs::path(root, "inputs", "cohorts", "json", "x.json")
+  readr::write_file("{}", decoy)
+
+  testthat::expect_identical(
+    as.character(resolve_stored_path("json/x.json", root)),
+    as.character(fs::path_norm(fs::path(root, "json/x.json")))
+  )
+})
+
+testthat::test_that("resolve_stored_path passes absolute paths through normalized", {
+  root <- withr::local_tempdir()
+  absolute <- fs::path(root, "inputs", "cohorts", "json", "x.json")
+
+  testthat::expect_identical(
+    as.character(resolve_stored_path(as.character(absolute), root)),
+    as.character(fs::path_norm(absolute))
+  )
+})
+
+testthat::test_that("resolve_stored_path passes a missing or empty value through", {
+  root <- withr::local_tempdir()
+
+  testthat::expect_true(is.na(resolve_stored_path(NA_character_, root)))
+  testthat::expect_identical(resolve_stored_path("", root), "")
+  testthat::expect_null(resolve_stored_path(NULL, root))
+})
+
+testthat::test_that("resolve_input_path makes a caller-supplied path absolute", {
+  root <- withr::local_tempdir()
+
+  withr::with_dir(root, {
+    testthat::expect_identical(
+      resolve_input_path("some/file.json"),
+      as.character(fs::path_abs("some/file.json"))
+    )
+  })
+  testthat::expect_true(fs::is_absolute_path(resolve_input_path(fs::path(root, "x.json"))))
+})
+
+testthat::test_that("the pre-v1 resolver finds each legacy convention", {
+  # Retained only inside the v0 -> v1 migration, which is where the tolerance
+  # belongs: it exists to remove the need for itself.
+  root <- withr::local_tempdir()
+  cm_test_write_project_markers(root)
+  manifest_dir <- fs::path(root, "inputs", "cohorts")
+  fs::dir_create(fs::path(manifest_dir, "json"))
+  target <- fs::path(manifest_dir, "json", "x.json")
+  readr::write_file("{}", target)
+
+  # repo-root-relative, manifest-folder-relative, absolute
+  for (stored in c("inputs/cohorts/json/x.json", "json/x.json", as.character(target))) {
+    testthat::expect_identical(
+      manifest_resolve_legacy_path(stored, root, manifest_dir),
+      as.character(fs::path_norm(target))
+    )
+  }
+})
+
+testthat::test_that("the pre-v1 resolver reports a path it cannot find as NA", {
+  root <- withr::local_tempdir()
+  cm_test_write_project_markers(root)
+  manifest_dir <- fs::path(root, "inputs", "cohorts")
+
+  testthat::expect_true(is.na(manifest_resolve_legacy_path("json/gone.json", root, manifest_dir)))
+  testthat::expect_true(is.na(manifest_resolve_legacy_path(NA_character_, root, manifest_dir)))
+  testthat::expect_true(is.na(manifest_resolve_legacy_path("", root, manifest_dir)))
+  testthat::expect_true(
+    is.na(manifest_resolve_legacy_path(fs::path(root, "nope.json"), root, manifest_dir))
+  )
+})

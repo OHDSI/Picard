@@ -467,16 +467,16 @@ testthat::test_that("concept-set registration stores a repo-root-relative path",
 })
 
 # Testing: a concept-set manifest loads from an unrelated working directory and
-# legacy stored path conventions still resolve (step 2/3).
-testthat::test_that("concept-set manifest loads legacy paths from an unrelated directory", {
-  setup <- csm_test_new_manifest("csm-legacy-paths")
+# an absolute stored path resolves from an unrelated working directory (#159).
+# Absolute is not a legacy tier; manifest-folder-relative no longer resolves and
+# is covered by the migration tests below.
+testthat::test_that("concept-set manifest loads an absolute path from an unrelated directory", {
+  setup <- csm_test_new_manifest("csm-absolute-path")
   manifest <- setup$manifest
   csm_test_add_file(setup, "CS One")
   csm_test_add_file(setup, "CS Two")
 
   rows <- csm_test_all_rows(manifest)
-  # manifest-folder-relative + absolute
-  csm_test_set_stored_path(manifest, rows$id[1], sub("^inputs/conceptSets/", "", rows$file_path[1]))
   csm_test_set_stored_path(manifest, rows$id[2], fs::path(manifest$getProjectRoot(), rows$file_path[2]))
 
   withr::with_dir(withr::local_tempdir(), {
@@ -503,10 +503,23 @@ testthat::test_that("missing concept-set file is reported on load", {
   testthat::expect_equal(csm_test_all_rows(manifest)$hash[1], original_hash)
 })
 
-# Testing: normalizeConceptSetManifestPaths rewrites legacy paths and preserves
-# hashes; dryRun writes nothing (step 6/7).
-testthat::test_that("normalizeConceptSetManifestPaths rewrites legacy paths and preserves hashes", {
-  setup <- csm_test_new_manifest("csm-normalize")
+# --- #159: legacy stored paths migrate on open (lockstep with CohortManifest) -
+
+# Purpose: make a manifest look like one written before #159, so opening it runs
+# the v0 -> v1 path migration.
+csm_test_make_pre_v1 <- function(manifest, version = 0L) {
+  conn <- DBI::dbConnect(RSQLite::SQLite(), manifest$getDbPath())
+  on.exit(DBI::dbDisconnect(conn))
+  DBI::dbExecute(
+    conn,
+    "UPDATE picard_meta SET value = ? WHERE key = 'picard_manifest_version'",
+    list(as.character(version))
+  )
+  return(invisible(NULL))
+}
+
+testthat::test_that("opening a pre-v1 concept-set manifest rewrites legacy paths and preserves hashes", {
+  setup <- csm_test_new_manifest("csm-migrate-paths")
   manifest <- setup$manifest
   root <- manifest$getProjectRoot()
   csm_test_add_file(setup, "CS One")
@@ -515,21 +528,39 @@ testthat::test_that("normalizeConceptSetManifestPaths rewrites legacy paths and 
   before <- csm_test_all_rows(manifest)
   csm_test_set_stored_path(manifest, before$id[1], sub("^inputs/conceptSets/", "", before$file_path[1]))
   csm_test_set_stored_path(manifest, before$id[2], fs::path(root, before$file_path[2]))
+  csm_test_make_pre_v1(manifest)
 
-  dry <- normalizeConceptSetManifestPaths(
-    conceptSetsFolderPath = fs::path(root, "inputs", "conceptSets"), dryRun = TRUE
-  )
-  testthat::expect_true(any(dry$status == "would_rewrite"))
-  testthat::expect_identical(csm_test_all_rows(manifest)$file_path[1], sub("^inputs/conceptSets/", "", before$file_path[1]))
+  reopened <- suppressMessages(ConceptSetManifest$new(dbPath = manifest$getDbPath()))
 
-  report <- normalizeConceptSetManifestPaths(conceptSetsFolderPath = fs::path(root, "inputs", "conceptSets"))
-  after <- csm_test_all_rows(manifest)
-
+  after <- csm_test_all_rows(reopened)
   testthat::expect_true(all(!fs::is_absolute_path(after$file_path)))
   testthat::expect_true(all(fs::file_exists(fs::path(root, after$file_path))))
+  testthat::expect_equal(length(reopened$getManifest()), nrow(after))
   testthat::expect_equal(after$hash, before$hash)
-  testthat::expect_setequal(colnames(report), c("id", "old_path", "new_path", "status"))
 })
+
+testthat::test_that("the concept-set path migration runs once", {
+  setup <- csm_test_new_manifest("csm-migrate-once")
+  manifest <- setup$manifest
+  csm_test_add_file(setup, "CS One")
+
+  rows <- csm_test_all_rows(manifest)
+  csm_test_set_stored_path(manifest, rows$id[1], sub("^inputs/conceptSets/", "", rows$file_path[1]))
+  csm_test_make_pre_v1(manifest)
+
+  suppressMessages(ConceptSetManifest$new(dbPath = manifest$getDbPath()))
+  first <- csm_test_all_rows(manifest)$file_path
+  stamp <- digest::digest(file = manifest$getDbPath(), algo = "sha256")
+
+  suppressMessages(ConceptSetManifest$new(dbPath = manifest$getDbPath()))
+
+  testthat::expect_identical(csm_test_all_rows(manifest)$file_path, first)
+  testthat::expect_identical(
+    digest::digest(file = manifest$getDbPath(), algo = "sha256"),
+    stamp
+  )
+})
+
 
 # Testing: concept-set syncManifest does not report hash_updated for a
 # path-convention-only difference (step 7).

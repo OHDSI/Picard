@@ -1,7 +1,7 @@
 # Picard — Manifest Classes: Decisions and Findings
 
 **Reviewed:** 2026-11-17 · **Revised:** 2026-12-01 (hash layer closed; #165 done)
-**Against:** `ml_manifest_work` @ `6c77e73`
+**Against:** `ml_manifest_work` @ `ef12d41`
 **Code read:** `R/CohortManifest.R`, `R/ConceptSetManifest.R`, `R/CohortDef.R`,
 `R/ConceptSetDef.R`, `R/manifest_helpers.R`, `R/manifest_hash.R`,
 `R/manifest_legacy.R`, `R/cohort_builders.R`, `R/WebApi.R`
@@ -51,7 +51,7 @@ behavioural claims until §5.3. The one piece that remains is filed as **#179** 
 
 | | |
 |---|---|
-| **Next real work** | **#159** (path-resolution split), then **#161** → **#160**. Nothing in that chain needs a decision from anybody |
+| **Next real work** | **#161**, then **#160**. Nothing in that chain needs a decision from anybody. #159 is done (§5.5) |
 | **Strategic blocker** | **#163** — how input builder scripts are sourced. Three open questions, Katy objecting on one. Do not implement around it — §6.1 |
 | **Blocking the execution track** | **#144** — exec D11's builder-loop collapse and D13.8b both wait on it. Three of four questions still open |
 | **Open review input** | Katy objects to exec D11's verify mode (#163); #176 is further input on #163(a). §7 |
@@ -64,15 +64,9 @@ behavioural claims until §5.3. The one piece that remains is filed as **#179** 
 
 ### Now — needs nothing from anybody
 
-| # | What | Note |
-|---|---|---|
-| **#159** | split `resolve_stored_path()` / `resolve_input_path()`, drop legacy tier 3, retire `normalize_manifest_paths()` | Was gated on #157's stamp, which now exists. First in the chain |
-
-### After #159
-
 | # | What | Blocked by |
 |---|---|---|
-| **#161** | align the two classes, parity test with an intentional-deviation allowlist | #159. ⚠️ **The per-item definition hash must go in the allowlist** — the cohort side hashes rendered SQL, the concept-set side canonicalized JSON, and that asymmetry is required rather than drift. It has now been refiled twice (as H5, and as H7 before it); without the allowlist entry a third audit will refile it. §5.1 |
+| **#161** | align the two classes, parity test with an intentional-deviation allowlist | nothing — #159 is done. ⚠️ **Two things for its list.** (1) *Allow:* the per-item definition hash — the cohort side hashes rendered SQL, the concept-set side canonicalized JSON, and that asymmetry is required rather than drift. Refiled twice already (as H5, and as H7 before it); without the allowlist entry a third audit will refile it. §5.1. (2) *Fix:* `ConceptSetManifest` has **no `file_path` uniqueness validator at all** — the cohort side validates at R level, the concept-set side relies solely on the partial index. Found while reviewing #159. That is a real gap, not a deviation to allow |
 | **#177** | `deleteConceptSet()` leaves `.manifest` stale with no way to reload; both deletes report success after a failed UPDATE | #161 for two of three parts. **The third is independent and safe**: the file is deleted *before* the status UPDATE, so a failure leaves the file gone and the row active |
 | **#160** | cohort-type registry | #161. ⚠️ Carries a data-loss trap — see *Open decisions*. Last for a reason: #157, #159 and #161 all rewrite the code it sits on, and its unknown-type handling reuses the "manifest must always open" guarantee #157 establishes, so doing it alongside means refactoring the same code twice |
 
@@ -104,7 +98,7 @@ of every cohort in every study, so it needs #157's disclosure treatment. §5.3.
  Gate  ──  CLOSED  (#157 + #165 — schema baseline, migration runner, hash layer)
               │
  Next  ───────┼── #144  (settle the open questions; unblocks exec D11 + D13.8b)
-              └── #159
+              └── #159  (done, §5.5)
                     │
  Then  ──────────────┴── #161 ── #160
                          #177
@@ -342,14 +336,14 @@ only.
 | `insert_concept_set()` relativizes *inside* the insert (`:151`); `insert_cohort()` expects the caller to have done it | → #161 |
 | ~~`addConceptSetFile()` never checked label uniqueness~~ — `addCirceCohort()` always called `validate_label_unique()` before staging; the concept-set side had no check, so a duplicate label surfaced as #158's *filename* collision instead | **fixed** (`b601bb5`) — §6.4 |
 | the label lookup sits in different places: `ConceptSetManifest` looks it up unconditionally then branches on `stopIfExists`; `CohortManifest` looks it up only inside `if (!stopIfExists)` and relies on `validate_label_unique()` afterwards. Same outcomes, different control flow in the function #121 just touched | → #161 |
-| `loadConceptSetManifest()` not root-aware (`manifest_helpers.R:1242`) | → #159 |
+| `loadConceptSetManifest()` not root-aware | → #159, **done** (§5.5) |
 
 **Make lockstep enforceable:** a test diffing the two member sets against an explicit
 allowlist of intentional deviations. The allowlist becomes the decision record.
 
 ---
 
-## 4. Path handling — #159
+## 4. Path handling — #159 (**done**, §5.5)
 
 `file_path` is stored **relative to the study repo root**. Three helpers own it:
 
@@ -1667,6 +1661,92 @@ per-add scan returns (count 0, since the helper would not be called) and if the
 `find_registered_id_by_label()` and both concept-set counterparts are already parameterized
 indexed `SELECT`s against the partial unique index on `label` — not quadratic, nothing to
 change. That closes the issue's "also check" item.
+
+---
+
+---
+
+## 5.5 Path handling — #159 (**done**)
+
+Three corrections came out of reviewing it before coding, and two of them changed what the
+work was.
+
+### The sizing was right, the reach was not
+
+`resolve_manifest_path()` costs **929 µs per call** — the `fs::` calls dominate, not the
+stat. `validate_filepath_unique()` resolved every stored path on every add, so:
+
+```
+n= 40      780 resolve calls  ~  0.7s
+n=200    19900 resolve calls  ~ 18.5s
+n=500   124750 resolve calls  ~115.9s
+```
+
+~116 s at n=500 against ~10 s for #168's scan, so the review's "the costlier half of F7"
+call was right — about 11× costlier. **But it has one caller**, `addCirceCohort()`, so it
+never fires during an ATLAS import. F7 was filed as "O(n²) ATLAS import" with two hot
+spots; only #168's was actually in the ATLAS path.
+
+### Deleting tier 3 was the substantive part, not the split
+
+The issue said the reverse. Tier 1 (absolute) is an early return that never probes, so the
+probe existed **only** to disambiguate tier 2 from tier 3. Dropping tier 3 is what makes
+resolution pure string composition — which is what buys the 116 s, the disk-independent
+meaning of a stored value, and a sound `file_path` index. The split is clarity on top, and
+was mostly already written: `manifest_resolve_destination()` carried both functions as
+local closures, which is what got hoisted.
+
+### The issue contradicted itself, and #157 settled it
+
+Step 2 said error out and tell the analyst to run `normalizeCohortManifestPaths()`; step 3
+said retire those wrappers *"once normalization runs automatically as part of schema
+migration"*. Both cannot land in one pass.
+
+Resolved by **auto-migrate**, which #157's machinery made possible: #159 registers the
+first real migration, v0 → v1, rewriting `file_path` on open. Two things that made it
+cheap — the runner needed no contract change, because `DBI::dbGetInfo(conn)$dbname` lets
+the migration derive the project root itself; and v1 is **assigned from** v0's column list
+rather than retyped, since path normalization changes no columns.
+`manifest_detect_schema_version()` already picks the oldest version matching a layout, so
+an unstamped legacy database is detected as v0 and the migration still runs — behaviour
+written for exactly this case.
+
+Safe to do silently because `getManifestHash()` excludes `file_path` (M5 already
+established a path change neither moves a hash nor marks a cohort stale). A row whose file
+cannot be found under any convention is left alone: a broken row is already broken, and
+refusing to open the manifest over one is worse than opening it.
+
+### What the deliberate loss of tolerance broke in the tests
+
+Worth recording, because four tests failed and **none of them was a regression** — each
+encoded the old contract:
+
+| Test | Was asserting | Now |
+|---|---|---|
+| `lifecycle:261` | manifest-folder-relative resolves on load | that path is a broken row in a v1 manifest; split into an absolute-path test and a test pinning the *removal* |
+| `taskTracking:103` | a path-convention change does not move the manifest hash | still true, but re-expressed with the two conventions that still resolve. The old form now makes the row broken, which moves the hash via the `"<missing>"` sentinel — correct, for a different reason |
+| `manifest-legacy:48` | a fresh manifest stamps `"0"` | stamps `manifest_schema_current_version()`, and the future-version guard is computed rather than hardcoded |
+| 3 × `normalize*Paths()` | the exported wrappers | replaced by migration tests: a pre-v1 manifest normalizes on open, runs once, leaves broken rows alone |
+
+The tolerance itself moved into `manifest_resolve_legacy_path()`, inside the migration —
+the right home for it, since it exists to remove the need for itself.
+
+### Net
+
+~95 lines of R added against ~250 deleted (`normalize_manifest_paths()` 154, the two
+wrappers 37, tier 3 and the probe, two `man/` pages, two NAMESPACE exports, two
+`_pkgdown.yml` entries), plus the vignette's manual-normalization block. Net negative
+before tests. Suite 1198 → **1213**.
+
+`manifest_dir` fell out of `manifest_resolve_destination()`'s signature once `stored_path()`
+stopped needing it, and the implicit returns in `manifest_path_relative()` and
+`validate_filepath_unique()` were fixed in passing.
+
+### One thing to carry to #161
+
+`ConceptSetManifest` has **no `file_path` uniqueness validator at all** — the cohort side
+validates at R level, the concept-set side relies solely on the partial unique index. Noted
+in *The work remaining*.
 
 ---
 

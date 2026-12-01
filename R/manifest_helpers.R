@@ -21,8 +21,7 @@
 #'
 #' @return Character. The normalized absolute path to the study repository root.
 #'
-#' @seealso [normalizeCohortManifestPaths()],
-#'   [normalizeConceptSetManifestPaths()]
+#' @seealso [loadCohortManifest()], [loadConceptSetManifest()]
 #' @export
 findStudyProjectRoot <- function(path = here::here()) {
   checkmate::assert_string(path, min.chars = 1)
@@ -77,60 +76,60 @@ manifest_path_relative <- function(path, project_root) {
   )
 }
 
-# Resolve a stored manifest `file_path` to an absolute path on disk, tolerating
-# the several path conventions that manifests have used over time:
+# Resolve a path read out of a manifest row to an absolute path on disk.
 #
-#   * absolute paths (older manifests / `ConceptSetManifest$resolve_file_path()`);
-#   * repo-root-relative (the current convention, e.g. `inputs/cohorts/json/x.json`);
-#   * manifest-folder-relative (legacy, e.g. `json/x.json`, `sql/x.sql`, written
-#     when the caller's working directory was the manifest folder).
+# Pure string composition: a stored path is repo-root-relative by construction,
+# so this never touches the disk. That is the point -- resolution used to try
+# several conventions and let "whichever one exists" win, which made a stored
+# value's meaning depend on the state of the filesystem at read time. Rows
+# written by pre-v1 picard held other conventions; the v0 -> v1 migration
+# rewrites them on open (see manifest_legacy.R), so by the time any caller gets
+# here there is exactly one spelling per file.
 #
-# Each candidate is tried in turn; the first that exists on disk wins. When none
-# exist the repo-root-relative candidate is returned so callers surface a
-# stable, meaningful path in "file not found" errors rather than a raw fragment.
+# Absolute stored paths are still accepted and normalized. They are not a legacy
+# tier: the derived-cohort upsert path compares a freshly computed destination
+# (absolute) against a registered one, and both go through here.
 #
-# Path normalization here never touches file contents, so it never affects a
-# content hash.
+# Path normalization never touches file contents, so it never affects a hash.
 #
 # @param stored_path Character. The path exactly as stored in the manifest row.
 # @param project_root Character. Absolute path to the study repository root.
-# @param manifest_dir Character. Absolute path to the folder that holds the
-#   manifest SQLite file (e.g. `<root>/inputs/cohorts`). Legacy
-#   manifest-folder-relative paths are resolved against this.
-# @return Character. A normalized absolute path.
-resolve_manifest_path <- function(stored_path, project_root, manifest_dir) {
+# @return Character. A normalized absolute path. A missing / empty value passes
+#   through unchanged so callers keep their existing NA / "" handling.
+resolve_stored_path <- function(stored_path, project_root) {
   checkmate::assert_string(project_root, min.chars = 1)
-  checkmate::assert_string(manifest_dir, min.chars = 1)
 
-  # A missing / empty stored path has nothing to resolve — pass it through so
-  # callers keep their existing NA / "" handling.
   if (length(stored_path) != 1 || is.na(stored_path) || !nzchar(stored_path)) {
     return(stored_path)
   }
 
-  # 1. Absolute path — use as-is.
   if (fs::is_absolute_path(stored_path)) {
-    return(fs::path_norm(stored_path))
+    absolute <- fs::path_norm(stored_path)
+    return(absolute)
   }
 
-  project_root <- fs::path_abs(project_root)
-  manifest_dir <- fs::path_abs(manifest_dir)
+  absolute <- fs::path_norm(fs::path(fs::path_abs(project_root), stored_path))
+  return(absolute)
+}
 
-  # 2. Repo-root-relative (current convention). Also the fallback return value.
-  root_relative <- fs::path_norm(fs::path(project_root, stored_path))
+# Resolve a caller-supplied input path to an absolute path.
+#
+# The counterpart of resolve_stored_path(), for a path that has not been stored
+# yet -- an analyst passing `here::here(...)`, a full path, or something
+# relative to their working directory. "Make it absolute" is the whole job;
+# there is no convention to guess at, because nothing has been written down.
+#
+# Kept separate from resolve_stored_path() so a call site declares which of the
+# two it means. One function serving both had to accept absolute *and* relative
+# paths *and* guess which convention a relative one used.
+#
+# @param path Character. A caller-supplied path.
+# @return Character. The absolute, normalized form.
+resolve_input_path <- function(path) {
+  checkmate::assert_string(path, min.chars = 1)
 
-  # 3. Manifest-folder-relative (legacy). When `manifest_dir` sits at its
-  #    standard location under the repo this also covers the plan's
-  #    "<root>/inputs/<manifest>/<stored>" tier.
-  manifest_relative <- fs::path_norm(fs::path(manifest_dir, stored_path))
-
-  for (candidate in unique(c(root_relative, manifest_relative))) {
-    if (fs::file_exists(candidate)) {
-      return(candidate)
-    }
-  }
-
-  root_relative
+  absolute <- as.character(fs::path_abs(path))
+  return(absolute)
 }
 
 # Assert that a manifest SQLite file exists and holds its expected table, before
@@ -255,7 +254,6 @@ manifest_resolve_destination <- function(dbPath,
                                          dir,
                                          ext,
                                          project_root,
-                                         manifest_dir,
                                          existingId = NA_integer_,
                                          sourcePath = NULL) {
   checkmate::assert_string(dbPath, min.chars = 1)
@@ -265,7 +263,6 @@ manifest_resolve_destination <- function(dbPath,
   checkmate::assert_string(dir, min.chars = 1)
   checkmate::assert_string(ext, min.chars = 1)
   checkmate::assert_string(project_root, min.chars = 1)
-  checkmate::assert_string(manifest_dir, min.chars = 1)
   checkmate::assert_int(existingId, na.ok = TRUE)
   checkmate::assert_string(sourcePath, min.chars = 1, null.ok = TRUE)
 
@@ -274,24 +271,18 @@ manifest_resolve_destination <- function(dbPath,
   conn <- DBI::dbConnect(RSQLite::SQLite(), dbPath)
   on.exit(DBI::dbDisconnect(conn))
 
-  # Two distinct jobs, kept distinct (the same split #159 proposes for
-  # resolve_manifest_path() itself):
-  #
-  #   input_path()  - a path supplied by this call, made comparable.
-  #   stored_path() - a path read out of a manifest row, which additionally
-  #                   needs the row's path convention applied.
-  #
-  # Both reduce to one spelling: absolute, normalized, plain character.
-  # fs::path_abs() already resolves "..", and resolve_manifest_path() already
-  # returns a normalized absolute path, so neither needs fs::path_norm() on top.
-  # as.character() does matter - identical() treats an fs_path and a string as
-  # different values.
+  # Two distinct jobs, kept distinct. These closures were the pattern #159
+  # hoisted to the top level as resolve_input_path() / resolve_stored_path();
+  # stored_path() stays wrapped here only to add as.character(), because
+  # identical() treats an fs_path and a string as different values.
   input_path <- function(p) {
-    as.character(fs::path_abs(p))
+    resolved <- resolve_input_path(p)
+    return(resolved)
   }
 
   stored_path <- function(p) {
-    as.character(resolve_manifest_path(p, project_root, manifest_dir))
+    resolved <- as.character(resolve_stored_path(p, project_root))
+    return(resolved)
   }
 
   dest <- input_path(fs::path(dir, manifest_label_to_filename(label), ext = ext))
@@ -668,13 +659,16 @@ initCohortManifest <- function(path = "inputs/cohorts") {
 #' so a manifest loads identically on any machine and from any working
 #' directory — you do not need to `setwd()` into the study repo first.
 #'
-#' Manifests created before this convention may hold working-directory-relative,
-#' manifest-folder-relative, or absolute paths. Those still resolve through a
-#' compatibility fallback, but you can rewrite them to the current convention
-#' once with [normalizeCohortManifestPaths()]. Ordinary loads never modify the
-#' SQLite file.
+#' Manifests created before this convention held working-directory-relative,
+#' manifest-folder-relative, or absolute paths. Opening one rewrites those to
+#' the repo-root-relative form once, as part of the schema migration to v1, and
+#' reports how many it changed. Nothing else about the row moves: the `hash`
+#' column is over file contents and `getManifestHash()` excludes `file_path`, so
+#' normalizing a path neither marks a cohort stale nor reruns a task. A row whose
+#' file cannot be found under any convention is left alone and reported by
+#' `syncManifest()` as missing.
 #'
-#' @seealso [normalizeCohortManifestPaths()], [findStudyProjectRoot()]
+#' @seealso [findStudyProjectRoot()]
 #' @export
 loadCohortManifest <- function(cohortsFolderPath = here::here("inputs/cohorts"),
                                executionSettings = NULL,
@@ -939,172 +933,6 @@ resetCohortManifest <- function(cohortsFolderPath = here::here("inputs/cohorts")
 
   invisible(NULL)
 }
-
-
-# Shared worker for normalizeCohortManifestPaths() / normalizeConceptSetManifestPaths().
-# Rewrites legacy `file_path` values in place so they are stored relative to the
-# study repository root. Only `file_path` is touched — `hash`, `status`,
-# `created_at` and the change-detection `updated_at` are left alone, so path
-# normalization is never mistaken for a definition change.
-normalize_manifest_paths <- function(folder_path,
-                                     manifest_kind = c("cohort", "conceptSet"),
-                                     dry_run = FALSE) {
-  manifest_kind <- match.arg(manifest_kind)
-  checkmate::assert_string(folder_path, min.chars = 1)
-  checkmate::assert_flag(dry_run)
-
-  spec <- switch(
-    manifest_kind,
-    cohort = list(
-      leaf = "cohorts",
-      db_file = "cohortManifest.sqlite",
-      table = "cohort_manifest",
-      statuses = c("active", "stale"),
-      loader = "loadCohortManifest()"
-    ),
-    conceptSet = list(
-      leaf = "conceptSets",
-      db_file = "conceptSetManifest.sqlite",
-      table = "concept_set_manifest",
-      statuses = "active",
-      loader = "loadConceptSetManifest()"
-    )
-  )
-
-  project_root <- findStudyProjectRoot(folder_path)
-  manifest_dir <- fs::path(project_root, "inputs", spec$leaf)
-  db_path <- fs::path(manifest_dir, spec$db_file)
-
-  if (!file.exists(db_path)) {
-    cli::cli_abort(c(
-      "Manifest database not found at {.path {fs::path_rel(db_path)}}.",
-      i = "Nothing to normalize."
-    ))
-  }
-
-  conn <- DBI::dbConnect(RSQLite::SQLite(), db_path)
-  on.exit(DBI::dbDisconnect(conn))
-
-  placeholders <- paste(rep("?", length(spec$statuses)), collapse = ", ")
-  rows <- DBI::dbGetQuery(
-    conn,
-    sprintf(
-      "SELECT id, file_path, status FROM %s WHERE status IN (%s) ORDER BY id",
-      spec$table, placeholders
-    ),
-    as.list(spec$statuses)
-  )
-
-  report <- data.frame(
-    id = integer(),
-    old_path = character(),
-    new_path = character(),
-    status = character(),
-    stringsAsFactors = FALSE
-  )
-  add_row <- function(id, old_path, new_path, status) {
-    report <<- rbind(report, data.frame(
-      id = as.integer(id),
-      old_path = as.character(old_path),
-      new_path = as.character(new_path),
-      status = status,
-      stringsAsFactors = FALSE
-    ))
-  }
-
-  for (i in seq_len(nrow(rows))) {
-    id <- rows$id[i]
-    old_path <- rows$file_path[i]
-
-    if (is.na(old_path) || !nzchar(old_path)) {
-      add_row(id, NA_character_, NA_character_, "no_path")
-      next
-    }
-
-    resolved <- resolve_manifest_path(old_path, project_root, manifest_dir)
-    if (!file.exists(resolved)) {
-      add_row(id, old_path, NA_character_, "broken")
-      next
-    }
-
-    new_path <- as.character(manifest_path_relative(resolved, project_root))
-    if (identical(as.character(old_path), new_path)) {
-      add_row(id, old_path, new_path, "unchanged")
-      next
-    }
-
-    if (!dry_run) {
-      DBI::dbExecute(
-        conn,
-        sprintf("UPDATE %s SET file_path = ? WHERE id = ?", spec$table),
-        list(new_path, id)
-      )
-    }
-    add_row(id, old_path, new_path, if (dry_run) "would_rewrite" else "rewritten")
-  }
-
-  n_rewrite <- sum(report$status %in% c("rewritten", "would_rewrite"))
-  n_broken <- sum(report$status == "broken")
-
-  if (nrow(report) == 0) {
-    cli::cli_alert_info("No active manifest rows to check.")
-  } else if (n_rewrite == 0 && n_broken == 0) {
-    cli::cli_alert_success("All {nrow(report)} path(s) already stored repo-root-relative.")
-  } else {
-    if (n_rewrite > 0) {
-      verb <- if (dry_run) "would rewrite" else "rewrote"
-      cli::cli_alert_success("{verb} {n_rewrite} path(s) to repo-root-relative form.")
-      for (j in which(report$status %in% c("rewritten", "would_rewrite"))) {
-        cli::cli_bullets(c(">" = "[{report$id[j]}] {report$old_path[j]} -> {report$new_path[j]}"))
-      }
-    }
-    if (n_broken > 0) {
-      cli::cli_alert_warning("{n_broken} row(s) point at a file that could not be found - left untouched:")
-      for (j in which(report$status == "broken")) {
-        cli::cli_bullets(c("!" = "[{report$id[j]}] {report$old_path[j]}"))
-      }
-    }
-  }
-  if (dry_run && n_rewrite > 0) {
-    cli::cli_alert_info("Dry run - nothing was written. Re-run with {.code dryRun = FALSE} to apply.")
-  }
-
-  invisible(tibble::as_tibble(report))
-}
-
-
-#' Normalize Legacy Cohort Manifest File Paths
-#'
-#' A one-time cleanup that rewrites the `file_path` of every active/stale row in
-#' `cohortManifest.sqlite` so it is stored **relative to the study repository
-#' root** (the current convention). Manifests created before this convention may
-#' hold working-directory-relative, manifest-folder-relative, or absolute paths;
-#' those still load through a compatibility resolver, but normalizing makes the
-#' stored values stable and portable across machines and working directories.
-#'
-#' Only `file_path` is changed. Content hashes, `status`, timestamps and the
-#' change-detection metadata are left untouched, so running this never marks a
-#' cohort stale or shows up as a definition change in syncManifest.
-#'
-#' Ordinary loads never mutate the SQLite file — this is the *only* operation
-#' that rewrites stored paths, and you run it explicitly.
-#'
-#' @param cohortsFolderPath Character. Path to the cohorts folder (or anywhere
-#'   inside the study repository). Defaults to `here::here("inputs/cohorts")`.
-#' @param dryRun Logical. When `TRUE`, report what would change without writing.
-#'   Defaults to `FALSE`.
-#'
-#' @return Invisibly, a tibble with columns `id`, `old_path`, `new_path`,
-#'   `status` (one of `"rewritten"`, `"would_rewrite"`, `"unchanged"`,
-#'   `"broken"`, `"no_path"`).
-#'
-#' @seealso [findStudyProjectRoot()], [loadCohortManifest()]
-#' @export
-normalizeCohortManifestPaths <- function(cohortsFolderPath = here::here("inputs/cohorts"),
-                                         dryRun = FALSE) {
-  normalize_manifest_paths(cohortsFolderPath, manifest_kind = "cohort", dry_run = dryRun)
-}
-
 
 #' Create Blank Cohorts Load File
 #'
@@ -1374,13 +1202,13 @@ initConceptSetManifest <- function(path = "inputs/conceptSets") {
 #' @details
 #' Concept-set file paths are stored **relative to the study repository root**,
 #' so a manifest loads identically on any machine and from any working
-#' directory. Manifests created before this convention may hold
+#' directory. Manifests created before this convention held
 #' working-directory-relative, manifest-folder-relative, or absolute paths;
-#' those still resolve through a compatibility fallback, and
-#' [normalizeConceptSetManifestPaths()] rewrites them to the current convention
-#' in one explicit pass. Ordinary loads never modify the SQLite file.
+#' opening one rewrites those to the repo-root-relative form once, as part of
+#' the schema migration to v1. Normalizing a path never moves a hash, because
+#' the `hash` column is over file contents.
 #'
-#' @seealso [normalizeConceptSetManifestPaths()], [findStudyProjectRoot()]
+#' @seealso [findStudyProjectRoot()]
 #' @export
 loadConceptSetManifest <- function(conceptSetsFolderPath = here::here("inputs/conceptSets"),
                                    executionSettings = NULL,
@@ -1568,33 +1396,6 @@ resetConceptSetManifest <- function(conceptSetsFolderPath = here::here("inputs/c
 
   invisible(NULL)
 }
-
-
-#' Normalize Legacy Concept Set Manifest File Paths
-#'
-#' The concept-set counterpart of [normalizeCohortManifestPaths()]. Rewrites the
-#' `file_path` of every active row in `conceptSetManifest.sqlite` so it is stored
-#' relative to the study repository root. Only `file_path` changes — hashes,
-#' `status` and timestamps are untouched, so this never registers as a
-#' definition change.
-#'
-#' @param conceptSetsFolderPath Character. Path to the conceptSets folder (or
-#'   anywhere inside the study repository). Defaults to
-#'   `here::here("inputs/conceptSets")`.
-#' @param dryRun Logical. When `TRUE`, report what would change without writing.
-#'   Defaults to `FALSE`.
-#'
-#' @return Invisibly, a tibble with columns `id`, `old_path`, `new_path`,
-#'   `status` (one of `"rewritten"`, `"would_rewrite"`, `"unchanged"`,
-#'   `"broken"`, `"no_path"`).
-#'
-#' @seealso [findStudyProjectRoot()], [loadConceptSetManifest()]
-#' @export
-normalizeConceptSetManifestPaths <- function(conceptSetsFolderPath = here::here("inputs/conceptSets"),
-                                             dryRun = FALSE) {
-  normalize_manifest_paths(conceptSetsFolderPath, manifest_kind = "conceptSet", dry_run = dryRun)
-}
-
 
 #' Create Blank Concept Sets Load File
 #'

@@ -2,6 +2,27 @@
 
 ## Breaking Changes
 
+- **Stored manifest file paths are normalized once, on open, and the two
+  `normalize*ManifestPaths()` functions are removed (#159).** Path resolution
+  used to try several conventions and let whichever one existed on disk win, so
+  a stored value's meaning depended on the state of the filesystem when it was
+  read. Opening a manifest written by an older picard now rewrites its
+  `file_path` values to the repo-root-relative form as part of the schema
+  migration to v1, and reports how many it changed. After that a stored path
+  means exactly one thing.
+
+  Only `file_path` changes: content hashes, `status` and timestamps are
+  untouched, and `getManifestHash()` excludes `file_path`, so this marks nothing
+  stale and reruns nothing. A row whose file cannot be found under any
+  convention is left as-is and reported by `syncManifest()` as missing.
+
+  `normalizeCohortManifestPaths()` and `normalizeConceptSetManifestPaths()` are
+  gone — the migration does their job automatically, so there is nothing to run
+  by hand. **A manifest-folder-relative path (`json/x.json`) written into an
+  already-migrated manifest no longer resolves**; it is a broken row, which is
+  the point — one spelling per file is what makes the `file_path` uniqueness
+  guarantee real rather than decorative. Absolute stored paths continue to
+  resolve.
 - **A load file may not name the same `atlasId` or `label` twice (#168).**
   `importAtlasCohorts()` and `importAtlasConceptSets()` now reject a duplicate
   before importing anything. Previously a repeated `atlasId` registered the same

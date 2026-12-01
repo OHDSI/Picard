@@ -45,7 +45,13 @@ testthat::test_that("fresh manifests create and register the documented v0 schem
     state <- manifest_legacy_test_state(db_paths[[table_name]], table_name)
 
     testthat::expect_identical(sort(state$columns), sort(expected_columns[[table_name]]))
-    testthat::expect_identical(as.character(state$version), "0")
+    # Fresh manifests are stamped at the current version. v1 shares v0's columns
+    # -- it differs only in the stored path convention (#159) -- so the column
+    # assertion above is the same for both.
+    testthat::expect_identical(
+      as.character(state$version),
+      as.character(manifest_schema_current_version(table_name))
+    )
   }
 })
 
@@ -69,7 +75,14 @@ testthat::test_that("unstamped pre-v100 manifests are recognized and stamped wit
     state <- manifest_legacy_test_state(db_path, table_name)
 
     testthat::expect_identical(sort(state$columns), sort(before))
-    testthat::expect_identical(as.character(state$version), "0")
+    # Detected as v0 by its columns, then carried forward to current: v1 adds no
+    # column, so the layout alone cannot distinguish them and
+    # manifest_detect_schema_version() deliberately picks the oldest match so
+    # the later migration is not skipped.
+    testthat::expect_identical(
+      as.character(state$version),
+      as.character(manifest_schema_current_version(table_name))
+    )
   }
 })
 
@@ -108,14 +121,16 @@ testthat::test_that("a manifest stamped with a future version is not modified", 
   manifest_legacy_test_open("concept_set_manifest", db_path, root)
 
   conn <- DBI::dbConnect(RSQLite::SQLite(), db_path)
+  future_version <- manifest_schema_current_version("concept_set_manifest") + 1L
   DBI::dbExecute(
     conn,
-    "UPDATE picard_meta SET value = '1' WHERE key = 'picard_manifest_version'"
+    "UPDATE picard_meta SET value = ? WHERE key = 'picard_manifest_version'",
+    list(as.character(future_version))
   )
   DBI::dbDisconnect(conn)
 
   testthat::expect_error(
     ConceptSetManifest$new(dbPath = db_path, projectRoot = root),
-    "only supports version 0"
+    paste0("only supports version ", manifest_schema_current_version("concept_set_manifest"))
   )
 })

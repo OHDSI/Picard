@@ -362,7 +362,6 @@ ConceptSetManifest <- R6::R6Class(
         dir = fs::path(private$.manifestDir, "json"),
         ext = "json",
         project_root = private$.projectRoot,
-        manifest_dir = private$.manifestDir,
         existingId = existingId,
         sourcePath = sourcePath
       )
@@ -370,16 +369,15 @@ ConceptSetManifest <- R6::R6Class(
       return(destination)
     },
 
-    # Resolve a stored file_path to an absolute path on disk, tolerating the
-    # legacy path conventions (absolute / repo-root-relative /
-    # manifest-folder-relative). See resolve_manifest_path() in
-    # manifest_helpers.R. Path resolution never touches file contents, so it
-    # never affects a content hash.
+    # Resolve a stored file_path to an absolute path on disk. See
+    # resolve_stored_path() in manifest_helpers.R. Pure string composition
+    # against the repo root -- stored paths are single-convention as of the v1
+    # migration, so resolution no longer probes the disk. Path resolution never
+    # touches file contents, so it never affects a content hash.
     resolve_file_path = function(stored_path) {
-      resolved_path <- resolve_manifest_path(
+      resolved_path <- resolve_stored_path(
         stored_path = stored_path,
-        project_root = private$.projectRoot,
-        manifest_dir = private$.manifestDir
+        project_root = private$.projectRoot
       )
       return(resolved_path)
     },
@@ -3070,8 +3068,9 @@ ConceptSetManifest <- R6::R6Class(
     #' whose hash is merely in the older format, and which still describes its
     #' file exactly, is rewritten and reported as \code{"hash_rebaselined"}
     #' instead. To
-    #' rewrite legacy stored paths to the current repo-root-relative form, run
-    #' \code{normalizeConceptSetManifestPaths()} once.
+    #' Legacy stored paths were rewritten to the repo-root-relative form when the
+    #' manifest was migrated to schema v1, so every stored path is a single
+    #' convention by the time this method sees it.
     #'
     #' @param orphanAction Character. What to do about concept-set files that have
     #'   no manifest row. \code{"warn"} (the default) reports them and leaves them

@@ -37,12 +37,12 @@ between SQLite and the file system.
 \details{
 Concept-set file paths are stored \strong{relative to the study repository root},
 so a manifest loads identically on any machine and from any working
-directory. Manifests created before this convention may hold
+directory. Manifests created before this convention held
 working-directory-relative, manifest-folder-relative, or absolute paths;
-those still resolve through a compatibility fallback, and
-\code{\link[=normalizeConceptSetManifestPaths]{normalizeConceptSetManifestPaths()}} rewrites them to the current convention
-in one explicit pass. Ordinary loads never modify the SQLite file.
+opening one rewrites those to the repo-root-relative form once, as part of
+the schema migration to v1. Normalizing a path never moves a hash, because
+the \code{hash} column is over file contents.
 }
 \seealso{
-\code{\link[=normalizeConceptSetManifestPaths]{normalizeConceptSetManifestPaths()}}, \code{\link[=findStudyProjectRoot]{findStudyProjectRoot()}}
+\code{\link[=findStudyProjectRoot]{findStudyProjectRoot()}}
 }

@@ -2118,9 +2118,9 @@ and never because its stored hash predates the current hash format. A row
 whose hash is merely in the older format, and which still describes its
 file exactly, is rewritten and reported as \code{"hash_rebaselined"}
 instead: no cascade, no staleness, no rerun.
-To rewrite legacy stored paths to the current repo-root-relative form, run
-\code{normalizeCohortManifestPaths()} once; \code{syncManifest()} does not
-do this.
+Legacy stored paths were rewritten to the repo-root-relative form when
+the manifest was migrated to schema v1, so every stored path is a single
+convention by the time \code{syncManifest()} sees it.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{CohortManifest$syncManifest(orphanAction = c("warn", "remove"))}

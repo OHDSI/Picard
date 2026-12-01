@@ -1552,8 +1552,9 @@ never because its stored hash predates the current hash format. A row
 whose hash is merely in the older format, and which still describes its
 file exactly, is rewritten and reported as \code{"hash_rebaselined"}
 instead. To
-rewrite legacy stored paths to the current repo-root-relative form, run
-\code{normalizeConceptSetManifestPaths()} once.
+Legacy stored paths were rewritten to the repo-root-relative form when the
+manifest was migrated to schema v1, so every stored path is a single
+convention by the time this method sees it.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{ConceptSetManifest$syncManifest(orphanAction = c("warn", "remove"))}

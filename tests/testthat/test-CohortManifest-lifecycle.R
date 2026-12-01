@@ -242,28 +242,49 @@ testthat::test_that("manifest loads from an unrelated working directory", {
   })
 })
 
-# Testing: legacy stored path conventions still resolve on load (step 2/3).
-testthat::test_that("legacy stored path conventions resolve on load", {
-  setup <- cm_test_seed_manifest_for_queries("lifecycle-legacy-paths")
+# Testing: an absolute stored path still resolves (#159). Absolute is not a
+# legacy tier -- the derived-cohort upsert compares a freshly computed
+# destination against a registered one, and both go through the resolver.
+testthat::test_that("an absolute stored path resolves on load", {
+  setup <- cm_test_seed_manifest_for_queries("lifecycle-absolute-path")
   manifest <- setup$manifest
   root <- manifest$getProjectRoot()
 
   rows <- cm_test_all_rows(manifest)
   circe_id <- rows$id[rows$cohort_type == "circe"][1]
-  sql_id   <- rows$id[rows$cohort_type == "custom"][1]
-  canonical_circe <- rows$file_path[rows$id == circe_id]
-  canonical_sql   <- rows$file_path[rows$id == sql_id]
+  cm_test_set_stored_path(
+    manifest, circe_id,
+    fs::path(root, rows$file_path[rows$id == circe_id])
+  )
 
-  # manifest-folder-relative (e.g. "json/ckd.json", "sql/foo.sql")
-  cm_test_set_stored_path(manifest, circe_id, sub("^inputs/cohorts/", "", canonical_circe))
-  cm_test_set_stored_path(manifest, sql_id, sub("^inputs/cohorts/", "", canonical_sql))
   reopened <- CohortManifest$new(dbPath = manifest$getDbPath())
   testthat::expect_equal(length(reopened$getManifest()), nrow(rows))
+})
 
-  # absolute path
-  cm_test_set_stored_path(manifest, circe_id, fs::path(root, canonical_circe))
-  reopened <- CohortManifest$new(dbPath = manifest$getDbPath())
-  testthat::expect_equal(length(reopened$getManifest()), nrow(rows))
+# Testing: the tolerance #159 deliberately removed. A manifest-folder-relative
+# path (`json/ckd.json`) used to resolve because the resolver probed the disk
+# and let whichever candidate existed win. A manifest already at schema v1 has
+# had its paths normalized once, so such a value can only have been written by
+# something outside picard -- and it is now a broken row rather than a second
+# supported convention. Pinned because it is a deliberate behaviour change, not
+# an oversight: a stored path means exactly one thing.
+testthat::test_that("a manifest-folder-relative path in a v1 manifest does not resolve", {
+  setup <- cm_test_seed_manifest_for_queries("lifecycle-no-legacy-fallback")
+  manifest <- setup$manifest
+
+  rows <- cm_test_all_rows(manifest)
+  circe_id <- rows$id[rows$cohort_type == "circe"][1]
+  cm_test_set_stored_path(
+    manifest, circe_id,
+    sub("^inputs/cohorts/", "", rows$file_path[rows$id == circe_id])
+  )
+
+  reopened <- suppressMessages(CohortManifest$new(dbPath = manifest$getDbPath()))
+
+  # The row is skipped rather than silently resolved elsewhere.
+  testthat::expect_equal(length(reopened$getManifest()), nrow(rows) - 1L)
+  loaded_ids <- vapply(reopened$getManifest(), function(cd) cd$getId(), integer(1))
+  testthat::expect_false(circe_id %in% loaded_ids)
 })
 
 # Testing: a stored path pointing at a missing file is reported, never silently

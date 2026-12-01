@@ -151,25 +151,29 @@ resolve every stored path against it, so:
   path, so moving between path conventions never changes a hash or marks a
   cohort as changed.
 
-Manifests created with older picard versions may hold working-directory-relative
-or absolute paths. Those still load — a compatibility resolver tries the
-repo-root-relative location, then the manifest-folder-relative location, then the
-absolute path. To rewrite them to the current convention in one explicit pass:
+Manifests created with older picard versions held working-directory-relative or
+manifest-folder-relative paths (`json/mycohort.json`, written when the working
+directory was the manifest folder). **Opening such a manifest rewrites those
+once**, as part of the schema migration to v1, and reports how many it changed:
 
-```r
-# Preview what would change
-normalizeCohortManifestPaths(dryRun = TRUE)
-
-# Apply — rewrites file_path only; hashes, status and timestamps are untouched
-normalizeCohortManifestPaths()
-
-# Concept-set equivalent
-normalizeConceptSetManifestPaths()
+```
+ℹ Normalized 4 stored file paths in "cohort_manifest" to the repo-root-relative convention.
 ```
 
-Rows whose file cannot be found are reported as `broken` and left unchanged.
-Ordinary `loadCohortManifest()` / `syncManifest()` calls never rewrite stored
-paths — normalization is always something you run deliberately. Note that
+Nothing else about the row moves. Only `file_path` is rewritten — content
+hashes, `status` and the change-detection timestamps are untouched, and
+`getManifestHash()` excludes `file_path` entirely, so normalizing a path never
+marks a cohort stale and never reruns a task. A row whose file cannot be found
+under any convention is left exactly as it was and reported by `syncManifest()`
+as missing; a broken row is already broken, and refusing to open the manifest
+over one would be worse than opening it.
+
+The migration runs once per manifest. After it, a stored path means exactly one
+thing: either repo-root-relative, or absolute. There is no longer a
+compatibility resolver trying several locations and letting whichever one
+happens to exist win — which is what makes the `file_path` uniqueness guarantee
+real rather than decorative, since two spellings of the same file would both
+have satisfied it. Note that
 `autoSync = FALSE` only turns off file/row reconciliation; it is unrelated to
 path resolution and is not a fix for a manifest that will not load.
 

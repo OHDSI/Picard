@@ -23,16 +23,16 @@ CohortManifest <- R6::R6Class(
     .executionSettings = NULL,
     .atlasConnection = NULL,
 
-    # Resolve a stored file_path to an absolute path on disk, tolerating the
-    # legacy path conventions (absolute / repo-root-relative /
-    # manifest-folder-relative). See resolve_manifest_path() in
-    # manifest_helpers.R.
+    # Resolve a stored file_path to an absolute path on disk.
+    # See resolve_stored_path() in manifest_helpers.R. Pure string composition
+    # against the repo root -- stored paths are single-convention as of the v1
+    # migration, so resolution no longer probes the disk.
     resolve_path = function(stored_path) {
-      resolve_manifest_path(
+      resolved <- resolve_stored_path(
         stored_path = stored_path,
-        project_root = private$.projectRoot,
-        manifest_dir = private$.manifestDir
+        project_root = private$.projectRoot
       )
+      return(resolved)
     },
 
     # Express a path relative to the study repository root, the form stored in
@@ -411,7 +411,6 @@ CohortManifest <- R6::R6Class(
         dir = fs::path(private$.manifestDir, kind),
         ext = ext,
         project_root = private$.projectRoot,
-        manifest_dir = private$.manifestDir,
         existingId = existingId,
         sourcePath = sourcePath
       )
@@ -573,17 +572,17 @@ CohortManifest <- R6::R6Class(
         return(invisible(NULL))
       }
 
-      target <- private$resolve_path(file_path)
-      stored_resolved <- vapply(
-        rows$file_path,
-        function(p) as.character(private$resolve_path(p)),
-        character(1)
-      )
-
-      hit <- which(stored_resolved == as.character(target))
+      # Raw string comparison. Stored paths are one convention as of schema v1,
+      # so there is nothing to resolve: this used to resolve *every* stored path
+      # on *every* add purely to compare across conventions, at ~1ms per
+      # resolution, which made registering n files cost on the order of n^2
+      # filesystem probes.
+      hit <- which(as.character(rows$file_path) == as.character(file_path))
       if (length(hit) > 0) {
         cli::cli_abort("File path '{file_path}' is already registered to cohort {rows$id[hit[1]]}")
       }
+
+      return(invisible(NULL))
     },
 
     # Every definition file on disk with no registered row behind it.
@@ -5398,9 +5397,9 @@ CohortManifest <- R6::R6Class(
     #' whose hash is merely in the older format, and which still describes its
     #' file exactly, is rewritten and reported as \code{"hash_rebaselined"}
     #' instead: no cascade, no staleness, no rerun.
-    #' To rewrite legacy stored paths to the current repo-root-relative form, run
-    #' \code{normalizeCohortManifestPaths()} once; \code{syncManifest()} does not
-    #' do this.
+    #' Legacy stored paths were rewritten to the repo-root-relative form when
+    #' the manifest was migrated to schema v1, so every stored path is a single
+    #' convention by the time \code{syncManifest()} sees it.
     #'
     #' @param orphanAction Character. What to do about definition files that have
     #'   no manifest row. \code{"warn"} (the default) reports them and leaves them

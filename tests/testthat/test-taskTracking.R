@@ -90,6 +90,12 @@ testthat::test_that(".getCohortManifestHash changes when a cohort is added and i
 })
 
 testthat::test_that(".getCohortManifestHash is unaffected by a stored path-convention change", {
+  # `file_path` is excluded from the manifest hash on purpose, so re-spelling a
+  # path must not rerun tasks. Expressed with the two conventions that still
+  # resolve after #159 -- repo-root-relative and absolute. The pre-v1
+  # manifest-folder-relative form would now make the row broken rather than
+  # re-spelled, which moves the hash for a different and correct reason (the
+  # "<missing>" sentinel), so it cannot carry this assertion any more.
   setup <- cm_test_seed_manifest_for_queries("tt-hash-pathonly")
   manifest <- setup$manifest
   root <- manifest$getProjectRoot()
@@ -97,8 +103,10 @@ testthat::test_that(".getCohortManifestHash is unaffected by a stored path-conve
 
   rows <- cm_test_all_rows(manifest)
   circe_id <- rows$id[rows$cohort_type == "circe"][1]
-  cm_test_set_stored_path(manifest, circe_id,
-                          sub("^inputs/cohorts/", "", rows$file_path[rows$id == circe_id]))
+  cm_test_set_stored_path(
+    manifest, circe_id,
+    fs::path(root, rows$file_path[rows$id == circe_id])
+  )
 
   testthat::expect_identical(.getCohortManifestHash(projectPath = root), before)
 })
