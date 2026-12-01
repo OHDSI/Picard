@@ -65,6 +65,17 @@
   The label fixes the filename at first registration only — `updateCohortLabel()`
   never moves a file, and an upsert restages over the registered file rather than
   moving the row.
+- Re-importing an ATLAS cohort or concept set under a **new label** now relabels the
+  registered row in place instead of aborting (#121). Previously the label was the only
+  thing `addAtlasCohort()` / `addAtlasConceptSet()` dispatched on, so a renamed asset
+  missed its own row, fell through to the duplicate-`atlasId` guard, and aborted with
+  advice that could not be followed — it named the *old* label, and the alternative it
+  suggested (`updateAtlasCohorts()`) only ever writes `hash` and `updated_at`, never a
+  label. `label` remains the manifest's identity; `atlasId` is consulted **only** on the
+  ATLAS route and **only** when `stopIfExists = FALSE`, i.e. when the caller has already
+  asked for an in-place update. With `stopIfExists = TRUE` the guard still refuses, and
+  its message now names a route that works. This was a lockstep bug — the cohort side had
+  it too, though only the concept-set symptom was reported.
 - The retired `file_name` column in `cohortsLoad.csv` / `conceptSetsLoad.csv` is
   now rejected with an actionable error. It could not simply be ignored:
   unrecognized load-file columns become tags, so it would have silently entered
@@ -95,6 +106,30 @@
   applies to the cohort path too, which had the same exposure below its top
   level. Expect one refetch to rewrite existing ATLAS-sourced JSON, after which
   it is stable.
+- Hardened the private layer of both manifest classes (#167, contributed by
+  @chenyangsu in #175). SQL parameters are bound rather than interpolated in
+  `validate_parent_cohorts_exist()` and in **ten** tag queries across the two classes;
+  guard clauses that computed `invisible(NULL)` and carried on now `return()`; and
+  `insert_cohort()` / `insert_concept_set()` allocate the next id and insert inside one
+  `DBI::dbWithTransaction()`, so two processes registering against the same manifest
+  cannot both compute the same `cohort_definition_id`. Two of those fixed returns were a
+  user-visible bug rather than tidiness: `removeCohortTag()` / `removeConceptSetTag()`
+  warned that the tag was absent, fell through, wrote the unchanged tags back, and then
+  reported `"Removed tag 'X'"` — success for a removal that never happened.
+- `syncManifest()` now runs its reconciliation loop inside a transaction, so a failure
+  partway no longer leaves the manifest half-synced. This required making
+  `findTransitiveDependents()` and `cascadeStaleDownstream()` accept an open connection:
+  each previously opened its own by path, and the loop calls both, so under a write
+  transaction the nested write failed with `database is locked`. Both now take an optional
+  `conn` — supplied means reuse and do not close, omitted means open-and-close as before,
+  which keeps their standalone use working. A rollback also resyncs the in-memory manifest
+  from disk, since the loop mutates it before the database write is final.
+- `addConceptSetFile()` checks label uniqueness before staging the file. A duplicate label
+  previously fell through to the filename-collision guard and was reported as a *staging*
+  problem — "its definition file would overwrite the one registered to entry 1", with a
+  hint claiming the two labels "differ only in characters that snake_case drops" while
+  comparing a label to itself. `addCirceCohort()` has always checked the label first; the
+  two classes now fail the same way on the same mistake.
 - Corrected the `archive` documentation on `resetCohortManifest()` and
   `resetConceptSetManifest()`. It claimed `archive` defaults to `TRUE` and that
   source files "can be restored"; the default is `FALSE` and a `"manifest"`

@@ -43,7 +43,6 @@ Decision records are **M1–M12**, in Part II.
 | **Next real work** | **#157 + #165's H1/H3/H4/H8 — the gate.** Not started. Needs no decision from anyone, and unblocks #159, #160, #161 as well as being #144's prerequisite |
 | **Strategic blocker** | **#163** — how input builder scripts are sourced. Three open questions, Katy objecting on one. Do not implement around it — §6.1 |
 | **Blocking the execution track** | **#144** — exec D11's builder-loop collapse and D13.8b both wait on it. Three of four questions still open |
-| **Unfiled** | the `conn`-threading work that makes `syncManifest()` transactional. Draft at `hidden/misc/issue-draft-thread-conn-cascade-helpers.md` |
 | **Open review input** | Katy objects to exec D11's verify mode (#163); #176 is further input on #163(a). §7 |
 
 ---
@@ -55,7 +54,6 @@ Decision records are **M1–M12**, in Part II.
 | # | What | Note |
 |---|---|---|
 | **#157 + #165** H1/H3/H4/H8 | `migrate_schema()` on `CohortManifest`, a schema + hash version stamp, retire both `migrate*.R`, and the four hash fixes that invalidate every stored hash | **The highest-value item in the plan.** The only open choice is the stamp mechanism — `PRAGMA user_version` to branch on, plus a `picard_meta` row for provenance. H1 and H4 each invalidate every stored hash in every study repo; the stamp is the only thing that turns that from a silent cache bust into a controlled migration, which is why they are one pass and not two |
-| **conn-threading** (unfiled) | optional `conn` on `findTransitiveDependents()` / `cascadeStaleDownstream()`, then wrap `syncManifest()`'s row loop in a transaction | Both helpers open their own connection by path, so the obvious `dbWithTransaction()` wrap deadlocks — reproduced, `database is locked`. Seven call sites. §6.5's step 1 |
 | **#168** (contained half) | hoist the atlasId index out of the `importAtlasCohorts()` loop | The structural fix — promoting `atlasId` to an indexed column — should ride #144's schema event rather than a standalone `ALTER TABLE` |
 
 ### After the gate
@@ -101,8 +99,7 @@ failure surfaces several calls later.
                                #168
 ```
 
-Independent of the graph entirely: the unfiled **conn-threading** work, and #168's
-loop-hoisting half.
+Independent of the graph entirely: #168's loop-hoisting half.
 
 ---
 
@@ -127,7 +124,6 @@ These block code. Everything in *The work remaining* above is independent of the
 
 | | |
 |---|---|
-| **conn-threading** | draft ready at `hidden/misc/issue-draft-thread-conn-cascade-helpers.md`. Blocks transactional sync |
 | **Capr-gated fixtures** | 37 of the suite's 39 skips are Capr-gated, and eight call sites in `test-ConceptSetManifest-management.R` still use the Capr fixture. Concept-set behaviour tested only through it is untested wherever Capr is absent — which, with no CI running tests, means everywhere but a developer's machine. Hit directly during #121: the concept-set half of a lockstep fix silently skipped. `csm_test_atlas_fixture_jsons_no_capr()` is the pattern to prefer |
 | **Inline `if`/`else` assignments** | ~10 outside the manifest classes: `renv.R:132`, `make.R:761`/`:944`, `validation.R:757`/`:860`/`:929`, `cohort_builders.R:37-38`, `secrets.R:60`, `execute.R:368`. Same CLAUDE.md violation already cleaned up in the manifests |
 | **`deparse(body(...))` assertions** | `test-renv.R:103` — a source-text assertion rather than a behavioural one. The two in the manifest tests came in with PR #175 and were removed; this one predates it, so the pattern was already in the codebase |
@@ -590,6 +586,54 @@ retired. The merge conflict was purely both-sides-appended tests, with one trap:
 the conflict markers leaves a file that does not parse, because git matches the shared
 trailing `})` as common context. Full account in §6.3.
 
+
+---
+
+## Transactional `syncManifest()` — the `conn`-threading work (**done**, unfiled)
+
+Never filed as an issue: it was found and closed inside the §6.5 refactor, and the draft
+that described it has been deleted. Recorded here because the constraint is not obvious
+from the diff.
+
+**The problem.** `syncManifest()`'s row loop writes three kinds of row — soft-delete a
+missing cohort, soft-delete its cascaded dependents, update a drifted hash — with nothing
+wrapping them, so a failure partway left the manifest half-synced.
+
+**Why the obvious fix did not work.** `findTransitiveDependents()`
+(`manifest_helpers.R`) and `cascadeStaleDownstream()` each opened their **own** connection
+by path, and the loop calls both. Under a write transaction on the caller's connection the
+nested write fails — reproduced, not inferred:
+
+```
+nested write FAILED: database is locked
+```
+
+So the transaction could not simply be wrapped; the helpers had to become composable
+first. Both now take `conn = NULL`: supplied means reuse and do not close, `NULL` means
+open-and-close as before — which keeps the standalone route in `cohort_builders.R`
+working. `cascadeStaleDownstream()` passes its connection down to
+`findTransitiveDependents()` on *both* paths, so even the self-opening route now uses one
+connection instead of two.
+
+**The constraint is broader than those two helpers.** `assert_manifest_db()`
+(`manifest_helpers.R:182`) also opens its own connection, to check the table exists. It is
+only reached on the `conn == NULL` path today, but anything added inside the transaction
+that calls it would deadlock the same way. Recorded in a comment above the transaction in
+both classes.
+
+**Rollback covers memory too.** `dbWithTransaction()` restores the *database*, but the loop
+has already removed entries from `private$.manifest`. Both classes now resync from disk
+via `on.exit` when the transaction did not complete, so a failed sync leaves the object
+agreeing with the rows rather than ahead of them.
+
+**What atomicity does and does not cover.** The hash branch sits inside a per-row
+`tryCatch` that reports and continues, so a row-level failure there is logged and the
+transaction still commits. Atomicity therefore covers the soft-delete/cascade path but not
+the hash path. That is per-row resilience traded against all-or-nothing, left as it was —
+**an open policy question, not an oversight.** It also means a future deadlock inside that
+branch would surface as a cli message with the sync still reporting success, which is why
+two of the tests assert on the absence of `"database is locked"` and `"Error checking"`
+rather than on behaviour alone.
 
 ---
 
