@@ -2,6 +2,45 @@
 
 ## Breaking Changes
 
+- **The hash format changed, and every stored hash is rewritten once (#165).**
+  All content hashes are now explicit, prefixed SHA-256 (`sha256:<hex>`) produced
+  by a single pair of functions, replacing eight independent inline restatements
+  of `rlang::hash(readr::read_file(...))` and an implicit dependence on `rlang`'s
+  algorithm. Rendered-SQL hashes additionally normalize `\r\n` and lone `\r` to
+  `\n`, so a Windows checkout under `core.autocrlf`, or an editor flipping line
+  endings, no longer regenerates a cohort and reruns every task for a
+  whitespace-only change. File hashes stay byte-exact, because the manifest
+  `hash` column is defined as the content of the registered file and drift
+  detection has to see a reformat. A file hash is now the plain SHA-256 of the
+  file's bytes, so `sha256sum` reproduces it.
+
+  **What an upgrade actually does.** Hashes written by earlier versions are
+  recognized in their own format rather than assumed stale, so the transition is
+  not a cache bust:
+    - The first `syncManifest()` rewrites each stored hash into the new format
+      and reports it as `hash_rebaselined` — a new action value, counted
+      separately from `hash_updated`. Nothing is marked stale, nothing cascades
+      to derived cohorts, and a second sync reports `unchanged`.
+    - Circe and SQL cohorts are **not** regenerated: the per-database checksum in
+      each work schema is compared in the format it was written in.
+    - **Derived cohorts regenerate once.** A dependency checksum is computed over
+      its parents' hashes and its own rendered SQL, so recognizing a legacy value
+      would mean rebuilding the whole parent hash tree in the old format. Derived
+      cohorts are SQL over already-generated cohort tables rather than CDM scans,
+      so this is cheap.
+    - **Tasks rerun once.** Rendered-SQL hashes feed `getManifestHash()`, which is
+      recorded in `exec/logs/task_run_history.csv`; an aggregate cannot be
+      compared across formats. The re-baseline itself contributes nothing here —
+      the `hash` column is excluded from `getManifestHash()` by design.
+- **`manifest_canonical_json()` now sorts object keys recursively (#165).** Both
+  `getManifestHash()` implementations documented their JSON-valued columns as
+  canonicalized "so a cosmetic reformat does not move the hash". That held for
+  whitespace and failed for key order — which is the half that moves in practice,
+  since `tags` and `dependency_rule` are serialized from a named list in whatever
+  order the caller wrote it. The same tags supplied in a different order were
+  rerunning every task. Array order is still significant: a JSON array's order is
+  part of its meaning. This moves `getManifestHash()` for affected studies, which
+  folds into the one-time task rerun above.
 - `syncManifest()` no longer deletes unregistered files, and
   `loadCohortManifest()` / `loadConceptSetManifest()` no longer force it to
   (#166). Loading a manifest is a read, and it was `unlink()`ing every

@@ -48,7 +48,7 @@ manifest_normalize_newlines <- function(text) {
 # of each is identical and the two values become accidentally comparable.
 #
 # The separation is against accident, not against an adversary: the tag is a
-# plain prefix, so content that itself begins with `<domain>` hashes the
+# plain prefix, so content that itself begins with `<domain>` hashes the
 # same as that domain applied to the remainder. Closing that would mean
 # domain-tagging file hashes too, which costs the property that
 # `manifest_file_hash()` is reproducible by `sha256sum` -- a real benefit
@@ -132,6 +132,30 @@ manifest_file_hash_matches <- function(stored, path) {
     stored,
     manifest_hash_legacy_content(readr::read_file(path))
   )
+  return(matches)
+}
+
+# Does a stored hash still describe this in-memory content?
+#
+# The counterpart of `manifest_file_hash_matches()` for content that has no
+# file to read -- the ATLAS round-trip sites compare a freshly fetched
+# definition against the stored hash before anything is written. The legacy
+# branch ignores `domain`, because the old format had no domains.
+manifest_content_hash_matches <- function(stored, content, domain = NULL) {
+  checkmate::assert_string(content, na.ok = FALSE)
+  checkmate::assert_string(domain, min.chars = 1, null.ok = TRUE)
+
+  if (length(stored) != 1 || is.na(stored) || !nzchar(stored)) {
+    return(FALSE)
+  }
+
+  stored <- as.character(stored)
+  if (manifest_hash_is_current(stored)) {
+    matches <- identical(stored, manifest_content_hash(content, domain = domain))
+    return(matches)
+  }
+
+  matches <- identical(stored, manifest_hash_legacy_content(content))
   return(matches)
 }
 

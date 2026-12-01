@@ -300,8 +300,8 @@ compute_dependency_hash = function(dbPath, cohort, parent_hashes) {
     "|",
     cohort$getSqlHash()
     )
-    md5Hash <- rlang::hash(combined)
-    return(md5Hash)
+    dependency_hash <- manifest_content_hash(combined, domain = "dependency")
+    return(dependency_hash)
 }
 
 # Function to see if checksum table is empty
@@ -380,6 +380,13 @@ evaluate_cohort_skip_status <- function(
   if (length(parent_ids) > 0) {
     current_dependency_hash <- compute_dependency_hash(dbPath, cohort, cohort_hashes)
 
+    # No pre-sha256 compatibility check here, unlike the leaf branch below. A
+    # dependency hash is computed over its parents' hashes and its own rendered
+    # SQL hash, so reproducing a stored legacy value would mean rebuilding the
+    # whole parent hash tree in the old format alongside the new one. Derived
+    # cohorts are SQL over already-generated cohort tables rather than CDM
+    # scans, so the one-time rebuild is cheap; the expensive circe and sql
+    # cohorts are spared by the leaf branch.
     if (!is_checksum_empty && !is.null(stored_hash)) {
       if (!is.na(stored_hash) && stored_hash == current_dependency_hash) {
         dependency_status <- "Unchanged"
@@ -391,8 +398,13 @@ evaluate_cohort_skip_status <- function(
         dependency_status <- "New" 
     }
   } else {
-    current_hash <- cohort$getSqlHash()
-    if (!is.null(stored_hash) && !is.na(stored_hash) && stored_hash == current_hash) {
+    # A checksum written before the sha256 transition is compared in its own
+    # format, so an unchanged cohort is not regenerated against the DBMS merely
+    # because picard changed how it hashes. This is the one comparison in the
+    # package whose stored values live outside the study repo -- in each CDM
+    # work schema -- where there is no metadata row to stamp, so the stored
+    # value's own format is the only available signal.
+    if (!is.null(stored_hash) && manifest_sql_hash_matches(stored_hash, cohort$getSql())) {
       should_skip <- TRUE
     }
   }

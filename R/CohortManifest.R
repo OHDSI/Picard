@@ -456,7 +456,7 @@ CohortManifest <- R6::R6Class(
 
       # The rendered file must exist at the registered location.
       hash <- if (file.exists(resolved_file)) {
-        rlang::hash(readr::read_file(resolved_file))
+        manifest_file_hash(resolved_file)
       } else {
         cli::cli_abort(c(
           "Cannot register derived cohort {.val {label}}: file not found.",
@@ -484,7 +484,10 @@ CohortManifest <- R6::R6Class(
       # Compare paths by resolved-absolute form so a pure path-convention
       # difference (e.g. a legacy row rewritten repo-root-relative) is not
       # mistaken for a definition change and does not mark the cohort stale.
-      definition_changed <- !identical(hash, previous$hash[1]) ||
+      # A hash written before the sha256 transition is compared in its own
+      # format rather than assumed stale, so an unchanged definition is not
+      # reported as an edit on first run after upgrade.
+      definition_changed <- !manifest_file_hash_matches(previous$hash[1], resolved_file) ||
         !identical(as.character(resolved_file), as.character(previous_resolved)) ||
         !identical(as.character(depends_on_json), as.character(previous$depends_on[1])) ||
         !identical(as.character(dep_rule_json), as.character(previous$dependency_rule[1]))
@@ -1004,7 +1007,7 @@ CohortManifest <- R6::R6Class(
         # hash column is defined as the content of the registered file, and
         # hashing a separate read of the source would silently diverge if
         # staging ever stopped being byte-exact.
-        new_hash <- rlang::hash(readr::read_file(staged_path))
+        new_hash <- manifest_file_hash(staged_path)
         # Compare paths by resolved-absolute form so a pure path-convention
         # difference is not mistaken for a definition change.
         prev_resolved <- if (!is.na(upsert_target$file_path[1])) {
@@ -1012,7 +1015,7 @@ CohortManifest <- R6::R6Class(
         } else {
           NA_character_
         }
-        definition_changed <- !identical(new_hash, upsert_target$hash[1]) ||
+        definition_changed <- !manifest_file_hash_matches(upsert_target$hash[1], staged_path) ||
           !identical(as.character(private$resolve_path(rel_path)), prev_resolved)
 
         if (!definition_changed) {
@@ -1096,7 +1099,7 @@ CohortManifest <- R6::R6Class(
           i = "Expected a definition file at {.path {file_path}}."
         ))
       }
-      hash <- rlang::hash(readr::read_file(resolved_file))
+      hash <- manifest_file_hash(resolved_file)
 
       # Serialize tags to JSON
       if (length(tags) > 0) {
@@ -1353,7 +1356,17 @@ CohortManifest <- R6::R6Class(
         )
         new_hash <- cohort_def$getFileHash()
 
-        if (new_hash != rec$hash) {
+        # Three outcomes, not two. The stored hash can be in the current
+        # format and matching (nothing to do); still in the pre-sha256 format
+        # while describing the file exactly (a re-baseline -- rewrite the
+        # value, but the definition did not change, so nothing downstream is
+        # stale); or genuinely disagree with the file (drift -- rewrite and
+        # cascade). Collapsing the middle case into drift is what would turn an
+        # upgrade into a repo-wide phantom edit.
+        hash_matches <- manifest_file_hash_matches(rec$hash, file_path)
+        needs_write <- !identical(new_hash, rec$hash)
+
+        if (needs_write) {
           DBI::dbExecute(
             conn,
             "UPDATE cohort_manifest SET hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
@@ -1378,25 +1391,26 @@ CohortManifest <- R6::R6Class(
 
             private$.manifest[[idx[1]]] <- cohort_def
           }
+        }
 
+        action <- "unchanged"
+        if (!hash_matches) {
+          action <- "hash_updated"
+        } else if (needs_write) {
+          action <- "hash_rebaselined"
+        }
+
+        resolved_row <- data.frame(
+          id = rec_id,
+          label = rec_label,
+          action = action,
+          stringsAsFactors = FALSE
+        )
+        result_rows[[length(result_rows) + 1L]] <- resolved_row
+
+        if (identical(action, "hash_updated")) {
           cli::cli_alert_warning("Hash updated: {rec_label} (ID {rec_id})")
-          resolved_row <- data.frame(
-            id = rec_id,
-            label = rec_label,
-            action = "hash_updated",
-            stringsAsFactors = FALSE
-          )
-          result_rows[[length(result_rows) + 1L]] <- resolved_row
-
           private$cascade_stale_downstream(rec_id, conn = conn)
-        } else {
-          resolved_row <- data.frame(
-            id = rec_id,
-            label = rec_label,
-            action = "unchanged",
-            stringsAsFactors = FALSE
-          )
-          result_rows[[length(result_rows) + 1L]] <- resolved_row
         }
       }, error = function(e) {
         cli::cli_alert_danger("Error checking {rec_label}: {e$message}")
@@ -1473,8 +1487,12 @@ CohortManifest <- R6::R6Class(
     #'
     #' Because the definition hash is over the rendered SQL, a cosmetic
     #' reformat of a cohort's JSON that renders to identical SQL does not move
-    #' the hash. The stored file path is excluded, so path normalization does
-    #' not force spurious reruns.
+    #' the hash. JSON-valued columns are canonicalized the same way: whitespace
+    #' is normalized and object keys are sorted recursively, so supplying the
+    #' same tags in a different order does not move the hash, while reordering
+    #' a JSON array does -- an array's order is part of its meaning. The stored
+    #' file path is excluded, so path normalization does not force spurious
+    #' reruns.
     #'
     #' @return Character. A SHA256 hash string. An empty manifest hashes to a
     #'   stable constant.
@@ -2143,8 +2161,8 @@ CohortManifest <- R6::R6Class(
           file_path <- private$resolve_path(existing$file_path[1])
           tmp_json <- tempfile(fileext = ".json")
           readr::write_lines(cohort_def$expression[1], tmp_json)
-          new_hash <- rlang::hash(readr::read_file(tmp_json))
-          definition_changed <- !identical(new_hash, existing$hash[1])
+          new_hash <- manifest_file_hash(tmp_json)
+          definition_changed <- !manifest_file_hash_matches(existing$hash[1], tmp_json)
 
           if (!definition_changed) {
             unlink(tmp_json)
@@ -2564,9 +2582,9 @@ CohortManifest <- R6::R6Class(
       # registered JSON, and unchanged definitions leave the file untouched
       tmp_json <- tempfile(fileext = ".json")
       Capr::writeCohort(caprCohort, tmp_json)
-      new_hash <- rlang::hash(readr::read_file(tmp_json))
+      new_hash <- manifest_file_hash(tmp_json)
 
-      if (identical(new_hash, existing$hash[1])) {
+      if (manifest_file_hash_matches(existing$hash[1], tmp_json)) {
         unlink(tmp_json)
         cli::cli_alert_info("Cohort {cohort_id}: {label} is unchanged")
         return(invisible(cohort_id))
@@ -4640,8 +4658,8 @@ CohortManifest <- R6::R6Class(
         }
 
         expression_json <- c(cohort_def$expression[1], "\n") |> paste(collapse = "") # make sure matches file read
-        remote_hash <- rlang::hash(expression_json)
-        has_changed <- !identical(remote_hash, current_hash)
+        remote_hash <- manifest_content_hash(expression_json)
+        has_changed <- !manifest_content_hash_matches(current_hash, expression_json)
 
         if (has_changed) {
           cli::cli_alert_warning("{row_label} (ID {existing_id}): CHANGED")
@@ -4764,7 +4782,7 @@ CohortManifest <- R6::R6Class(
         }
         expression_json <- cohort_def$expression[1]
         expression_json_file <- c(expression_json, "\n") |> paste(collapse = "") # make sure matches file read line ending
-        new_hash <- rlang::hash(expression_json_file)
+        new_hash <- manifest_content_hash(expression_json_file)
 
 
         # Overwrite the registered JSON in place. Resolve the stored path so the
@@ -5329,7 +5347,11 @@ CohortManifest <- R6::R6Class(
     #' Stored file paths are resolved against the study repository root before
     #' any disk comparison, and hashes are computed from file contents only, so a
     #' row is reported as \code{"hash_updated"} only when the file's contents
-    #' actually changed — never because its stored path used an older convention.
+    #' actually changed — never because its stored path used an older convention,
+    #' and never because its stored hash predates the current hash format. A row
+    #' whose hash is merely in the older format, and which still describes its
+    #' file exactly, is rewritten and reported as \code{"hash_rebaselined"}
+    #' instead: no cascade, no staleness, no rerun.
     #' To rewrite legacy stored paths to the current repo-root-relative form, run
     #' \code{normalizeCohortManifestPaths()} once; \code{syncManifest()} does not
     #' do this.
@@ -5342,7 +5364,8 @@ CohortManifest <- R6::R6Class(
     #'   \code{$cleanupOrphans()} over re-syncing with \code{"remove"}.
     #'
     #' @return Data frame with columns: id, label, action
-    #'   (\code{"hash_updated"}, \code{"missing_flagged"}, \code{"cascade_deleted"},
+    #'   (\code{"hash_updated"}, \code{"hash_rebaselined"},
+    #'    \code{"missing_flagged"}, \code{"cascade_deleted"},
     #'    \code{"unchanged"}, \code{"auto_removed_orphan"}).
     syncManifest = function(orphanAction = c("warn", "remove")) {
       orphanAction <- match.arg(orphanAction)
@@ -5489,14 +5512,23 @@ CohortManifest <- R6::R6Class(
       }
 
       n_hash_updated <- sum(results$action == "hash_updated")
+      n_rebaselined <- sum(results$action == "hash_rebaselined")
       n_missing <- sum(results$action == "missing_flagged")
       n_orphan_removed <- sum(results$action == "auto_removed_orphan")
       n_same    <- sum(results$action == "unchanged")
-      
+
       cli::cli_rule()
       cli::cli_alert_success(
         "Sync complete — Updated: {n_hash_updated} | Missing: {n_missing} | Orphaned removed: {n_orphan_removed} | Unchanged: {n_same}"
       )
+      # Reported separately from "Updated": these rows had their stored hash
+      # rewritten into the current format, but their definitions did not change
+      # and nothing downstream was marked stale.
+      if (n_rebaselined > 0) {
+        cli::cli_alert_info(
+          "Re-baselined {n_rebaselined} hash{?es} to the current format; no definitions changed."
+        )
+      }
 
       return(results)
     },

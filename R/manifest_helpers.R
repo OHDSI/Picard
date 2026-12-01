@@ -420,12 +420,26 @@ manifest_unstage_file <- function(destination) {
   return(invisible(TRUE))
 }
 
-# Re-serialize a JSON string into a compact form so that two values differing
-# only in whitespace produce the same string. Key and array order are preserved,
-# so a reordering still counts as a change. Used when folding JSON (manifest
+# Re-serialize a JSON string into a canonical form, so two values that differ
+# only in presentation produce the same string. Used when folding JSON (manifest
 # columns such as `depends_on` / `dependency_rule`, tags, and concept set
 # expressions) into a content hash, so a cosmetic reformat does not look like a
 # change.
+#
+# Two things are normalized: whitespace, by re-serializing, and object key
+# order, by sorting recursively. Key order is the one that actually moves in
+# practice -- a `tags` or `dependency_rule` column is rebuilt by
+# `jsonlite::toJSON()` from a named list, so it serializes in whatever order the
+# caller happened to write the list, and the same tags supplied in a different
+# order used to move `getManifestHash()` and rerun every task.
+#
+# Array order is deliberately preserved: a JSON array's order is part of its
+# meaning, so reordering one is a real change.
+#
+# The sort is `canonicalize_json_keys()`, shared with the ATLAS fetch path in
+# `WebApi.R` -- one definition of "recursive object-key sort" for the package,
+# rather than a second one here. It leaves ambiguous nodes (duplicate or
+# partially empty names) in place rather than guessing at an order.
 #
 # A missing / empty value returns "". A value that does not parse as JSON is
 # returned unchanged rather than dropped, so the caller still hashes something
@@ -446,7 +460,10 @@ manifest_canonical_json <- function(x) {
     return(as.character(x))
   }
 
-  as.character(jsonlite::toJSON(parsed, auto_unbox = TRUE))
+  canonical <- as.character(
+    jsonlite::toJSON(canonicalize_json_keys(parsed), auto_unbox = TRUE)
+  )
+  return(canonical)
 }
 
 # ============================================================

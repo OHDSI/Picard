@@ -52,11 +52,14 @@ CohortDef <- R6::R6Class(
         stop("File must be either .sql or .json, got: .", file_ext)
       }
 
-      # Compute file hash from raw file content (as-is on disk)
-      file_content <- readr::read_file(filePath)
-      private$.fileHash <- rlang::hash(file_content)
-      # Create hash of SQL string
-      private$.sqlHash <- rlang::hash(private$.sql)
+      # Both hashes come from the shared producers in manifest_hash.R, which is
+      # the only place in the package that decides what a hash is. The file
+      # hash is byte-exact, because it is the value stored in the manifest
+      # `hash` column and drift detection has to see a CRLF rewrite. The SQL
+      # hash is line-ending normalized, because it gates cohort regeneration
+      # and a whitespace-only change renders the same cohort.
+      private$.fileHash <- manifest_file_hash(filePath)
+      private$.sqlHash <- manifest_sql_hash(private$.sql)
     }
   ),
 
@@ -124,14 +127,19 @@ CohortDef <- R6::R6Class(
 
     #' Get the file hash
     #'
-    #' @return Character. MD5 hash of the raw file content on disk.
+    #' @return Character. Prefixed SHA256 hash of the raw bytes of the file on
+    #'   disk (`sha256:<hex>`). This is the value stored in the manifest
+    #'   `hash` column.
     getFileHash = function() {
       private$.fileHash
     },
 
     #' Get the SQL hash
     #'
-    #' @return Character. MD5 hash of the normalized SQL definition (line endings standardized).
+    #' @return Character. Prefixed SHA256 hash of the rendered SQL definition
+    #'   with line endings normalized to `\n` (`sha256:<hex>`). Distinct from
+    #'   [getFileHash()] even for a `.sql` cohort, whose file content and
+    #'   rendered SQL are the same string.
     getSqlHash = function() {
       private$.sqlHash
     },

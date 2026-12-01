@@ -181,7 +181,7 @@ testthat::test_that("buildDemographicCohort entry route registers subset", {
   testthat::expect_equal(after$hash[[1]], before$hash[[1]])
   testthat::expect_equal(
     after$hash[[1]],
-    rlang::hash(readr::read_file(before_disk_path))
+    manifest_file_hash(before_disk_path)
   )
   testthat::expect_false(
     file.exists(fs::path(fs::path_dir(before_disk_path), paste0(renamed_label, ".sql")))

@@ -161,7 +161,7 @@ testthat::test_that("updateCaprCohort updates definition keeping id and file pat
   testthat::expect_false(identical(after$hash[[1]], before$hash[[1]]))
 
   # Hash recorded in the manifest matches the file now on disk
-  disk_hash <- rlang::hash(readr::read_file(cm_test_resolve_path(manifest, after$file_path[[1]])))
+  disk_hash <- manifest_file_hash(cm_test_resolve_path(manifest, after$file_path[[1]]))
   testthat::expect_equal(after$hash[[1]], disk_hash)
 })
 
@@ -334,7 +334,7 @@ testthat::test_that("buildUnionCohort stopIfExists FALSE updates parent list in 
   testthat::expect_false(identical(after$hash[[1]], before$hash[[1]]))
 
   # The re-rendered SQL file matches the recorded hash
-  disk_hash <- rlang::hash(readr::read_file(cm_test_resolve_path(manifest, after$file_path[[1]])))
+  disk_hash <- manifest_file_hash(cm_test_resolve_path(manifest, after$file_path[[1]]))
   testthat::expect_equal(after$hash[[1]], disk_hash)
 })
 
@@ -372,7 +372,7 @@ testthat::test_that("buildUnionCohort preserves file path after label rename", {
   testthat::expect_equal(after$status[[1]], before_status)
   testthat::expect_equal(
     after$hash[[1]],
-    rlang::hash(readr::read_file(before_disk_path))
+    manifest_file_hash(before_disk_path)
   )
   testthat::expect_false(file.exists(renamed_disk_path))
 })
@@ -508,7 +508,7 @@ testthat::test_that("addDependentCustomCohort stopIfExists FALSE updates deps an
   testthat::expect_equal(after$file_path[[1]], before_path)
   testthat::expect_equal(
     after$hash[[1]],
-    rlang::hash(readr::read_file(before_disk_path))
+    manifest_file_hash(before_disk_path)
   )
   testthat::expect_false(
     file.exists(fs::path(fs::path_dir(before_disk_path), "Dep_Custom_Renamed.sql"))

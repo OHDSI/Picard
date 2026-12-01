@@ -272,7 +272,7 @@ ConceptSetManifest <- R6::R6Class(
           i = "Expected a definition file at {.path {file_path}}."
         ))
       }
-      hash <- rlang::hash(readr::read_file(resolved_file))
+      hash <- manifest_file_hash(resolved_file)
 
       # Serialize tags to JSON
       if (length(tags) > 0) {
@@ -616,7 +616,14 @@ ConceptSetManifest <- R6::R6Class(
         )
         new_hash <- concept_set_def$getHash()
 
-        if (new_hash != rec$hash) {
+        # Three outcomes, not two -- see refresh_cohort_hash() for the
+        # reasoning. A stored hash that is merely in the pre-sha256 format
+        # while still describing the file exactly is re-baselined, not
+        # reported as an edit.
+        hash_matches <- manifest_file_hash_matches(rec$hash, file_path)
+        needs_write <- !identical(new_hash, rec$hash)
+
+        if (needs_write) {
           DBI::dbExecute(
             conn,
             "UPDATE concept_set_manifest SET hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
@@ -640,23 +647,25 @@ ConceptSetManifest <- R6::R6Class(
 
             private$.manifest[[idx[1]]] <- concept_set_def
           }
+        }
 
+        action <- "unchanged"
+        if (!hash_matches) {
+          action <- "hash_updated"
+        } else if (needs_write) {
+          action <- "hash_rebaselined"
+        }
+
+        resolved_row <- data.frame(
+          id = rec_id,
+          label = rec_label,
+          action = action,
+          stringsAsFactors = FALSE
+        )
+        result_rows[[length(result_rows) + 1L]] <- resolved_row
+
+        if (identical(action, "hash_updated")) {
           cli::cli_alert_warning("Hash updated: {rec_label} (ID {rec_id})")
-          resolved_row <- data.frame(
-            id = rec_id,
-            label = rec_label,
-            action = "hash_updated",
-            stringsAsFactors = FALSE
-          )
-          result_rows[[length(result_rows) + 1L]] <- resolved_row
-        } else {
-          resolved_row <- data.frame(
-            id = rec_id,
-            label = rec_label,
-            action = "unchanged",
-            stringsAsFactors = FALSE
-          )
-          result_rows[[length(result_rows) + 1L]] <- resolved_row
         }
       }, error = function(e) {
         cli::cli_alert_danger("Error checking {rec_label}: {e$message}")
@@ -731,8 +740,12 @@ ConceptSetManifest <- R6::R6Class(
     #'       the sentinel \code{"<missing>"} when the file is absent from disk
     #'   }
     #'
-    #' The stored file path is excluded, so path normalization does not force
-    #' spurious reruns.
+    #' JSON-valued columns are canonicalized before hashing: whitespace is
+    #' normalized and object keys are sorted recursively, so supplying the same
+    #' tags in a different order does not move the hash, while reordering a
+    #' JSON array does -- an array's order is part of its meaning. The stored
+    #' file path is excluded, so path normalization does not force spurious
+    #' reruns.
     #'
     #' @return Character. A SHA256 hash string. An empty manifest hashes to a
     #'   stable constant.
@@ -1117,8 +1130,8 @@ ConceptSetManifest <- R6::R6Class(
         file_path <- private$resolve_file_path(existing$file_path[1])
         tmp_json <- tempfile(fileext = ".json")
         readr::write_lines(cs_def$expression[1], tmp_json)
-        new_hash <- rlang::hash(readr::read_file(tmp_json))
-        definition_changed <- !identical(new_hash, existing$hash[1])
+        new_hash <- manifest_file_hash(tmp_json)
+        definition_changed <- !manifest_file_hash_matches(existing$hash[1], tmp_json)
 
         if (!definition_changed) {
           unlink(tmp_json)
@@ -1359,9 +1372,9 @@ ConceptSetManifest <- R6::R6Class(
       # registered JSON, and unchanged definitions leave the file untouched
       tmp_json <- tempfile(fileext = ".json")
       Capr::writeConceptSet(caprConceptSet, tmp_json)
-      new_hash <- rlang::hash(readr::read_file(tmp_json))
+      new_hash <- manifest_file_hash(tmp_json)
 
-      if (identical(new_hash, existing$hash[1])) {
+      if (manifest_file_hash_matches(existing$hash[1], tmp_json)) {
         unlink(tmp_json)
         cli::cli_alert_info("Concept set {cs_id}: {label} is unchanged")
         return(invisible(cs_id))
@@ -2745,8 +2758,8 @@ ConceptSetManifest <- R6::R6Class(
         }
 
         expression_json <- c(cs_def$expression[1], "\n") |> paste(collapse = "") # make sure matches file read
-        remote_hash <- rlang::hash(expression_json)
-        has_changed <- !identical(remote_hash, current_hash)
+        remote_hash <- manifest_content_hash(expression_json)
+        has_changed <- !manifest_content_hash_matches(current_hash, expression_json)
 
         if (has_changed) {
           cli::cli_alert_warning("{row_label} (ID {existing_id}): CHANGED")
@@ -2870,7 +2883,7 @@ ConceptSetManifest <- R6::R6Class(
 
         expression_json <- cs_def$expression[1]
         expression_json_file <- c(expression_json, "\n") |> paste(collapse = "")
-        new_hash <- rlang::hash(expression_json_file)
+        new_hash <- manifest_content_hash(expression_json_file)
 
         # Overwrite the registered JSON in place. Resolve the stored path so the
         # write lands on the registered file regardless of the caller's working
@@ -2993,7 +3006,11 @@ ConceptSetManifest <- R6::R6Class(
     #' Stored file paths are resolved against the study repository root before any
     #' disk comparison, and hashes are computed from file contents only, so a row
     #' is reported as \code{"hash_updated"} only when the file's contents actually
-    #' changed — never because its stored path used an older convention. To
+    #' changed — never because its stored path used an older convention, and
+    #' never because its stored hash predates the current hash format. A row
+    #' whose hash is merely in the older format, and which still describes its
+    #' file exactly, is rewritten and reported as \code{"hash_rebaselined"}
+    #' instead. To
     #' rewrite legacy stored paths to the current repo-root-relative form, run
     #' \code{normalizeConceptSetManifestPaths()} once.
     #'
@@ -3003,7 +3020,8 @@ ConceptSetManifest <- R6::R6Class(
     #'   Only the top level of \code{json/} is scanned.
     #'
     #' @return Data frame with columns: id, label, action
-    #'   (\code{"hash_updated"}, \code{"missing_flagged"}, \code{"unchanged"}, or
+    #'   (\code{"hash_updated"}, \code{"hash_rebaselined"},
+    #'    \code{"missing_flagged"}, \code{"unchanged"}, or
     #'    \code{"auto_removed_orphan"}).
     syncManifest = function(orphanAction = c("warn", "remove")) {
       orphanAction <- match.arg(orphanAction)
@@ -3117,6 +3135,7 @@ ConceptSetManifest <- R6::R6Class(
       }
 
       n_updated <- sum(results$action == "hash_updated")
+      n_rebaselined <- sum(results$action == "hash_rebaselined")
       n_missing <- sum(results$action == "missing_flagged")
       n_orphan_removed <- sum(results$action == "auto_removed_orphan")
       n_same    <- sum(results$action == "unchanged")
@@ -3125,6 +3144,13 @@ ConceptSetManifest <- R6::R6Class(
       cli::cli_alert_success(
         "Sync complete — Updated: {n_updated} | Missing: {n_missing} | Orphaned removed: {n_orphan_removed} | Unchanged: {n_same}"
       )
+      # Reported separately from "Updated": these rows had their stored hash
+      # rewritten into the current format, but their definitions did not change.
+      if (n_rebaselined > 0) {
+        cli::cli_alert_info(
+          "Re-baselined {n_rebaselined} hash{?es} to the current format; no definitions changed."
+        )
+      }
 
       return(results)
     },

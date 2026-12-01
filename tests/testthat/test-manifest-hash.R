@@ -229,6 +229,49 @@ testthat::test_that("the file matcher treats an absent stored hash as a mismatch
   }
 })
 
+testthat::test_that("a legacy stored hash recognizes unchanged in-memory content", {
+  # The ATLAS round-trip sites compare a freshly fetched definition against the
+  # stored hash before writing anything, so they have content but no file.
+  content <- '{"items":[]}\n'
+
+  testthat::expect_true(manifest_content_hash_matches(rlang::hash(content), content))
+  testthat::expect_false(manifest_content_hash_matches(rlang::hash(content), "changed"))
+})
+
+testthat::test_that("a current stored hash matches in-memory content", {
+  content <- '{"items":[]}\n'
+  stored <- manifest_content_hash(content)
+
+  testthat::expect_true(manifest_content_hash_matches(stored, content))
+  testthat::expect_false(manifest_content_hash_matches(stored, "changed"))
+})
+
+testthat::test_that("the content matcher honours the domain on the current branch only", {
+  content <- "select 1"
+  domained <- manifest_content_hash(content, domain = "dependency")
+
+  testthat::expect_true(
+    manifest_content_hash_matches(domained, content, domain = "dependency")
+  )
+  # The same value under a different domain is not a match.
+  testthat::expect_false(manifest_content_hash_matches(domained, content))
+  # A legacy value never carried a domain, so the domain is ignored there.
+  testthat::expect_true(
+    manifest_content_hash_matches(rlang::hash(content), content, domain = "dependency")
+  )
+})
+
+testthat::test_that("the content matcher treats an absent stored hash as a mismatch", {
+  for (value in list(NA, NA_character_, "", NULL, character(0), c("a", "b"))) {
+    testthat::expect_false(manifest_content_hash_matches(value, "select 1"))
+  }
+})
+
+testthat::test_that("the content matcher rejects non-string content", {
+  testthat::expect_error(manifest_content_hash_matches("sha256:0", NA_character_))
+  testthat::expect_error(manifest_content_hash_matches("sha256:0", c("a", "b")))
+})
+
 testthat::test_that("a legacy stored SQL checksum recognizes unchanged SQL", {
   # The cohort checksum table lives in each CDM work schema, where picard has
   # no metadata row to stamp -- so the stored value's own format is the only

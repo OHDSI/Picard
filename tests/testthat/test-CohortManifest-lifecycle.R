@@ -1073,3 +1073,126 @@ testthat::test_that("a syncManifest failure rolls back and leaves the manifest c
   coldOpen <- sort(vapply(reopened$getManifest(), function(d) d$getId(), integer(1)))
   testthat::expect_equal(inMemory, coldOpen)
 })
+
+# Testing: the one-time hash-format re-baseline. Rows written before picard
+# switched to prefixed SHA-256 hold a value in the old format, so a plain
+# equality check against a freshly computed hash reads as drift for every row
+# in the repo -- which would mark everything stale, cascade to every derived
+# cohort and rerun every task, for definitions nobody touched. syncManifest()
+# has to tell "the format changed" apart from "the file changed".
+testthat::test_that("a legacy-format hash is re-baselined without reporting drift", {
+  setup <- cm_test_new_manifest("rebaseline-silent")
+  manifest <- setup$manifest
+  cm_test_add_sql_cohort(manifest, setup$paths, label = "Legacy Hashed")
+
+  row <- cm_test_get_manifest_row(manifest, "Legacy Hashed")
+  cohort_id <- row$id[[1]]
+  disk_path <- cm_test_resolve_path(manifest, row$file_path[[1]])
+
+  # Put the row back the way 0.0.9 left it: the same file, hashed the old way.
+  conn <- DBI::dbConnect(RSQLite::SQLite(), manifest$getDbPath())
+  DBI::dbExecute(
+    conn,
+    "UPDATE cohort_manifest SET hash = ? WHERE id = ?",
+    list(rlang::hash(readr::read_file(disk_path)), cohort_id)
+  )
+  DBI::dbDisconnect(conn)
+
+  results <- suppressMessages(manifest$syncManifest(orphanAction = "warn"))
+  action <- results$action[results$label == "Legacy Hashed"]
+
+  # Re-baselined, not updated: the definition did not change.
+  testthat::expect_equal(action, "hash_rebaselined")
+
+  after <- cm_test_get_manifest_row(manifest, "Legacy Hashed")
+  testthat::expect_equal(after$hash[[1]], manifest_file_hash(disk_path))
+  testthat::expect_equal(after$status[[1]], "active")
+})
+
+# Testing: the re-baseline must not cascade. A parent reported as drifted marks
+# its derived children stale, so misreading a format change as an edit would
+# force every derived cohort in the study to regenerate.
+testthat::test_that("a re-baselined parent leaves its derived children alone", {
+  setup <- cm_test_seed_manifest_for_builders("rebaseline-no-cascade")
+  manifest <- setup$manifest
+
+  manifest$buildUnionCohort(
+    label = "Union Downstream",
+    category = "Derived Cohorts",
+    cohortEntries = manifest$queryCohortsByLabel(
+      c("Chronic Kidney Disease", "Type 2 Diabetes"), matchType = "exact"
+    )
+  )
+
+  parent <- cm_test_get_manifest_row(manifest, "Type 2 Diabetes")
+  parent_path <- cm_test_resolve_path(manifest, parent$file_path[[1]])
+
+  conn <- DBI::dbConnect(RSQLite::SQLite(), manifest$getDbPath())
+  DBI::dbExecute(
+    conn,
+    "UPDATE cohort_manifest SET hash = ? WHERE id = ?",
+    list(rlang::hash(readr::read_file(parent_path)), parent$id[[1]])
+  )
+  DBI::dbDisconnect(conn)
+
+  suppressMessages(manifest$syncManifest(orphanAction = "warn"))
+
+  child <- cm_test_get_manifest_row(manifest, "Union Downstream")
+  testthat::expect_equal(child$status[[1]], "active")
+})
+
+# Testing: the compatibility path must not blunt real drift detection. A legacy
+# hash whose file has actually changed is still an edit.
+testthat::test_that("a legacy-format hash still reports drift when the file changed", {
+  setup <- cm_test_new_manifest("rebaseline-real-drift")
+  manifest <- setup$manifest
+  cm_test_add_sql_cohort(manifest, setup$paths, label = "Legacy Edited")
+
+  row <- cm_test_get_manifest_row(manifest, "Legacy Edited")
+  disk_path <- cm_test_resolve_path(manifest, row$file_path[[1]])
+
+  # A legacy hash of the file as it was, then an edit on disk.
+  conn <- DBI::dbConnect(RSQLite::SQLite(), manifest$getDbPath())
+  DBI::dbExecute(
+    conn,
+    "UPDATE cohort_manifest SET hash = ? WHERE id = ?",
+    list(rlang::hash(readr::read_file(disk_path)), row$id[[1]])
+  )
+  DBI::dbDisconnect(conn)
+  readr::write_file("SELECT 1 AS edited;\n", disk_path)
+
+  results <- suppressMessages(manifest$syncManifest(orphanAction = "warn"))
+
+  testthat::expect_equal(
+    results$action[results$label == "Legacy Edited"],
+    "hash_updated"
+  )
+})
+
+# Testing: a second sync after a re-baseline is a pure read. If the first pass
+# left the row in the old format, every later sync would rewrite it again and
+# the sqlite file would churn on every pipeline run -- the #132 symptom.
+testthat::test_that("a re-baselined row is unchanged on the next sync", {
+  setup <- cm_test_new_manifest("rebaseline-idempotent")
+  manifest <- setup$manifest
+  cm_test_add_sql_cohort(manifest, setup$paths, label = "Legacy Twice")
+
+  row <- cm_test_get_manifest_row(manifest, "Legacy Twice")
+  disk_path <- cm_test_resolve_path(manifest, row$file_path[[1]])
+
+  conn <- DBI::dbConnect(RSQLite::SQLite(), manifest$getDbPath())
+  DBI::dbExecute(
+    conn,
+    "UPDATE cohort_manifest SET hash = ? WHERE id = ?",
+    list(rlang::hash(readr::read_file(disk_path)), row$id[[1]])
+  )
+  DBI::dbDisconnect(conn)
+
+  suppressMessages(manifest$syncManifest(orphanAction = "warn"))
+  results <- suppressMessages(manifest$syncManifest(orphanAction = "warn"))
+
+  testthat::expect_equal(
+    results$action[results$label == "Legacy Twice"],
+    "unchanged"
+  )
+})

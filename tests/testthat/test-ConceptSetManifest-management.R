@@ -126,7 +126,7 @@ testthat::test_that("updateCaprConceptSet updates definition keeping id and file
   testthat::expect_equal(after$file_path[[1]], before$file_path[[1]])
   testthat::expect_false(identical(after$hash[[1]], before$hash[[1]]))
 
-  disk_hash <- rlang::hash(readr::read_file(csm_test_resolve_path(manifest, after$file_path[[1]])))
+  disk_hash <- manifest_file_hash(csm_test_resolve_path(manifest, after$file_path[[1]]))
   testthat::expect_equal(after$hash[[1]], disk_hash)
 })
 
@@ -858,4 +858,90 @@ testthat::test_that("ConceptSetManifest tag methods bind parameters and removeCo
     testthat::expect_true(length(call_info$dots) >= 1L)
   }
 
+})
+
+# Testing: the hash-format re-baseline, in lockstep with the cohort manifest
+# (see test-CohortManifest-lifecycle.R for the reasoning). A row written before
+# picard switched to prefixed SHA-256 must be rewritten quietly rather than
+# reported as an edit to a definition nobody touched. Deliberately uses the
+# Capr-free fixture so this is exercised wherever the suite runs.
+testthat::test_that("a legacy-format concept set hash is re-baselined without reporting drift", {
+  setup <- csm_test_new_manifest("csm-rebaseline-silent")
+  manifest <- setup$manifest
+  csm_test_add_file(setup, "Legacy Hashed")
+
+  row <- csm_test_get_manifest_row(manifest, "Legacy Hashed")
+  disk_path <- csm_test_resolve_path(manifest, row$file_path[[1]])
+
+  conn <- DBI::dbConnect(RSQLite::SQLite(), manifest$getDbPath())
+  DBI::dbExecute(
+    conn,
+    "UPDATE concept_set_manifest SET hash = ? WHERE id = ?",
+    list(rlang::hash(readr::read_file(disk_path)), row$id[[1]])
+  )
+  DBI::dbDisconnect(conn)
+
+  results <- suppressMessages(manifest$syncManifest(orphanAction = "warn"))
+
+  testthat::expect_equal(
+    results$action[results$label == "Legacy Hashed"],
+    "hash_rebaselined"
+  )
+
+  after <- csm_test_get_manifest_row(manifest, "Legacy Hashed")
+  testthat::expect_equal(after$hash[[1]], manifest_file_hash(disk_path))
+  testthat::expect_equal(after$status[[1]], "active")
+})
+
+# Testing: the compatibility path does not blunt real drift detection.
+testthat::test_that("a legacy-format concept set hash still reports drift when the file changed", {
+  setup <- csm_test_new_manifest("csm-rebaseline-drift")
+  manifest <- setup$manifest
+  csm_test_add_file(setup, "Legacy Edited")
+
+  row <- csm_test_get_manifest_row(manifest, "Legacy Edited")
+  disk_path <- csm_test_resolve_path(manifest, row$file_path[[1]])
+
+  conn <- DBI::dbConnect(RSQLite::SQLite(), manifest$getDbPath())
+  DBI::dbExecute(
+    conn,
+    "UPDATE concept_set_manifest SET hash = ? WHERE id = ?",
+    list(rlang::hash(readr::read_file(disk_path)), row$id[[1]])
+  )
+  DBI::dbDisconnect(conn)
+  readr::write_file('{"items":[{"concept":{"CONCEPT_ID":1}}]}', disk_path)
+
+  results <- suppressMessages(manifest$syncManifest(orphanAction = "warn"))
+
+  testthat::expect_equal(
+    results$action[results$label == "Legacy Edited"],
+    "hash_updated"
+  )
+})
+
+# Testing: a second sync after a re-baseline is a pure read, so the sqlite file
+# does not churn on every pipeline run.
+testthat::test_that("a re-baselined concept set row is unchanged on the next sync", {
+  setup <- csm_test_new_manifest("csm-rebaseline-idempotent")
+  manifest <- setup$manifest
+  csm_test_add_file(setup, "Legacy Twice")
+
+  row <- csm_test_get_manifest_row(manifest, "Legacy Twice")
+  disk_path <- csm_test_resolve_path(manifest, row$file_path[[1]])
+
+  conn <- DBI::dbConnect(RSQLite::SQLite(), manifest$getDbPath())
+  DBI::dbExecute(
+    conn,
+    "UPDATE concept_set_manifest SET hash = ? WHERE id = ?",
+    list(rlang::hash(readr::read_file(disk_path)), row$id[[1]])
+  )
+  DBI::dbDisconnect(conn)
+
+  suppressMessages(manifest$syncManifest(orphanAction = "warn"))
+  results <- suppressMessages(manifest$syncManifest(orphanAction = "warn"))
+
+  testthat::expect_equal(
+    results$action[results$label == "Legacy Twice"],
+    "unchanged"
+  )
 })
