@@ -62,22 +62,8 @@ ConceptSetManifest <- R6::R6Class(
       conn <- DBI::dbConnect(RSQLite::SQLite(), dbPath)
       on.exit(DBI::dbDisconnect(conn))
 
-      # Create concept set table if it doesn't exist
-      DBI::dbExecute(
-        conn,
-        "CREATE TABLE IF NOT EXISTS concept_set_manifest (
-          id INTEGER PRIMARY KEY,
-          label TEXT NOT NULL,
-          category TEXT NOT NULL,
-          tags TEXT,
-          file_path TEXT NOT NULL,
-          hash TEXT NOT NULL,
-          status TEXT DEFAULT 'active',
-          created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-          updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-          deleted_at DATETIME DEFAULT NULL
-        )"
-      )
+      manifest_create_table(conn, "concept_set_manifest")
+      manifest_register_schema_version(conn, "concept_set_manifest")
 
       # Create unique indexes scoped to active records
       DBI::dbExecute(
@@ -91,9 +77,6 @@ ConceptSetManifest <- R6::R6Class(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_filepath_active
           ON concept_set_manifest(file_path) WHERE status = 'active'"
       )
-
-      # Run schema migration to add missing columns if upgrading
-      private$migrate_schema(conn)
     },
 
     # Load active concept sets from SQLite into the in-memory manifest list
@@ -341,41 +324,6 @@ ConceptSetManifest <- R6::R6Class(
         return(sug_vocab)
       } else {
         return(NULL)
-      }
-    },
-
-    # Schema migration: add status and deleted_at columns if they don't exist
-    # TODO remove in more stable version of picard
-    migrate_schema = function(conn) {
-      # Check if status column exists
-      schema_info <- DBI::dbGetQuery(conn, "PRAGMA table_info(concept_set_manifest)")
-      col_names <- schema_info$name
-      
-      if (!("status" %in% col_names)) {
-        tryCatch({
-          DBI::dbExecute(conn, "ALTER TABLE concept_set_manifest ADD COLUMN status TEXT DEFAULT 'active'")
-          cli::cli_alert_success("Schema migration: Added 'status' column")
-        }, error = function(e) {
-          cli::cli_alert_warning("Schema migration for status column failed: {e$message}")
-        })
-      }
-      
-      if (!("deleted_at" %in% col_names)) {
-        tryCatch({
-          DBI::dbExecute(conn, "ALTER TABLE concept_set_manifest ADD COLUMN deleted_at DATETIME DEFAULT NULL")
-          cli::cli_alert_success("Schema migration: Added 'deleted_at' column")
-        }, error = function(e) {
-          cli::cli_alert_warning("Schema migration for deleted_at column failed: {e$message}")
-        })
-      }
-      
-      if (!("category" %in% col_names)) {
-        tryCatch({
-          DBI::dbExecute(conn, "ALTER TABLE concept_set_manifest ADD COLUMN category TEXT NOT NULL DEFAULT 'init'")
-          cli::cli_alert_success("Schema migration: Added 'category' column")
-        }, error = function(e) {
-          cli::cli_alert_warning("Schema migration for category column failed: {e$message}")
-        })
       }
     },
 

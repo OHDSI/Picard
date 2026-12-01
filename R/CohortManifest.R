@@ -78,7 +78,6 @@ CohortManifest <- R6::R6Class(
         dir.create(dbDir, recursive = TRUE, showWarnings = FALSE)
       }
 
-      # Check if database file already exists
       db_exists <- file.exists(dbPath)
 
       conn <- DBI::dbConnect(RSQLite::SQLite(), dbPath)
@@ -88,26 +87,8 @@ CohortManifest <- R6::R6Class(
         cli::cli_alert_info("Initializing manifest at {dbPath}.")
       }
 
-      # Create cohort table with new schema
-      DBI::dbExecute(
-        conn,
-        "CREATE TABLE IF NOT EXISTS cohort_manifest (
-          id INTEGER PRIMARY KEY,
-          label TEXT NOT NULL,
-          category TEXT NOT NULL,
-          tags TEXT,
-          file_path TEXT NOT NULL,
-          hash TEXT NOT NULL,
-          source_type TEXT NOT NULL,
-          cohort_type TEXT NOT NULL,
-          depends_on TEXT,
-          dependency_rule TEXT,
-          status TEXT DEFAULT 'active',
-          created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-          updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-          deleted_at DATETIME DEFAULT NULL
-        )"
-      )
+      manifest_create_table(conn, "cohort_manifest")
+      manifest_register_schema_version(conn, "cohort_manifest")
 
       # Create unique indexes scoped to registered records. 'stale' rows are
       # still registered (they own their label and file path until deleted),
@@ -123,11 +104,6 @@ CohortManifest <- R6::R6Class(
         indexName = "idx_filepath_active",
         column = "file_path"
       )
-
-      # suppress message since it will always exist
-      # if (db_exists) {
-      #   cli::cli_alert_warning("Manifest already exists at {dbPath}.")
-      # }
     },
 
     # Create (or widen) a unique partial index covering registered rows.
