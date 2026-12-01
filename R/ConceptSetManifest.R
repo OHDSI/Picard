@@ -726,11 +726,25 @@ ConceptSetManifest <- R6::R6Class(
     #' concept sets that a task can depend on. Used by the study pipeline (via
     #' [shouldRerunTask()]): when it changes, tasks rerun.
     #'
-    #' This is distinct from a concept set's *definition hash*
-    #' (\code{ConceptSetDef$getHash()}), which covers only the expression JSON.
-    #' Tasks also select or group concept sets by label, category, or tag, so a
-    #' change to that metadata changes the analysis even when no definition
-    #' changed.
+    #' This is distinct from a concept set's stored hash
+    #' (\code{ConceptSetDef$getHash()}), which is the byte-exact hash of the
+    #' JSON file on disk and is what the manifest \code{hash} column holds.
+    #' The per-concept-set component folded in here is a different value: a
+    #' SHA256 over the \emph{canonicalized} expression JSON, so a cosmetic
+    #' reformat of the file does not rerun tasks even though it does register
+    #' as file drift. Tasks also select or group concept sets by label,
+    #' category, or tag, so a change to that metadata changes the analysis even
+    #' when no definition changed.
+    #'
+    #' The cohort manifest reaches the same property by a different route: its
+    #' per-cohort component is the hash of the \emph{rendered SQL}, and
+    #' rendering already discards JSON whitespace and key order, so it needs no
+    #' explicit canonicalization. The asymmetry is required rather than drift —
+    #' a concept set has no renderer, so canonicalizing the expression is the
+    #' only way to get reformat-immunity. Measured: both sides are stable under
+    #' a whitespace reformat and a key reorder. Do not "align" them by making
+    #' the concept-set side hash its raw JSON; that would reintroduce spurious
+    #' task reruns.
     #'
     #' For each concept set, ordered by id, the hash combines:
     #'   \itemize{
@@ -2757,9 +2771,16 @@ ConceptSetManifest <- R6::R6Class(
           next
         }
 
-        expression_json <- c(cs_def$expression[1], "\n") |> paste(collapse = "") # make sure matches file read
-        remote_hash <- manifest_content_hash(expression_json)
-        has_changed <- !manifest_content_hash_matches(current_hash, expression_json)
+        # Hash what the write would actually produce, by performing it against
+        # a temp file, rather than simulating it by hand. The previous form
+        # appended "\n" to mimic readr::write_lines() -- correct only while
+        # that call keeps behaving exactly that way, and silently inverting the
+        # comparison if it ever stops.
+        tmp_json <- tempfile(fileext = ".json")
+        readr::write_lines(cs_def$expression[1], tmp_json)
+        remote_hash <- manifest_file_hash(tmp_json)
+        has_changed <- !manifest_file_hash_matches(current_hash, tmp_json)
+        unlink(tmp_json)
 
         if (has_changed) {
           cli::cli_alert_warning("{row_label} (ID {existing_id}): CHANGED")
@@ -2882,8 +2903,6 @@ ConceptSetManifest <- R6::R6Class(
         }
 
         expression_json <- cs_def$expression[1]
-        expression_json_file <- c(expression_json, "\n") |> paste(collapse = "")
-        new_hash <- manifest_content_hash(expression_json_file)
 
         # Overwrite the registered JSON in place. Resolve the stored path so the
         # write lands on the registered file regardless of the caller's working
@@ -2893,6 +2912,10 @@ ConceptSetManifest <- R6::R6Class(
           dir.create(dirname(json_path), recursive = TRUE)
         }
         readr::write_lines(expression_json, json_path)
+
+        # Hash the file that was just written, not a hand-built guess at its
+        # contents -- see updateAtlasCohorts() for the reasoning.
+        new_hash <- manifest_file_hash(json_path)
 
         # Update SQLite manifest
         DBI::dbExecute(

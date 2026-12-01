@@ -945,3 +945,88 @@ testthat::test_that("a re-baselined concept set row is unchanged on the next syn
     "unchanged"
   )
 })
+
+# --- #165 H6: the ATLAS round trip hashes the file it wrote -------------------
+
+# Testing: the stored hash and the file it describes cannot disagree. The four
+# ATLAS sites used to hash a hand-built guess at the write ("append \n to mimic
+# readr::write_lines()") instead of the file. That guess happened to be exact,
+# but only while write_lines() keeps behaving that way -- and a stored hash that
+# disagreed with its own file would be "corrected" by the next syncManifest(),
+# which is the churn #132 reported. Hashing after the write makes the agreement
+# structural. Capr-free so it runs everywhere.
+testthat::test_that("updateAtlasConceptSets stores a hash matching the file it wrote", {
+  setup <- csm_test_new_manifest("atlas-update-hash-after-write")
+  manifest <- setup$manifest
+  jsons <- csm_test_atlas_fixture_jsons_no_capr()
+
+  suppressMessages(manifest$importAtlasConceptSets(
+    conceptSetsLoad = data.frame(atlasId = 5104L, label = "Round Trip", category = "drug_exposure"),
+    atlasConnection = csm_test_fake_atlas_connection(list("5104" = jsons$v1))
+  ))
+
+  # The remote definition changes, so the update path writes and rehashes.
+  suppressMessages(manifest$updateAtlasConceptSets(
+    atlasConnection = csm_test_fake_atlas_connection(list("5104" = jsons$v2))
+  ))
+
+  row <- csm_test_get_manifest_row(manifest, "Round Trip")
+  disk_path <- csm_test_resolve_path(manifest, row$file_path[[1]])
+
+  testthat::expect_equal(row$hash[[1]], manifest_file_hash(disk_path))
+  testthat::expect_true(manifest_hash_is_current(row$hash[[1]]))
+})
+
+# Testing: the follow-on property that matters operationally. Because the
+# stored hash now describes the file exactly, a sync straight after an ATLAS
+# update has nothing to reconcile -- no phantom hash_updated, no sqlite churn.
+testthat::test_that("a sync right after an ATLAS update reports no drift", {
+  setup <- csm_test_new_manifest("atlas-update-then-sync")
+  manifest <- setup$manifest
+  jsons <- csm_test_atlas_fixture_jsons_no_capr()
+
+  suppressMessages(manifest$importAtlasConceptSets(
+    conceptSetsLoad = data.frame(atlasId = 5104L, label = "Sync After", category = "drug_exposure"),
+    atlasConnection = csm_test_fake_atlas_connection(list("5104" = jsons$v1))
+  ))
+  suppressMessages(manifest$updateAtlasConceptSets(
+    atlasConnection = csm_test_fake_atlas_connection(list("5104" = jsons$v2))
+  ))
+
+  results <- suppressMessages(manifest$syncManifest(orphanAction = "warn"))
+
+  testthat::expect_equal(
+    results$action[results$label == "Sync After"],
+    "unchanged"
+  )
+})
+
+# Testing: the read-only compare path agrees with the update path. checkAtlas*
+# reports hasChanged without writing anything, so it has to hash a throwaway
+# copy made by the real write call. If it disagreed with updateAtlas*, "CHANGED"
+# would be reported for definitions the update path then treats as identical.
+testthat::test_that("checkAtlasConceptSets agrees with the stored hash for an unchanged definition", {
+  setup <- csm_test_new_manifest("atlas-check-agreement")
+  manifest <- setup$manifest
+  jsons <- csm_test_atlas_fixture_jsons_no_capr()
+  conn <- csm_test_fake_atlas_connection(list("5104" = jsons$v1))
+
+  suppressMessages(manifest$importAtlasConceptSets(
+    conceptSetsLoad = data.frame(atlasId = 5104L, label = "Check Me", category = "drug_exposure"),
+    atlasConnection = conn
+  ))
+
+  # Same definition back from ATLAS: not a change.
+  res <- suppressMessages(manifest$checkAtlasConceptSets(atlasConnection = conn))
+  testthat::expect_false(res$hasChanged[res$label == "Check Me"])
+  testthat::expect_equal(
+    res$remoteHash[res$label == "Check Me"],
+    res$localHash[res$label == "Check Me"]
+  )
+
+  # A different definition is.
+  res2 <- suppressMessages(manifest$checkAtlasConceptSets(
+    atlasConnection = csm_test_fake_atlas_connection(list("5104" = jsons$v2))
+  ))
+  testthat::expect_true(res2$hasChanged[res2$label == "Check Me"])
+})

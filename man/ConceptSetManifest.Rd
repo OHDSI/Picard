@@ -275,11 +275,25 @@ Compute a deterministic hash of the manifest for task-rerun detection
 concept sets that a task can depend on. Used by the study pipeline (via
 \code{\link[=shouldRerunTask]{shouldRerunTask()}}): when it changes, tasks rerun.
 
-This is distinct from a concept set's \emph{definition hash}
-(\code{ConceptSetDef$getHash()}), which covers only the expression JSON.
-Tasks also select or group concept sets by label, category, or tag, so a
-change to that metadata changes the analysis even when no definition
-changed.
+This is distinct from a concept set's stored hash
+(\code{ConceptSetDef$getHash()}), which is the byte-exact hash of the
+JSON file on disk and is what the manifest \code{hash} column holds.
+The per-concept-set component folded in here is a different value: a
+SHA256 over the \emph{canonicalized} expression JSON, so a cosmetic
+reformat of the file does not rerun tasks even though it does register
+as file drift. Tasks also select or group concept sets by label,
+category, or tag, so a change to that metadata changes the analysis even
+when no definition changed.
+
+The cohort manifest reaches the same property by a different route: its
+per-cohort component is the hash of the \emph{rendered SQL}, and
+rendering already discards JSON whitespace and key order, so it needs no
+explicit canonicalization. The asymmetry is required rather than drift —
+a concept set has no renderer, so canonicalizing the expression is the
+only way to get reformat-immunity. Measured: both sides are stable under
+a whitespace reformat and a key reorder. Do not "align" them by making
+the concept-set side hash its raw JSON; that would reintroduce spurious
+task reruns.
 
 For each concept set, ordered by id, the hash combines:
 \itemize{

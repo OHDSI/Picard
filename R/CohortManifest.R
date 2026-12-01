@@ -4657,9 +4657,16 @@ CohortManifest <- R6::R6Class(
           next
         }
 
-        expression_json <- c(cohort_def$expression[1], "\n") |> paste(collapse = "") # make sure matches file read
-        remote_hash <- manifest_content_hash(expression_json)
-        has_changed <- !manifest_content_hash_matches(current_hash, expression_json)
+        # Hash what the write would actually produce, by performing it against
+        # a temp file, rather than simulating it by hand. The previous form
+        # appended "\n" to mimic readr::write_lines() -- correct only while
+        # that call keeps behaving exactly that way, and silently inverting the
+        # comparison if it ever stops.
+        tmp_json <- tempfile(fileext = ".json")
+        readr::write_lines(cohort_def$expression[1], tmp_json)
+        remote_hash <- manifest_file_hash(tmp_json)
+        has_changed <- !manifest_file_hash_matches(current_hash, tmp_json)
+        unlink(tmp_json)
 
         if (has_changed) {
           cli::cli_alert_warning("{row_label} (ID {existing_id}): CHANGED")
@@ -4781,9 +4788,6 @@ CohortManifest <- R6::R6Class(
           next
         }
         expression_json <- cohort_def$expression[1]
-        expression_json_file <- c(expression_json, "\n") |> paste(collapse = "") # make sure matches file read line ending
-        new_hash <- manifest_content_hash(expression_json_file)
-
 
         # Overwrite the registered JSON in place. Resolve the stored path so the
         # write lands on the registered file regardless of the caller's working
@@ -4793,6 +4797,12 @@ CohortManifest <- R6::R6Class(
           dir.create(dirname(json_path), recursive = TRUE)
         }
         readr::write_lines(expression_json, json_path) # make line ending always \\n
+
+        # Hash the file that was just written, not a hand-built guess at its
+        # contents. Self-consistent by construction: the stored hash can no
+        # longer disagree with the file it describes, so the next
+        # syncManifest() has nothing to "correct".
+        new_hash <- manifest_file_hash(json_path)
 
         #update the manifest sqlite
         DBI::dbExecute(
