@@ -1261,6 +1261,172 @@ CohortManifest <- R6::R6Class(
         cli::cli_alert_success("Updated cohort {cohortId}")
       }
       invisible(NULL)
+    },
+
+    # soft delete row in sync
+    soft_delete_row = function(rec_id, conn) {
+      DBI::dbExecute(
+        conn,
+        "UPDATE cohort_manifest SET status = 'deleted', deleted_at = CURRENT_TIMESTAMP WHERE id = ?",
+        list(rec_id)
+      )
+
+      private$.manifest <- purrr::keep(
+        private$.manifest,
+        ~ .x$getId() != rec_id
+      )
+
+      return(invisible(NULL))
+    },
+
+    flag_missing_cohort = function(rec, conn) {
+      rec_id <- rec$id
+      rec_label <- rec$label
+      result_rows <- list()
+
+      dependents <- findTransitiveDependents(private$.dbPath, rec_id, conn = conn)
+      private$soft_delete_row(rec_id = rec_id, conn = conn)
+
+      # A stored path that escapes the repo root was never portable: it was
+      # registered before add*() staged its file (#158) and only ever resolved
+      # on the machine that created it.
+      if (startsWith(as.character(rec$file_path), "..")) {
+        cli::cli_alert_warning(
+          "Missing: {rec_label} (ID {rec_id}) — marked as deleted."
+        )
+        cli::cli_bullets(c(
+          "!" = "Its registered path {.path {rec$file_path}} points outside the study repository.",
+          "i" = "That row was created before picard staged definition files, so it only ever resolved on the machine that registered it.",
+          "i" = "Re-register the definition with {.code addSqlCohort()} / {.code addCirceCohort()} to stage a copy inside {.path inputs/}."
+        ))
+      } else {
+        cli::cli_alert_warning(
+          "Missing: {rec_label} (ID {rec_id}) — marked as deleted"
+        )
+      }
+
+      resolved_row <- data.frame(
+        id = rec_id,
+        label = rec_label,
+        action = "missing_flagged",
+        stringsAsFactors = FALSE
+      )
+      result_rows[[length(result_rows) + 1L]] <- resolved_row
+
+      for (dep_id in dependents) {
+        result_rows[[length(result_rows) + 1L]] <- private$flag_missing_dependent(
+          dep_id = dep_id,
+          parent_id = rec_id,
+          conn = conn
+        )
+      }
+
+      return(result_rows)
+    },
+
+    flag_missing_dependent = function(dep_id, parent_id, conn) {
+      dep_row <- DBI::dbGetQuery(
+        conn,
+        "SELECT label FROM cohort_manifest WHERE id = ?",
+        list(dep_id)
+      )
+
+      if (nrow(dep_row) > 0) {
+        dep_label <- dep_row$label[1]
+      } else {
+        dep_label <- NA_character_
+      }
+
+      private$soft_delete_row(rec_id = dep_id, conn = conn)
+      cli::cli_alert_warning(
+        "Cascade: {dep_label} (ID {dep_id}) depends on missing cohort {parent_id} — marked as deleted"
+      )
+
+      result_row <- data.frame(
+        id = dep_id,
+        label = dep_label,
+        action = "cascade_deleted",
+        stringsAsFactors = FALSE
+      )
+
+      return(result_row)
+    },
+
+    refresh_cohort_hash = function(rec, file_path, conn) {
+      rec_id <- rec$id
+      rec_label <- rec$label
+      result_rows <- list()
+
+      tryCatch({
+        category <- rec$category
+        if (is.na(category) || nchar(category) == 0) {
+          category <- "derived"
+        }
+
+        source_type <- rec$source_type
+        if (is.na(source_type) || nchar(source_type) == 0) {
+          source_type <- "derived"
+        }
+
+        cohort_def <- CohortDef$new(
+          label = rec_label,
+          category = category,
+          sourceType = source_type,
+          tags = list(),
+          filePath = file_path
+        )
+        new_hash <- cohort_def$getFileHash()
+
+        if (new_hash != rec$hash) {
+          DBI::dbExecute(
+            conn,
+            "UPDATE cohort_manifest SET hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            list(new_hash, rec_id)
+          )
+
+          idx <- which(purrr::map_lgl(
+            private$.manifest,
+            ~ .x$getId() == rec_id
+          ))
+
+          if (length(idx) > 0) {
+            cohort_def$setId(as.integer(rec_id))
+            cohort_def$setCohortType(rec$cohort_type)
+
+            if (!is.na(rec$tags) && nzchar(rec$tags)) {
+              cohort_def$tags <- jsonlite::fromJSON(
+                rec$tags,
+                simplifyVector = FALSE
+              )
+            }
+
+            private$.manifest[[idx[1]]] <- cohort_def
+          }
+
+          cli::cli_alert_warning("Hash updated: {rec_label} (ID {rec_id})")
+          resolved_row <- data.frame(
+            id = rec_id,
+            label = rec_label,
+            action = "hash_updated",
+            stringsAsFactors = FALSE
+          )
+          result_rows[[length(result_rows) + 1L]] <- resolved_row
+
+          private$cascade_stale_downstream(rec_id, conn = conn)
+        } else {
+          resolved_row <- data.frame(
+            id = rec_id,
+            label = rec_label,
+            action = "unchanged",
+            stringsAsFactors = FALSE
+          )
+          result_rows[[length(result_rows) + 1L]] <- resolved_row
+        }
+      }, error = function(e) {
+        cli::cli_alert_danger("Error checking {rec_label}: {e$message}")
+      })
+
+      return(result_rows)
     }
   ),
 
@@ -5244,9 +5410,10 @@ CohortManifest <- R6::R6Class(
       # independent of which path convention a row was written with. Resolving a
       # path never changes file contents, so this cannot affect a hash.
       if (nrow(db_records) > 0) {
-        db_resolved <- vapply(db_records$file_path,
-               function(p) as.character(private$resolve_path(p)),
-               character(1))
+        db_resolved <- purrr::map_chr(
+          db_records$file_path,
+          ~ as.character(private$resolve_path(.x))
+        )
       } else {
         db_resolved <- character(0)
       }
@@ -5290,62 +5457,16 @@ CohortManifest <- R6::R6Class(
       DBI::dbWithTransaction(conn, {
         for (i in seq_len(nrow(db_records))) {
           rec        <- db_records[i, ]
-          rec_id     <- rec$id
-          rec_label  <- rec$label
           rec_status <- rec$status
           file_path  <- db_resolved[i]
 
           if (rec_status %in% c("active", "stale") && !fs::file_exists(file_path)) {
             # File has gone missing — soft-delete, along with any derived
             # dependents (without their parent they can never generate)
-            dependents <- findTransitiveDependents(private$.dbPath, rec_id, conn = conn)
-
-            DBI::dbExecute(
-              conn,
-              "UPDATE cohort_manifest SET status = 'deleted', deleted_at = CURRENT_TIMESTAMP WHERE id = ?",
-              list(rec_id)
+            result_rows <- c(
+              result_rows,
+              private$flag_missing_cohort(rec = rec, conn = conn)
             )
-            # Remove from in-memory list
-            private$.manifest <- Filter(function(c) c$getId() != rec_id, private$.manifest)
-
-            # A stored path that escapes the repo root was never portable: it was
-            # registered before add*() staged its file (#158) and only ever
-            # resolved on the machine that created it. Say so, rather than
-            # reporting it the same way as a genuinely deleted file.
-            if (startsWith(as.character(rec$file_path), "..")) {
-              cli::cli_alert_warning(c(
-                "Missing: {rec_label} (ID {rec_id}) — marked as deleted."
-              ))
-              cli::cli_bullets(c(
-                "!" = "Its registered path {.path {rec$file_path}} points outside the study repository.",
-                "i" = "That row was created before picard staged definition files, so it only ever resolved on the machine that registered it.",
-                "i" = "Re-register the definition with {.code addSqlCohort()} / {.code addCirceCohort()} to stage a copy inside {.path inputs/}."
-              ))
-            } else {
-              cli::cli_alert_warning("Missing: {rec_label} (ID {rec_id}) — marked as deleted")
-            }
-            result_rows[[length(result_rows) + 1L]] <- data.frame(
-              id = rec_id, label = rec_label, action = "missing_flagged", stringsAsFactors = FALSE
-            )
-
-            for (dep_id in dependents) {
-              dep_row <- DBI::dbGetQuery(
-                conn,
-                "SELECT label FROM cohort_manifest WHERE id = ?",
-                list(dep_id)
-              )
-              dep_label <- if (nrow(dep_row) > 0) dep_row$label[1] else NA_character_
-              DBI::dbExecute(
-                conn,
-                "UPDATE cohort_manifest SET status = 'deleted', deleted_at = CURRENT_TIMESTAMP WHERE id = ?",
-                list(dep_id)
-              )
-              private$.manifest <- Filter(function(c) c$getId() != dep_id, private$.manifest)
-              cli::cli_alert_warning("Cascade: {dep_label} (ID {dep_id}) depends on missing cohort {rec_id} — marked as deleted")
-              result_rows[[length(result_rows) + 1L]] <- data.frame(
-                id = dep_id, label = dep_label, action = "cascade_deleted", stringsAsFactors = FALSE
-              )
-            }
             next
           }
 
@@ -5353,54 +5474,10 @@ CohortManifest <- R6::R6Class(
             next  # Already deleted/purged record with missing file — skip
           }
 
-          # Recompute hash and compare
-          tryCatch({
-            tmp_def <- CohortDef$new(
-              label = rec_label,
-              category = if (!is.na(rec$category) && nchar(rec$category) > 0) rec$category else "derived",
-              sourceType = if (!is.na(rec$source_type) && nchar(rec$source_type) > 0) rec$source_type else "derived",
-              tags = list(),
-              filePath = file_path
-            )
-            new_hash <- tmp_def$getFileHash()
-
-            if (new_hash != rec$hash) {
-              DBI::dbExecute(
-                conn,
-                "UPDATE cohort_manifest SET hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                list(new_hash, rec_id)
-              )
-              # Update in-memory entry if present
-              # One search. The previous version walked the list to find the
-              # match and then recomputed the index with which(sapply(...)).
-              idx <- which(vapply(
-                private$.manifest,
-                function(cd) cd$getId() == rec_id,
-                logical(1)
-              ))
-              if (length(idx) > 0) {
-                tmp_def$setId(as.integer(rec_id))
-                tmp_def$setCohortType(rec$cohort_type)
-                if (!is.na(rec$tags) && nzchar(rec$tags)) {
-                  tmp_def$tags <- jsonlite::fromJSON(rec$tags, simplifyVector = FALSE)
-                }
-                private$.manifest[[idx[1]]] <- tmp_def
-              }
-              cli::cli_alert_warning("Hash updated: {rec_label} (ID {rec_id})")
-              result_rows[[length(result_rows) + 1L]] <- data.frame(
-                id = rec_id, label = rec_label, action = "hash_updated", stringsAsFactors = FALSE
-              )
-
-              # Cascade stale to all derived cohorts that depend on this one
-              private$cascade_stale_downstream(rec_id, conn = conn)
-            } else {
-              result_rows[[length(result_rows) + 1L]] <- data.frame(
-                id = rec_id, label = rec_label, action = "unchanged", stringsAsFactors = FALSE
-              )
-            }
-          }, error = function(e) {
-            cli::cli_alert_danger("Error checking {rec_label}: {e$message}")
-          })
+          result_rows <- c(
+            result_rows,
+            private$refresh_cohort_hash(rec = rec, file_path = file_path, conn = conn)
+          )
         }
       })
       sync_failed <- FALSE

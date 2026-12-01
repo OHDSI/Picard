@@ -619,6 +619,102 @@ ConceptSetManifest <- R6::R6Class(
         cli::cli_alert_success("Updated concept set {conceptSetId}")
       }
       invisible(NULL)
+    },
+
+    soft_delete_row = function(rec_id, conn) {
+      DBI::dbExecute(
+        conn,
+        "UPDATE concept_set_manifest SET status = 'deleted', deleted_at = CURRENT_TIMESTAMP WHERE id = ?",
+        list(rec_id)
+      )
+
+      private$.manifest <- purrr::keep(
+        private$.manifest,
+        ~ .x$getId() != rec_id
+      )
+
+      return(invisible(NULL))
+    },
+
+    flag_missing_concept_set = function(rec, conn) {
+      rec_id <- rec$id
+      rec_label <- rec$label
+
+      private$soft_delete_row(rec_id = rec_id, conn = conn)
+      cli::cli_alert_warning("Missing: {rec_label} (ID {rec_id}) — soft-deleted")
+
+      result_row <- data.frame(
+        id = rec_id,
+        label = rec_label,
+        action = "missing_flagged",
+        stringsAsFactors = FALSE
+      )
+      result_rows <- list(result_row)
+
+      return(result_rows)
+    },
+
+    refresh_concept_set_hash = function(rec, file_path, conn) {
+      rec_id <- rec$id
+      rec_label <- rec$label
+      result_rows <- list()
+
+      tryCatch({
+        concept_set_def <- ConceptSetDef$new(
+          label = rec_label,
+          category = rec$category,
+          tags = list(),
+          filePath = file_path
+        )
+        new_hash <- concept_set_def$getHash()
+
+        if (new_hash != rec$hash) {
+          DBI::dbExecute(
+            conn,
+            "UPDATE concept_set_manifest SET hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            list(new_hash, rec_id)
+          )
+
+          idx <- which(purrr::map_lgl(
+            private$.manifest,
+            ~ .x$getId() == rec_id
+          ))
+
+          if (length(idx) > 0) {
+            concept_set_def$setId(as.integer(rec_id))
+
+            if (!is.na(rec$tags) && nzchar(rec$tags)) {
+              concept_set_def$tags <- jsonlite::fromJSON(
+                rec$tags,
+                simplifyVector = FALSE
+              )
+            }
+
+            private$.manifest[[idx[1]]] <- concept_set_def
+          }
+
+          cli::cli_alert_warning("Hash updated: {rec_label} (ID {rec_id})")
+          resolved_row <- data.frame(
+            id = rec_id,
+            label = rec_label,
+            action = "hash_updated",
+            stringsAsFactors = FALSE
+          )
+          result_rows[[length(result_rows) + 1L]] <- resolved_row
+        } else {
+          resolved_row <- data.frame(
+            id = rec_id,
+            label = rec_label,
+            action = "unchanged",
+            stringsAsFactors = FALSE
+          )
+          result_rows[[length(result_rows) + 1L]] <- resolved_row
+        }
+      }, error = function(e) {
+        cli::cli_alert_danger("Error checking {rec_label}: {e$message}")
+      })
+
+      return(result_rows)
     }
   ),
 
@@ -2984,9 +3080,10 @@ ConceptSetManifest <- R6::R6Class(
       # Resolved-absolute form of every stored path, so disk/DB comparisons are
       # independent of which path convention a row was written with.
       if (nrow(db_records) > 0) {
-        db_resolved <- vapply(db_records$file_path,
-               function(p) as.character(private$resolve_file_path(p)),
-               character(1))
+        db_resolved <- purrr::map_chr(
+          db_records$file_path,
+          ~ as.character(private$resolve_file_path(.x))
+        )
       } else {
         db_resolved <- character(0)
       }
@@ -3018,23 +3115,13 @@ ConceptSetManifest <- R6::R6Class(
       DBI::dbWithTransaction(conn, {
         for (i in seq_len(nrow(db_records))) {
           rec        <- db_records[i, ]
-          rec_id     <- rec$id
-          rec_label  <- rec$label
           rec_status <- rec$status
           file_path  <- db_resolved[i]
 
           if (rec_status == "active" && !fs::file_exists(file_path)) {
-            # File has gone missing — soft-delete
-            DBI::dbExecute(
-              conn,
-              "UPDATE concept_set_manifest SET status = 'deleted', deleted_at = CURRENT_TIMESTAMP WHERE id = ?",
-              list(rec_id)
-            )
-            # Remove from in-memory list
-            private$.manifest <- Filter(function(cs) cs$getId() != rec_id, private$.manifest)
-            cli::cli_alert_warning("Missing: {rec_label} (ID {rec_id}) — soft-deleted")
-            result_rows[[length(result_rows) + 1L]] <- data.frame(
-              id = rec_id, label = rec_label, action = "missing_flagged", stringsAsFactors = FALSE
+            result_rows <- c(
+              result_rows,
+              private$flag_missing_concept_set(rec = rec, conn = conn)
             )
             next
           }
@@ -3043,42 +3130,14 @@ ConceptSetManifest <- R6::R6Class(
             next  # already deleted/purged record with missing file — skip
           }
 
-          # Recompute hash and compare
-          tryCatch({
-            tmp_def <- ConceptSetDef$new(label = rec_label, category = rec$category, tags = list(), filePath = file_path)
-            new_hash <- tmp_def$getHash()
-
-            if (new_hash != rec$hash) {
-              DBI::dbExecute(
-                conn,
-                "UPDATE concept_set_manifest SET hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                list(new_hash, rec_id)
-              )
-              # Update in-memory entry if present
-              idx <- which(vapply(private$.manifest, function(cs) cs$getId() == rec_id, logical(1)))
-
-              if (length(idx) > 0) {
-                tmp_def$setId(as.integer(rec_id))
-
-                if (!is.na(rec$tags) && rec$tags != "") {
-                  tmp_def$tags <- jsonlite::fromJSON(rec$tags, simplifyVector = FALSE)
-                }
-
-                private$.manifest[[idx]] <- tmp_def
-              }
-
-              cli::cli_alert_warning("Hash updated: {rec_label} (ID {rec_id})")
-              result_rows[[length(result_rows) + 1L]] <- data.frame(
-                id = rec_id, label = rec_label, action = "hash_updated", stringsAsFactors = FALSE
-              )
-            } else {
-              result_rows[[length(result_rows) + 1L]] <- data.frame(
-                id = rec_id, label = rec_label, action = "unchanged", stringsAsFactors = FALSE
-              )
-            }
-          }, error = function(e) {
-            cli::cli_alert_danger("Error checking {rec_label}: {e$message}")
-          })
+          result_rows <- c(
+            result_rows,
+            private$refresh_concept_set_hash(
+              rec = rec,
+              file_path = file_path,
+              conn = conn
+            )
+          )
         }
       })
       sync_failed <- FALSE
