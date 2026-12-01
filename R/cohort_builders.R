@@ -409,13 +409,34 @@ evaluate_cohort_skip_status <- function(
     }
   }
 
+  # Was this cohort's SQL re-rendered rather than re-edited?
+  #
+  # Three facts are already in hand, and together they identify a renderer
+  # change without storing anything new: a checksum exists for this database
+  # (so the cohort has been generated here before), it no longer matches, and
+  # the manifest row is `active` rather than `stale` -- meaning no file edit
+  # ever reached it, because an edit would have moved the `hash` column and
+  # cascaded staleness through syncManifest().
+  #
+  # Leaf cohorts only. A derived cohort's checksum also moves when a parent
+  # does, which `dependency_status` already explains.
+  #
+  # This inference is only trustworthy because the sha256 transition compares a
+  # pre-transition checksum in its own format (see manifest_hash.R). Before
+  # that, picard's own format change produced exactly this signature.
+  renderer_suspected <- !should_skip &&
+    length(parent_ids) == 0 &&
+    !is.null(stored_hash) &&
+    !isTRUE(is_stale)
+
   skip_status <- list(
     should_skip = should_skip, 
     dependency_status = dependency_status,
     stored_hash = stored_hash, 
     is_stale = is_stale,
     parent_ids = parent_ids, 
-    depends_on_str = depends_on_str
+    depends_on_str = depends_on_str,
+    renderer_suspected = renderer_suspected
   )
   return(skip_status)
 }

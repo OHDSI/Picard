@@ -5824,6 +5824,10 @@ CohortManifest <- R6::R6Class(
       # Cache for storing hashes of each cohort (used for computing dependency hashes)
       cohort_hashes <- list()
 
+      # Leaf cohorts whose SQL changed with no edit to their definition file --
+      # the signature of a renderer upgrade. Summarized once after the loop.
+      n_renderer_suspected <- 0L
+
       # Open SQLite connection once for dependency lookups inside the loop
       sqlite_conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(sqlite_conn), add = TRUE)
@@ -5863,6 +5867,10 @@ CohortManifest <- R6::R6Class(
           cohort_hashes = cohort_hashes,
           dbPath = private$.dbPath
         )
+        if (isTRUE(skip_info$renderer_suspected)) {
+          n_renderer_suspected <- n_renderer_suspected + 1L
+        }
+
         # resolve if should skip
         if (skip_info$should_skip) {
           cli::cli_alert_info("Skipping cohort {cohort_id}: {cohort_label} ({cohort_type})")
@@ -5941,10 +5949,25 @@ CohortManifest <- R6::R6Class(
           break
         }
       }
-      # Step 3: report result 
+      # Step 3: report result
+      # Explain a mass rebuild before reporting it. Regenerating every cohort
+      # with no definition file edited is correct when the renderer changed --
+      # the SQL really is different -- but it is indistinguishable from
+      # corruption unless picard says so, and the analyst's first move is
+      # otherwise to search git for a diff that does not exist.
+      if (n_renderer_suspected > 0) {
+        cli::cli_alert_info(c(
+          "{n_renderer_suspected} cohort{?s} regenerated with no change to {?its/their} definition file."
+        ))
+        cli::cli_bullets(c(
+          i = "The rendered SQL changed, which usually means the renderer was upgraded.",
+          i = "Now: {.val {.getRendererVersions()}}."
+        ))
+      }
+
       res <- report_cohort_results(results_df)
       print(res)
-      invisible(res)
+      return(invisible(res))
         
     },
 

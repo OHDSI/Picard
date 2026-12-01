@@ -1,10 +1,11 @@
 # Picard — Manifest Classes: Decisions and Findings
 
-**Reviewed:** 2026-11-17 · **Revised:** 2026-12-01
-**Against:** `ml_manifest_work` @ `8b71360`
+**Reviewed:** 2026-11-17 · **Revised:** 2026-12-01 (hash layer closed)
+**Against:** `ml_manifest_work` @ `0efc036`
 **Code read:** `R/CohortManifest.R`, `R/ConceptSetManifest.R`, `R/CohortDef.R`,
-`R/ConceptSetDef.R`, `R/manifest_helpers.R`, `R/cohort_builders.R`,
-`R/migrateCohortManifest.R`, `R/migrateConceptSetManifest.R`, `R/WebApi.R`
+`R/ConceptSetDef.R`, `R/manifest_helpers.R`, `R/manifest_hash.R`,
+`R/manifest_legacy.R`, `R/cohort_builders.R`, `R/WebApi.R`
+(`R/migrateCohortManifest.R` and `R/migrateConceptSetManifest.R` were retired by #157)
 **Related:** `review_pipeline_execution.md` (the execution track — its **D11** settles #163
 and its **D12** settles #162, both of which sit in the Manifest Updates milestone)
 
@@ -23,7 +24,8 @@ Three parts.
   input builders and the #163 decision (§6, §6.1), and Katy's review input (§7).
 - **Part III — completed.** The record of work already landed, kept for the reasoning
   rather than the status: #173 (§6.2), #167 (§6.3), #121 (§6.4), #166 (§6.5), the
-  withdrawn H7 finding (§5.1), and the original F1–F8 / H1–H8 disposition.
+  hash layer and schema baseline (§5.2, #157 + #165), the withdrawn H7 and H5 findings
+  and the demoted H6 (§5.1), and the original F1–F8 / H1–H8 disposition.
 
 Section numbers are stable — they are cited throughout and in commit messages, so
 completed sections keep their original numbers even though they now sit at the back.
@@ -38,12 +40,17 @@ Decision records are **M1–M12**, in Part II.
 **0.0.9 is closed.** Every issue in the milestone is done: #158, #69, #173, #139, #121,
 #166, #167. Nothing in that milestone is open.
 
+**The gate is closed.** #157 and #165 are both done — the v0 schema baseline, the
+migration runner, the single hash producer, and the hash-format transition. Everything
+that was waiting on them is now unblocked. §5.2.
+
 | | |
 |---|---|
-| **Next real work** | **#157 + #165 H1/H3 — the gate.** H4 key canonicalization and H8 schema centralization are done. The remaining work is the v0 schema baseline and an explicit, separately versioned hash-format transition; this unblocks #159, #160, #161 and #144. |
+| **Next real work** | **#159** (path-resolution split), then **#161** → **#160**. Nothing in that chain needs a decision from anybody |
 | **Strategic blocker** | **#163** — how input builder scripts are sourced. Three open questions, Katy objecting on one. Do not implement around it — §6.1 |
 | **Blocking the execution track** | **#144** — exec D11's builder-loop collapse and D13.8b both wait on it. Three of four questions still open |
 | **Open review input** | Katy objects to exec D11's verify mode (#163); #176 is further input on #163(a). §7 |
+| **Newly surfaced, unfiled** | **Renderer provenance for stored checksums** — the surviving half of H2. A CirceR upgrade regenerates every cohort and reruns every task, correctly, with no recorded cause. §5 |
 
 ---
 
@@ -53,16 +60,14 @@ Decision records are **M1–M12**, in Part II.
 
 | # | What | Note |
 |---|---|---|
-| **#157 + #165 H1/H3** | Establish the v0 schema baseline and complete the explicit SHA-256 hash-format transition; retire both `migrate*.R` converters | **The remaining gate.** Keep `picard_manifest_hash_version` separate from the schema version. Re-baseline persisted file hashes from exact bytes without treating unchanged definitions as edits; disclose the task-cache change from new SQL hashes. H4 and H8 are complete. |
+| **#159** | split `resolve_stored_path()` / `resolve_input_path()`, drop legacy tier 3, retire `normalize_manifest_paths()` | Was gated on #157's stamp, which now exists. First in the chain |
 | **#168** (contained half) | hoist the atlasId index out of the `importAtlasCohorts()` loop | The structural fix — promoting `atlasId` to an indexed column — should ride #144's schema event rather than a standalone `ALTER TABLE` |
 
-### After the gate
+### After #159
 
 | # | What | Blocked by |
 |---|---|---|
-| **#159** | split `resolve_stored_path()` / `resolve_input_path()`, drop legacy tier 3, retire `normalize_manifest_paths()` | #157's stamp |
-| **#165** H5/H6 | unify the two concept-set definition hashes; hash-after-write in the four ATLAS sites | #157's stamp (H5 only) |
-| **#161** | align the two classes, parity test with an intentional-deviation allowlist | #159 |
+| **#161** | align the two classes, parity test with an intentional-deviation allowlist | #159. ⚠️ **The per-item definition hash must go in the allowlist** — the cohort side hashes rendered SQL, the concept-set side canonicalized JSON, and that asymmetry is required rather than drift. It has now been refiled twice (as H5, and as H7 before it); without the allowlist entry a third audit will refile it. §5.1 |
 | **#177** | `deleteConceptSet()` leaves `.manifest` stale with no way to reload; both deletes report success after a failed UPDATE | #161 for two of three parts. **The third is independent and safe**: the file is deleted *before* the status UPDATE, so a failure leaves the file gone and the row active |
 | **#160** | cohort-type registry | #161. ⚠️ Carries a data-loss trap — see *Open decisions*. Last for a reason: #157, #159 and #161 all rewrite the code it sits on, and its unknown-type handling reuses the "manifest must always open" guarantee #157 establishes, so doing it alongside means refactoring the same code twice |
 
@@ -88,18 +93,17 @@ failure surfaces several calls later.
 ```
  0.0.9  ──  CLOSED  (#158, #69, #173, #139, #121, #166, #167)
               │
- Gate  ───────┴── #157 + #165 H1/H3              <- everything below waits on this
+ Gate  ──  CLOSED  (#157 + #165 — schema baseline, migration runner, hash layer)
+              │
+ Next  ───────┼── #144  (settle the open questions; unblocks exec D11 + D13.8b)
+              └── #159
                     │
- Next  ─────────────┼── #144  (settle the open questions; unblocks exec D11 + D13.8b)
-                    └── #159
-                          │
- Then  ────────────────────┴── #161 ── #160
-                               #165 H2/H5/H6
-                               #177
-                               #168
+ Then  ──────────────┴── #161 ── #160
+                         #177
 ```
 
-Independent of the graph entirely: #168's loop-hoisting half.
+Independent of the graph entirely: #168's loop-hoisting half, and the unfiled renderer-
+provenance item (§5).
 
 ---
 
@@ -114,8 +118,7 @@ These block code. Everything in *The work remaining* above is independent of the
 | **#144** — three questions | ~~scalar vs. array~~ answered: a list (Katy, §7). Still open: whether concept sets get both fields; whether a `databaseId` change is definition or metadata; `displayName` uniqueness |
 | **#144** — `databaseId` meaning | picard already uses the name for two things (`databaseName` value vs. config-block name). Recommend **config block name**, which needs `configBlock` plumbed onto `ExecutionSettings` |
 | **#144 vs #153** | `databaseId` should ultimately be a foreign key into #153's Database class. Either accept that #144 ships a field #153 reshapes, or pull #153 forward |
-| **#157** — stamp mechanism | `PRAGMA user_version` to branch on plus a `picard_meta` row for provenance is the recommendation |
-| **#165 H2** | Is `.fileHash == .sqlHash` for `.sql` cohorts intended collapse or accident? A decision, not code |
+| **Renderer provenance** (unfiled) | Where does the provenance of a stored checksum live — a `picard_meta` row, a column on the `<cohortTable>_checksum` table, or folded into the hashed payload? Couples to #153, since the checksum table is per-database state. §5 |
 | ⚠️ **#160** — unknown types | Must a manifest open when it references a `cohort_type` whose package is absent? **Not only about opening.** Items 4–10 of the layout table move to an extension package, and all seven render into `derived/`, which core still globs because `custom_derived` lives there. An absent extension drops them from the row side while the disk side keeps listing their folder, so their files become orphans — reported under `orphanAction = "warn"`, **deleted** under `"remove"`. Verified by simulation. **Rule: an undeclared `cohort_type` must put its folder out of scope, never make its files orphans.** §6.5 |
 
 ---
@@ -124,7 +127,7 @@ These block code. Everything in *The work remaining* above is independent of the
 
 | | |
 |---|---|
-| **Capr-gated fixtures** | 37 of the suite's 39 skips are Capr-gated, and eight call sites in `test-ConceptSetManifest-management.R` still use the Capr fixture. Concept-set behaviour tested only through it is untested wherever Capr is absent — which, with no CI running tests, means everywhere but a developer's machine. Hit directly during #121: the concept-set half of a lockstep fix silently skipped. `csm_test_atlas_fixture_jsons_no_capr()` is the pattern to prefer |
+| **Capr-gated fixtures** | 37 of the suite's 39 skips are Capr-gated, and eight call sites in `test-ConceptSetManifest-management.R` still use the Capr fixture. Concept-set behaviour tested only through it is untested wherever Capr is absent — which, with no CI running tests, means everywhere but a developer's machine. **Hit twice now.** During #121 the concept-set half of a lockstep fix silently skipped. During #165 three of the six test assertions pinned to the old hash producer sat inside Capr-gated tests, so they could not fail on any machine without Capr — the hash-format change would have shipped with those assertions silently un-run. `csm_test_atlas_fixture_jsons_no_capr()` is the pattern to prefer; the #165 tests use it throughout |
 | **Inline `if`/`else` assignments** | ~10 outside the manifest classes: `renv.R:132`, `make.R:761`/`:944`, `validation.R:757`/`:860`/`:929`, `cohort_builders.R:37-38`, `secrets.R:60`, `execute.R:368`. Same CLAUDE.md violation already cleaned up in the manifests |
 | **`deparse(body(...))` assertions** | `test-renv.R:103` — a source-text assertion rather than a behavioural one. The two in the manifest tests came in with PR #175 and were removed; this one predates it, so the pattern was already in the codebase |
 
@@ -218,11 +221,13 @@ Two partial unique indexes on `label` and `file_path`, scoped `WHERE status IN
 when the stored definition differs — how older `status='active'`-only indexes widen. It
 degrades to a warning rather than an abort if widening would violate uniqueness.
 
-> **There is no in-place `ALTER TABLE` path in this class.** Schema evolution rests on
-> `CREATE TABLE IF NOT EXISTS` plus the one-shot `migrateCohortManifest()`, which drops and
-> rebuilds and refuses to run twice. `IF NOT EXISTS` keys on the table *name* only — SQLite
-> never compares the column list — so editing the `CREATE TABLE` changes new manifests only.
-> **This is #157**, and it is the gate for #144.
+> **Schema evolution now runs through `R/manifest_legacy.R`** (#157, §5.2): a versioned
+> schema registry, a `picard_meta` version stamp, column-based detection for unstamped
+> databases, and a migration runner that applies each step with its version bump in one
+> transaction. This replaced `CREATE TABLE IF NOT EXISTS` plus the one-shot
+> `migrateCohortManifest()`, which dropped and rebuilt and refused to run twice — and
+> which could not see a stale column list at all, because `IF NOT EXISTS` keys on the
+> table *name* only. #144's new fields are the first migration to register here.
 
 ### Status lifecycle
 
@@ -364,7 +369,8 @@ Only **one** of its three tiers is legacy:
 | 3 | manifest-folder-relative (`json/x.json`) | **pre-v1 only** |
 
 #158 landed the guard that makes every *new* row tier 2 by construction (a staged path
-cannot escape the repo). #157's stamp is what makes tier 3 safe to delete. Then:
+cannot escape the repo). #157's stamp — now in place — is what makes tier 3 safe to
+delete, so #159 is unblocked. Then:
 `resolve_stored_path()` / `resolve_input_path()`, `validate_filepath_unique()` becomes raw
 string comparison, the `file_path` unique index becomes sound rather than decorative, and
 `normalize_manifest_paths()` (`:806`) plus its two exported wrappers retire.
@@ -381,29 +387,87 @@ Three distinct hashes. Get them straight before touching the schema.
 | Hash | Over what | Stored | Used for |
 |---|---|---|---|
 | `manifest.hash` column | raw file bytes | sqlite row | `syncManifest()` drift detection |
-| `CohortDef$getSqlHash()` | **rendered SQL** | memory only | DBMS checksum → skip/regenerate |
-| `getManifestHash()` (`:1194`) | id, label, category, tags, cohort_type, source_type, depends_on, dependency_rule, + each `getSqlHash()`, ordered by id | nowhere | `shouldRerunTask()` → task rerun |
+| `CohortDef$getSqlHash()` | **rendered SQL**, line endings normalized | per-database `<cohortTable>_checksum` | skip/regenerate a cohort |
+| `getManifestHash()` (`:1499`) | id, label, category, tags, cohort_type, source_type, depends_on, dependency_rule, + each `getSqlHash()`, ordered by id | `exec/logs/task_run_history.csv` | `shouldRerunTask()` → task rerun |
 
 Two deliberate properties of `getManifestHash()`: `file_path` is **excluded** (path
 normalization must not force reruns — which is also why M5 declines to rename files), and
-JSON columns are canonicalized via `manifest_canonical_json()` (`:374`).
+JSON columns are canonicalized via `manifest_canonical_json()`
+(`manifest_helpers.R:450`), which as of #165 sorts object keys recursively as well as
+normalizing whitespace — array order stays significant.
 
 **Consequence for #144:** a field that can change the analysis must enter
 `getManifestHash()`, or editing it will silently fail to rerun tasks. Both new fields
-qualify. And both must enter `list_tags_in_row()`'s reserved list (`:2029`) or they become
+qualify. And both must enter `list_tags_in_row()`'s reserved list
+(`manifest_helpers.R:2202`) or they become
 *tags* — and then get hashed twice.
 
 Note the hash stays global, so a change to a cohort gated to `db_a` will also rerun `db_b`'s
-tasks. Conservative and acceptable; call it out in NEWS.
+tasks. Conservative and acceptable; called out in NEWS.
 
-The eight defects in this layer are **H1–H8** in the table above. H1 is a behavior issue:
-`getSqlHash()` documents normalized line endings but currently hashes rendered SQL without
-an explicit normalization step. Normalize CRLF and lone CR to LF before hashing, while
-keeping source-file hashes byte-sensitive. H3 is broader than correcting the old MD5
-documentation: use `digest::digest()` with explicit SHA-256 for file and definition hashes
-so their format is not coupled to `rlang`'s implementation. Re-baseline stored file hashes
-from exact bytes without cascading staleness for unchanged definitions. H4 key ordering and
-H8 DDL centralization are complete.
+The eight defects in this layer were **H1–H8**. All are now closed — H1/H3/H4/H8 by
+implementation, H5 and H7 withdrawn as wrong, H6 demoted to a cleanup and done, H2
+dissolved. §5.2 has the record. The rest of this section describes the layer as it now is.
+
+### One producer
+
+Every hash picard persists comes from `R/manifest_hash.R`. Nothing else calls a hash
+function — the point being that the `hash` column has several writers (the `add*()` paths,
+the ATLAS refresh paths, `syncManifest()`'s reconciler) and a value written by one is
+compared against a value written by another, so their agreement has to be structural
+rather than a convention that holds until someone adds a call site.
+
+| Producer | Over what | Normalized? |
+|---|---|---|
+| `manifest_file_hash(path)` | the file's raw bytes, read binary | no — byte-exact, so drift detection sees a CRLF rewrite |
+| `manifest_sql_hash(sql)` | rendered SQL, domain-tagged `"sql"` | yes — CRLF and lone CR to LF |
+| `manifest_content_hash(text, domain)` | an in-memory string | no |
+
+Two things in there are load-bearing. `digest::digest(..., serialize = FALSE)`, because the
+default hashes R's *serialization* of the string rather than the string, which would
+re-couple the value to a serialization version. And `digest(file = path)` for the column,
+so the value cannot shift with the encoding a `readr::read_file()` string carries — which
+also makes a picard file hash reproducible by `sha256sum`, the first time anything outside
+R could verify one.
+
+### Self-describing values, not a stamp
+
+Hashes are stored prefixed (`sha256:<hex>`). An unprefixed value is pre-transition
+`rlang::hash()`. This was chosen over a `picard_meta` hash-version row because picard
+persists hashes to three places and controls the metadata of only one: the manifest sqlite
+has a row to stamp, but `exec/logs/task_run_history.csv` and the per-database
+`<cohortTable>_checksum` table do not. A value that declares its own format needs no side
+table.
+
+The payoff is the `*_matches()` family: a legacy stored value is re-derived *the legacy
+way* and compared, so an unchanged definition is recognized rather than assumed stale.
+`syncManifest()` therefore has three outcomes instead of two — unchanged, `hash_updated`
+(real drift, cascades), and `hash_rebaselined` (format only: rewrite the value, cascade
+nothing, report separately). `manifest_hash_legacy_content()` is the retained legacy
+producer; delete it one release after the transition.
+
+### What an upgrade costs
+
+Spared: circe and sql cohort regeneration, and any staleness cascade. Paid once: derived
+cohorts regenerate, because a dependency hash is computed over its parents' hashes plus
+its own SQL hash, so recognizing a legacy value would mean maintaining a parallel legacy
+hash tree through `generateCohorts()`; and every task reruns, because `getManifestHash()`
+is an aggregate and cannot be compared across formats. Note the re-baseline itself
+contributes nothing to the task rerun — `getManifestHash()` does not read the `hash`
+column.
+
+### ⚠️ Unfiled: the renderer is invisible
+
+The surviving half of H2. For a JSON cohort `getSqlHash()` hashes CirceR's output, so it
+tracks the **renderer**, not just the file. A CirceR upgrade that changes generated SQL
+moves every cohort's hash with no file change — regenerating every cohort on every
+database and rerunning every task. That is correct; the SQL really did change. But there
+is no reference to `CirceR` or `utils::packageVersion()` anywhere in `R/taskTracking.R` or
+`R/cohort_builders.R`, so the cause is unattributable after the fact.
+
+Same shape as the problem the prefix format solved: a stored value whose provenance is not
+recorded. Same shape of fix — record the renderer version alongside the checksum, or fold
+it into the hashed payload. Needs the placement decision in *Open decisions* first.
 
 ---
 
@@ -1226,7 +1290,15 @@ effect of an upgrade.
 
 ---
 
-## 5.1 ATLAS JSON canonicalization — H7 withdrawn
+## 5.1 The three findings that did not survive measurement — H7, H5, H6
+
+Three of the eight H findings were established by comparing code shapes rather than by
+following a call path to a measurement. All three were wrong or overstated: **H7 and H5
+were withdrawn, H6 demoted.** Recorded here rather than deleted, because each was acted on
+or planned for before being checked, and because two of them are the *same* mistake about
+the *same* asymmetry.
+
+### H7 — withdrawn
 
 **H7 as filed was wrong**, and the error was repeated through §5 and the issue map of this
 document and in #165. Recording it here rather than quietly deleting it, because the wrong
@@ -1278,19 +1350,157 @@ Two details that matter: it is applied **per-slot** in `formatCohortExpression()
 `lapply`) so the deliberate circe slot order survives, and it leaves **unnamed lists**
 alone, since a JSON array's order is meaning and `items` is one.
 
-**This does not rewrite existing manifest file hashes** on its own: canonicalization is
-applied when an ATLAS definition is fetched and written. H4 canonicalizes JSON while
-computing aggregate manifest hashes, so its effect is on task-cache inputs when object-key
-order differs, not on the persisted per-file hash column. H1/H3 also have distinct effects:
-H1 changes rendered-SQL task-cache inputs; H3 changes persisted file-hash values and must
-be re-baselined without treating unchanged files as definition edits.
+**This did not rewrite existing manifest file hashes** on its own: canonicalization is
+applied when an ATLAS definition is fetched and written, so it affects task-cache inputs
+rather than the persisted per-file hash column.
 
-### Lesson for the rest of this audit
+### H5 — withdrawn, and it is H7's mistake a second time
 
-H7 was derived from a function-name grep, not from reading the call path. The other H
-findings were verified by measurement; this one was not, and it was the one that was wrong.
-Worth re-measuring **H5** and **H6** before implementing them, since both were established
-the same way.
+**The claim:** *"the concept-set side canonicalizes before hashing its definition, the
+cohort side does not. So `ConceptSetManifest$getManifestHash()` is immune to a JSON
+reformat and `CohortManifest$getManifestHash()` is not, because `getSqlHash()` is raw.
+Same layer, opposite philosophies."*
+
+**The consequence is not true.** Measured against the `ckd.json` fixture:
+
+```
+file hash stable under whitespace reformat?  FALSE   <- correct, it is byte-exact
+SQL  hash stable under whitespace reformat?  TRUE    <- H5 predicts FALSE
+SQL  hash stable under key reorder?          TRUE    <- H5 predicts FALSE
+```
+
+`load_sql_from_file()` renders through `CirceR::buildCohortQuery()` (`CohortDef.R:79`),
+which parses the JSON into an object and builds SQL from the object. Whitespace and key
+order are gone before any SQL exists: **rendering is canonicalization.** Calling
+`getSqlHash()` "raw" is accurate about the hash call and wrong about the property, because
+its input has already been normalized by the renderer.
+
+Both classes have the same reformat-immunity, by different mechanisms:
+
+| | per-item component of `getManifestHash()` | immune because |
+|---|---|---|
+| `CohortManifest` | hash of rendered SQL (`:1518`) | the renderer discards JSON cosmetics |
+| `ConceptSetManifest` | hash of canonicalized expression JSON (`:783`) | canonicalized explicitly |
+
+A concept set has no renderer — its definition *is* its JSON — so canonicalizing is the
+only way to get the property. **This is exactly H7's error:** a required, domain-forced
+asymmetry between the cohort and concept-set paths, read as lockstep drift because the two
+code paths look different. It is the second time this same asymmetry has been filed as a
+defect, which is why #161's parity test needs it on the intentional-deviation allowlist.
+
+Genuinely broken: the documentation only. `ConceptSetManifest` described its manifest hash
+as covering *"(`ConceptSetDef$getHash()`)"* while the code computed
+`digest(manifest_canonical_json(cs$getJson()))`, and §5.2's H8 work made that doubly wrong
+by repointing `getHash()` at the byte-exact file hash. Corrected, with the asymmetry and
+its measurement recorded in the roxygen so nobody aligns it later.
+
+### H6 — demoted: duplication, not a defect
+
+**The claim:** the hand-appended `"\n"` mimicking `readr::write_lines()` means *"if the
+write path changes, the comparison silently inverts … the #132 symptom, manufactured by
+the fetch path."*
+
+**No inversion existed.** The simulation and write-then-read agree on every input
+constructed to break them:
+
+```
+no trailing newline      sim == file? TRUE      two trailing newlines   TRUE
+trailing newline         TRUE                   embedded newline        TRUE
+trailing CRLF            TRUE
+```
+
+Correct by construction, not luck: `write_lines(x, f)` writes `x` then `"\n"`, and the
+simulation is `paste0(x, "\n")` — the same bytes for any `x`. So H6 contributed nothing to
+#132; that attribution belongs entirely to #139.
+
+What the finding was *actually* about is a divergence between two paths in the same class,
+with the correct idiom already sitting next to the hand-rolled one:
+
+| Method | Idiom as found |
+|---|---|
+| `addAtlasCohort()` / `addAtlasConceptSet()` | writes a temp file, hashes **the file** ✅ |
+| `checkAtlasCohorts()` / `checkAtlasConceptSets()` | simulated the write ❌ |
+| `updateAtlasCohorts()` / `updateAtlasConceptSets()` | simulated the write ❌ |
+
+Done anyway, since the cost is nil and it removes a coupling to one function's behaviour
+from four places. `updateAtlas*` now writes the registered file first and hashes it
+(`CohortManifest.R:4805`, `ConceptSetManifest.R:2918`); `checkAtlas*`, being read-only,
+hashes a throwaway copy made by the real write call (`:4667`, `:2781`). No hash value and
+no user-visible behaviour changed, so no NEWS entry.
+
+### Lesson, now with three data points
+
+H7, H5 and H6 were all reached by pattern-matching code shapes — a function-name grep, a
+"these two look different" comparison, a "this looks fragile" read — rather than by
+measuring. All three were wrong or overstated, and the two substantive ones were wrong
+about *the same asymmetry in the same two classes*.
+
+The five findings that were measured (H1, H2, H3, H4, H8) were all correct. The rule that
+falls out: **a lockstep claim about these two classes is not a finding until it is a
+measurement**, because the cohort and concept-set paths are legitimately asymmetric — one
+has a renderer and the other does not — and that asymmetry will keep looking like drift to
+anyone reading shapes.
+
+---
+
+---
+
+## 5.2 The hash layer and the schema baseline (#157 + #165, **done**)
+
+The gate. Landed in `a1fd998` → `a1f3d30` plus the H2/H5/H6 follow-up.
+
+### #157 — the schema baseline
+
+`R/manifest_legacy.R` now holds a versioned schema registry for both manifest tables, a
+`picard_meta` key/value table carrying `picard_manifest_version` and
+`picard_manifest_migration_id`, column-based detection for unstamped databases, and a
+migration runner that commits each step with its version bump in one transaction. Both
+`migrate*.R` converters are retired (−581 lines, de-exported).
+
+The recommendation in *Open decisions* was `PRAGMA user_version` to branch on plus a
+`picard_meta` row for provenance. What landed uses the `picard_meta` row for both. Better
+for provenance, and it keeps all schema metadata in one inspectable place.
+
+### #165 — the hash layer
+
+See §5 for how it works. The ordering insight was that **H8 is the vehicle**: it has no
+effect on stored values by itself, but it is the single place through which H1 (line-ending
+normalization) and H3 (explicit SHA-256) can land at all. Doing H1 or H3 against eight
+inlined copies of the hash computation would have meant eight chances to get it wrong, with
+the failure mode being that the column and the in-memory objects disagree — which presents
+as every sync reporting every row as drift. Converting first made the rest mechanical.
+
+Counts: 13 `rlang::hash` call sites in the manifest layer converted to the producer (8
+inlined column computations, 2 `Def` classes, 4 ATLAS sites, 1 dependency hash — the
+ATLAS and dependency sites had to convert even though they belong to H6, because they
+write into and compare against the same column and leaving them would have mixed formats);
+11 comparison sites moved to the `*_matches()` family; 3 "MD5" doc claims corrected and
+`md5Hash` renamed.
+
+### H4 and H8 were marked complete in error
+
+Worth recording, because the misreading is instructive and both were listed as done in
+this document for a week.
+
+- **H4** was marked done on the strength of `canonicalize_json_keys()`, which *is* a
+  correct recursive object-key sort — but it lives in `WebApi.R` with two call sites, both
+  on the ATLAS fetch path, and is unreachable from the hash layer. It was written for the
+  **H7 correction** (§5.1). H4 is about `manifest_canonical_json()`, applied to the sqlite
+  JSON *columns* while computing `getManifestHash()`. Different function, different data,
+  different layer. `git log -L` on `manifest_canonical_json()` returned exactly one commit
+  — the one that created it — so it had never been touched. The fix was to call the sort
+  that already existed, which is also why the package now has one definition of "recursive
+  object-key sort" rather than two.
+- **H8** was read as the hash column's **DDL** — `hash = "TEXT NOT NULL"`, now stated once
+  in the schema registry instead of repeated across `CREATE TABLE` statements. Useful work,
+  and the right foundation for #157, but H8 is about the eight copies of the **value
+  producer**, as the finding says: *"eight independent restatements of what the `hash`
+  column means."* All eight were still present.
+
+The tell in both cases was that the "done" note described a different artifact than the
+finding. The two tests Martin committed in `99b47c9` encoded H4 correctly and were sitting
+**red** in the suite the whole time — which is the cheapest possible signal that a
+completion claim is wrong, and worth looking for before trusting one.
 
 ---
 
@@ -1305,28 +1515,30 @@ layer. Disposition:
 |---|---|
 | **F1** `runPreflightChecks()` bypassed `get_current_branch()` | **fixed** in code |
 | **F2** `loadConceptSetManifest()` not root-aware | → #159 (fallback: #161) |
-| **F3** `CohortManifest` has no incremental migration | → **#157** |
+| **F3** `CohortManifest` has no incremental migration | → **#157**, **done** (§5.2) |
 | **F4** SQL string interpolation in `validate_parent_cohorts_exist()` | → #167 → **PR #175**. The review undercounted: **eleven** interpolated queries, not one — §6.3 |
 | **F5** no-op `invisible(NULL)` early returns in both classes | → #167 → **PR #175**. The review found two; there are **four**, and the two it missed are user-visible — §6.3 |
 | **F6** `MAX(id)+1` outside a transaction | → #167 → **PR #175** |
 | **F7** O(n²) ATLAS import | → **#168** (and #159 kills the costlier half) |
 | **F8** `syncManifest(strict_mode=TRUE)` deletes files on load | → **#166** |
-| **H1** `getSqlHash()` documents normalized line endings but does not normalize them | → #165: normalize CRLF/CR to LF before hashing; keep file hashes byte-sensitive |
-| **H2** `.fileHash == .sqlHash` for `.sql` cohorts | → #165, a decision |
-| **H3** hashes depend on `rlang::hash()`'s algorithm; MD5 docs are wrong ×3 | → #165: use explicit `digest::digest(..., algo = "sha256")`; version and re-baseline separately from schema |
-| **H4** `manifest_canonical_json()` did not sort keys | **Done:** deterministic recursive object-key ordering; arrays retain order |
-| **H5** two competing concept-set definition hashes | → #165, after the stamp |
-| **H6** ATLAS comparison hash is a hand-rolled write simulation ×4 | → #165 |
+| **H1** `getSqlHash()` documents normalized line endings but does not normalize them | **Done** (§5.2). CRLF/CR → LF in `manifest_sql_hash()`; file hashes stay byte-exact |
+| **H2** `.fileHash == .sqlHash` for `.sql` cohorts | **Dissolved,** not decided (§5.1/§5.2). H1's normalization separated them in substance: a CRLF flip now moves the file hash and not the SQL hash. Documented on `CohortDef`. ⚠️ **The converse survives and is unfiled** — the SQL hash tracks the CirceR renderer with no provenance recorded. §5 |
+| **H3** hashes depend on `rlang::hash()`'s algorithm; MD5 docs are wrong ×3 | **Done** (§5.2). Explicit `digest::digest(algo = "sha256", serialize = FALSE)`, prefixed `sha256:` so values are self-describing; 3 doc claims fixed |
+| **H4** `manifest_canonical_json()` did not sort keys | **Done** (§5.2) — ~~was marked done in error on the strength of the H7 fix, which is a different function in a different layer~~ |
+| ~~**H5** two competing concept-set definition hashes~~ | **wrong — withdrawn.** Both classes are reformat-immune; the mechanism differs because a concept set has no renderer. H7's error, repeated. Only the doc was wrong. §5.1 |
+| **H6** ATLAS comparison hash is a hand-rolled write simulation ×4 | **Demoted and done.** The simulation was exact in every measured case; the real content was two idioms in one class. §5.1 |
 | ~~**H7** concept sets get no canonicalization on fetch~~ | **wrong — withdrawn.** They are canonicalized, at `WebApi.R:333`. See §5.1 |
-| **H8** the hash column's definition inlined 8× | **Done:** hash-column DDL centralized in the versioned schema registry |
+| **H8** the hash column's definition inlined 8× | **Done** (§5.2) — ~~was marked done in error, having been read as the column's DDL rather than its value producer~~ |
 
-**Hash-transition scope.** H1 and H3 should be coordinated, but not conflated with schema
-versioning. H3 changes persisted file-hash values and needs a one-time re-baseline from
-exact bytes that does not mark unchanged definitions stale or cascade invalidation. H1
-changes in-memory SQL hashes and therefore task-cache inputs; communicate the resulting
-one-time rerun, or deliberately migrate recorded cache values. H4 changes aggregate
-manifest hashes only where object-key order differs; it does not rewrite the stored file
-hash column. H8 is structural and already resolved. Record hash-format provenance with a
-Picard-owned hash-version marker, separate from `picard_manifest_version`.
+**What the transition actually cost.** Recorded because the planning estimate was wrong in
+both directions. Cheaper than expected: the self-describing `sha256:` prefix plus a legacy
+compare meant no staleness cascade, no circe/sql cohort regeneration, and a silent
+re-baseline of the stored column (`hash_rebaselined`) instead of a repo-wide phantom edit —
+and it covers the two surfaces a `picard_meta` stamp cannot reach. More expensive than
+expected: the per-database `<cohortTable>_checksum` table was not in the original scope at
+all, and it is the one surface where a wrong answer costs hours per database rather than
+local compute. Paid once regardless: derived-cohort regeneration and a full task rerun,
+neither of which can be compat-compared — a dependency hash would need a parallel legacy
+hash tree, and `getManifestHash()` is an aggregate.
 
 ---

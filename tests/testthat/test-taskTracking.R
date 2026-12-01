@@ -440,3 +440,120 @@ testthat::test_that("shouldRerunTask reruns once for history recorded before the
   tt_test_record_success(root)
   testthat::expect_false(tt_test_rerun(root)$should_rerun)
 })
+
+# --- #165 H2 (second half): renderer provenance ------------------------------
+
+# Testing: the fingerprint names both packages that stand between a definition
+# file and the SQL that reaches the database, always in the same order, so two
+# fingerprints are comparable as plain strings.
+testthat::test_that(".getRendererVersions names both renderers in a stable order", {
+  fingerprint <- .getRendererVersions()
+
+  testthat::expect_match(fingerprint, "^CirceR [^;]+; SqlRender .+$")
+  testthat::expect_identical(fingerprint, .getRendererVersions())
+})
+
+# Testing: a missing fingerprint is not evidence of a change. History written
+# before the column existed back-fills to "unrecorded", and treating that as a
+# difference would attribute every first-run-after-upgrade to the renderer.
+testthat::test_that(".compareRendererVersions stays silent without evidence", {
+  for (value in list(NULL, NA, NA_character_, "", "unrecorded", character(0), c("a", "b"))) {
+    testthat::expect_length(.compareRendererVersions(value), 0)
+  }
+
+  testthat::expect_length(.compareRendererVersions(.getRendererVersions()), 0)
+})
+
+testthat::test_that(".compareRendererVersions explains a real difference", {
+  reason <- .compareRendererVersions("CirceR 1.0.0; SqlRender 1.0.0")
+
+  testthat::expect_length(reason, 1)
+  testthat::expect_match(reason, "SQL renderer changed")
+  testthat::expect_match(reason, "definitions may be unchanged")
+})
+
+# Testing: the fingerprint is recorded, and an older history file that predates
+# the column loads rather than erroring.
+testthat::test_that("recordTaskExecution records the renderer fingerprint", {
+  root <- tt_test_local_study()
+  tt_test_record_success(root)
+
+  history <- readr::read_csv(
+    fs::path(root, "exec", "logs", "task_run_history.csv"),
+    show_col_types = FALSE
+  )
+
+  testthat::expect_true("renderer_versions" %in% names(history))
+  testthat::expect_identical(history$renderer_versions[[1]], .getRendererVersions())
+})
+
+testthat::test_that("history written before the renderer column back-fills as unrecorded", {
+  root <- tt_test_local_study()
+  taskPath <- fs::path(root, "analysis", "tasks", "01_task.R")
+  fs::dir_create(fs::path(root, "exec", "logs"))
+  readr::write_csv(
+    data.frame(
+      task_name = "01_task.R",
+      config_block = "db",
+      last_run_time = "2026-01-01 00:00:00",
+      pipeline_version = "1.0.0",
+      task_file_hash = digest::digest(file = taskPath, algo = "sha256"),
+      cohort_manifest_hash = "c1",
+      concept_set_manifest_hash = "cs1",
+      renv_lock_hash = "r1",
+      status = "success",
+      error_message = "",
+      commit_sha = "",
+      code_state = "unrecorded"
+    ),
+    fs::path(root, "exec", "logs", "task_run_history.csv")
+  )
+
+  history <- .ensureHistoryColumns(
+    .readTaskHistory(fs::path(root, "exec", "logs", "task_run_history.csv"))
+  )
+
+  testthat::expect_identical(history$renderer_versions[[1]], "unrecorded")
+
+  # An unrecorded fingerprint must not be attributed to the renderer, so a
+  # genuine hash change is reported on its own.
+  result <- tt_test_rerun(root, cohort = "c2")
+  testthat::expect_true(result$should_rerun)
+  testthat::expect_identical(result$reasons, "Change detected in cohort manifest")
+})
+
+# Testing: attribution rides along with a hash change; it never causes one.
+# A renderer that changed while every hash held steady must not rerun the task
+# -- otherwise a CirceR patch release that leaves the SQL templates alone would
+# rebuild a whole study for nothing.
+testthat::test_that("a renderer change alone does not rerun a task", {
+  root <- tt_test_local_study()
+  tt_test_record_success(root)
+
+  conn <- fs::path(root, "exec", "logs", "task_run_history.csv")
+  history <- readr::read_csv(conn, show_col_types = FALSE)
+  history$renderer_versions <- "CirceR 0.0.1; SqlRender 0.0.1"
+  readr::write_csv(history, conn)
+
+  result <- tt_test_rerun(root)
+
+  testthat::expect_false(result$should_rerun)
+  testthat::expect_false(any(grepl("renderer", result$reasons)))
+})
+
+testthat::test_that("a renderer change is named alongside the hash change it explains", {
+  root <- tt_test_local_study()
+  tt_test_record_success(root)
+
+  conn <- fs::path(root, "exec", "logs", "task_run_history.csv")
+  history <- readr::read_csv(conn, show_col_types = FALSE)
+  history$renderer_versions <- "CirceR 0.0.1; SqlRender 0.0.1"
+  readr::write_csv(history, conn)
+
+  # The cohort manifest hash moves, which is what an upgraded CirceR does to it.
+  result <- tt_test_rerun(root, cohort = "c2")
+
+  testthat::expect_true(result$should_rerun)
+  testthat::expect_true(any(grepl("Change detected in cohort manifest", result$reasons)))
+  testthat::expect_true(any(grepl("SQL renderer changed", result$reasons)))
+})

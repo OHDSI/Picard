@@ -518,3 +518,152 @@ testthat::test_that("generated derived SQL is written with LF line endings", {
   testthat::expect_true(length(raw) > 0)
   testthat::expect_false(as.raw(13) %in% raw)
 })
+
+# --- #165 H2 (second half): detecting a renderer change at generation time ----
+
+# Testing: the inference that makes a mass rebuild explainable without storing
+# anything new. A leaf cohort whose stored checksum no longer matches, while its
+# manifest row is still `active`, cannot have been edited -- an edit would have
+# moved the `hash` column and cascaded staleness. So the rendered SQL changed
+# without the file changing, which means the renderer did.
+cm_test_skip_status <- function(manifest, label, stored_hash, status = "active") {
+  row <- cm_test_get_manifest_row(manifest, label)
+  cohort_id <- row$id[[1]]
+
+  conn <- DBI::dbConnect(RSQLite::SQLite(), manifest$getDbPath())
+  on.exit(DBI::dbDisconnect(conn))
+  DBI::dbExecute(
+    conn,
+    "UPDATE cohort_manifest SET status = ? WHERE id = ?",
+    list(status, cohort_id)
+  )
+
+  cohort <- manifest$getCohortById(cohort_id)
+  ll <- evaluate_cohort_skip_status(
+    cohort = cohort,
+    sqlite_conn = conn,
+    cohort_schema = "work",
+    checksum_table = "cohort_checksum",
+    conn = NULL,
+    is_checksum_empty = is.null(stored_hash),
+    cohort_hashes = list(),
+    dbPath = manifest$getDbPath()
+  )
+  return(ll)
+}
+
+# Purpose: drive evaluate_cohort_skip_status() with a stored checksum, by
+# standing in for the work-schema query it would otherwise issue. The checksum
+# lives in the CDM work schema, so there is no sqlite fixture for it.
+cm_test_skip_status_with_checksum <- function(manifest, label, checksum, status = "active") {
+  row <- cm_test_get_manifest_row(manifest, label)
+  cohort_id <- row$id[[1]]
+
+  conn <- DBI::dbConnect(RSQLite::SQLite(), manifest$getDbPath())
+  on.exit(DBI::dbDisconnect(conn))
+  DBI::dbExecute(
+    conn,
+    "UPDATE cohort_manifest SET status = ? WHERE id = ?",
+    list(status, cohort_id)
+  )
+
+  testthat::local_mocked_bindings(
+    querySql = function(...) data.frame(CHECKSUM = checksum, stringsAsFactors = FALSE),
+    .package = "DatabaseConnector"
+  )
+
+  ll <- evaluate_cohort_skip_status(
+    cohort = manifest$getCohortById(cohort_id),
+    sqlite_conn = conn,
+    cohort_schema = "work",
+    checksum_table = "cohort_checksum",
+    conn = NULL,
+    is_checksum_empty = FALSE,
+    cohort_hashes = list(),
+    dbPath = manifest$getDbPath()
+  )
+  return(ll)
+}
+
+testthat::test_that("a checksum mismatch on an active leaf cohort is attributed to the renderer", {
+  setup <- cm_test_new_manifest("renderer-suspected")
+  manifest <- setup$manifest
+  cm_test_add_sql_cohort(manifest, setup$paths, label = "Leaf Cohort")
+
+  # A checksum that does not describe this cohort's SQL, on a row no edit ever
+  # touched: the file did not change, so the renderer did.
+  status <- cm_test_skip_status_with_checksum(
+    manifest, "Leaf Cohort", checksum = manifest_sql_hash("select 999")
+  )
+
+  testthat::expect_false(status$should_skip)
+  testthat::expect_true(status$renderer_suspected)
+})
+
+testthat::test_that("a matching checksum skips and is not attributed to the renderer", {
+  setup <- cm_test_new_manifest("renderer-matching")
+  manifest <- setup$manifest
+  cm_test_add_sql_cohort(manifest, setup$paths, label = "Leaf Match")
+
+  row <- cm_test_get_manifest_row(manifest, "Leaf Match")
+  cohort <- manifest$getCohortById(row$id[[1]])
+
+  status <- cm_test_skip_status_with_checksum(
+    manifest, "Leaf Match", checksum = cohort$getSqlHash()
+  )
+
+  testthat::expect_true(status$should_skip)
+  testthat::expect_false(status$renderer_suspected)
+})
+
+testthat::test_that("a pre-sha256 checksum re-baselines rather than looking like a renderer change", {
+  # The inference is only trustworthy because a legacy checksum is compared in
+  # its own format. Without that, picard's own hash-format change produced
+  # exactly this signature and would be misreported as a renderer upgrade.
+  setup <- cm_test_new_manifest("renderer-vs-legacy")
+  manifest <- setup$manifest
+  cm_test_add_sql_cohort(manifest, setup$paths, label = "Legacy Checksum")
+
+  row <- cm_test_get_manifest_row(manifest, "Legacy Checksum")
+  cohort <- manifest$getCohortById(row$id[[1]])
+
+  status <- cm_test_skip_status_with_checksum(
+    manifest, "Legacy Checksum", checksum = rlang::hash(cohort$getSql())
+  )
+
+  testthat::expect_true(status$should_skip)
+  testthat::expect_false(status$renderer_suspected)
+})
+
+testthat::test_that("the renderer inference excludes derived cohorts and stale rows", {
+  # A derived cohort's checksum also moves when a parent changes, which
+  # dependency_status already explains; a stale row was edited, so the file did
+  # change. Neither should be attributed to the renderer.
+  setup <- cm_test_seed_manifest_for_builders("renderer-excludes")
+  manifest <- setup$manifest
+
+  manifest$buildUnionCohort(
+    label = "Union Excluded",
+    category = "Derived Cohorts",
+    cohortEntries = manifest$queryCohortsByLabel(
+      c("Chronic Kidney Disease", "Type 2 Diabetes"), matchType = "exact"
+    )
+  )
+
+  derived <- cm_test_skip_status(manifest, "Union Excluded", stored_hash = NULL)
+  testthat::expect_false(isTRUE(derived$renderer_suspected))
+
+  stale <- cm_test_skip_status(manifest, "Type 2 Diabetes", stored_hash = NULL, status = "stale")
+  testthat::expect_false(isTRUE(stale$renderer_suspected))
+})
+
+testthat::test_that("a cohort never generated in this database is not a renderer change", {
+  # No stored checksum means "New", not "the renderer moved".
+  setup <- cm_test_new_manifest("renderer-new-cohort")
+  manifest <- setup$manifest
+  cm_test_add_sql_cohort(manifest, setup$paths, label = "Never Generated")
+
+  status <- cm_test_skip_status(manifest, "Never Generated", stored_hash = NULL)
+
+  testthat::expect_false(isTRUE(status$renderer_suspected))
+})
