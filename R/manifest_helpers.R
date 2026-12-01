@@ -553,7 +553,7 @@ loadCohortManifest <- function(cohortsFolderPath = here::here("inputs/cohorts"),
     cli::cli_abort(c(
       "Cohort manifest not found at {.path {fs::path_rel(dbPath)}}.",
       "i" = "Use {.code initCohortManifest()} to create a new manifest.",
-      "i" = "Use {.code migrateCohortManifest()} if upgrading from picard <= 0.0.3."
+      "i" = "Existing manifests are checked and versioned automatically when loaded."
     ))
   }
 
@@ -1261,7 +1261,7 @@ loadConceptSetManifest <- function(conceptSetsFolderPath = here::here("inputs/co
     cli::cli_abort(c(
       "Concept set manifest not found at {.path {fs::path_rel(dbPath)}}.",
       "i" = "Use {.code initConceptSetManifest()} to create a new manifest.",
-      "i" = "Use {.code migrateConceptSetManifest()} if upgrading from picard <= 0.0.3."
+      "i" = "Existing manifests are checked and versioned automatically when loaded."
     ))
   }
 

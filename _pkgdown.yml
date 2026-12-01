@@ -118,8 +118,6 @@ reference:
       - formatPercentages
       - generateCohorts
       - importAndBind
-      - migrateCohortManifest
-      - migrateConceptSetManifest
       - normalizeCohortManifestPaths
       - normalizeConceptSetManifestPaths
       - pivotForComparison
