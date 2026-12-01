@@ -40,7 +40,7 @@ Decision records are **M1–M12**, in Part II.
 
 | | |
 |---|---|
-| **Next real work** | **#157 + #165's H1/H3/H4/H8 — the gate.** Not started. Needs no decision from anyone, and unblocks #159, #160, #161 as well as being #144's prerequisite |
+| **Next real work** | **#157 + #165 H1/H3 — the gate.** H4 key canonicalization and H8 schema centralization are done. The remaining work is the v0 schema baseline and an explicit, separately versioned hash-format transition; this unblocks #159, #160, #161 and #144. |
 | **Strategic blocker** | **#163** — how input builder scripts are sourced. Three open questions, Katy objecting on one. Do not implement around it — §6.1 |
 | **Blocking the execution track** | **#144** — exec D11's builder-loop collapse and D13.8b both wait on it. Three of four questions still open |
 | **Open review input** | Katy objects to exec D11's verify mode (#163); #176 is further input on #163(a). §7 |
@@ -53,7 +53,7 @@ Decision records are **M1–M12**, in Part II.
 
 | # | What | Note |
 |---|---|---|
-| **#157 + #165** H1/H3/H4/H8 | `migrate_schema()` on `CohortManifest`, a schema + hash version stamp, retire both `migrate*.R`, and the four hash fixes that invalidate every stored hash | **The highest-value item in the plan.** The only open choice is the stamp mechanism — `PRAGMA user_version` to branch on, plus a `picard_meta` row for provenance. H1 and H4 each invalidate every stored hash in every study repo; the stamp is the only thing that turns that from a silent cache bust into a controlled migration, which is why they are one pass and not two |
+| **#157 + #165 H1/H3** | Establish the v0 schema baseline and complete the explicit SHA-256 hash-format transition; retire both `migrate*.R` converters | **The remaining gate.** Keep `picard_manifest_hash_version` separate from the schema version. Re-baseline persisted file hashes from exact bytes without treating unchanged definitions as edits; disclose the task-cache change from new SQL hashes. H4 and H8 are complete. |
 | **#168** (contained half) | hoist the atlasId index out of the `importAtlasCohorts()` loop | The structural fix — promoting `atlasId` to an indexed column — should ride #144's schema event rather than a standalone `ALTER TABLE` |
 
 ### After the gate
@@ -88,7 +88,7 @@ failure surfaces several calls later.
 ```
  0.0.9  ──  CLOSED  (#158, #69, #173, #139, #121, #166, #167)
               │
- Gate  ───────┴── #157 + #165 H1/H3/H4/H8        <- everything below waits on this
+ Gate  ───────┴── #157 + #165 H1/H3              <- everything below waits on this
                     │
  Next  ─────────────┼── #144  (settle the open questions; unblocks exec D11 + D13.8b)
                     └── #159
@@ -396,10 +396,14 @@ qualify. And both must enter `list_tags_in_row()`'s reserved list (`:2029`) or t
 Note the hash stays global, so a change to a cohort gated to `db_a` will also rerun `db_b`'s
 tasks. Conservative and acceptable; call it out in NEWS.
 
-The eight defects in this layer are **H1–H8** in the table above. The two that bite hardest:
-`getSqlHash()` normalizes nothing despite documenting that it does (so a CRLF flip
-regenerates a cohort and reruns every task), and `manifest_canonical_json()` does not sort
-keys (so the "cosmetic reformat" promise holds for whitespace and fails for key order).
+The eight defects in this layer are **H1–H8** in the table above. H1 is a behavior issue:
+`getSqlHash()` documents normalized line endings but currently hashes rendered SQL without
+an explicit normalization step. Normalize CRLF and lone CR to LF before hashing, while
+keeping source-file hashes byte-sensitive. H3 is broader than correcting the old MD5
+documentation: use `digest::digest()` with explicit SHA-256 for file and definition hashes
+so their format is not coupled to `rlang`'s implementation. Re-baseline stored file hashes
+from exact bytes without cascading staleness for unchanged definitions. H4 key ordering and
+H8 DDL centralization are complete.
 
 ---
 
@@ -1274,9 +1278,12 @@ Two details that matter: it is applied **per-slot** in `formatCohortExpression()
 `lapply`) so the deliberate circe slot order survives, and it leaves **unnamed lists**
 alone, since a JSON array's order is meaning and `items` is one.
 
-**Note this does not invalidate stored hashes** the way #165's H1/H4 do — nothing changes
-until an ATLAS definition is actually refetched. So it did not need to ride with #157's
-version stamp, contrary to what an earlier draft of this document suggested.
+**This does not rewrite existing manifest file hashes** on its own: canonicalization is
+applied when an ATLAS definition is fetched and written. H4 canonicalizes JSON while
+computing aggregate manifest hashes, so its effect is on task-cache inputs when object-key
+order differs, not on the persisted per-file hash column. H1/H3 also have distinct effects:
+H1 changes rendered-SQL task-cache inputs; H3 changes persisted file-hash values and must
+be re-baselined without treating unchanged files as definition edits.
 
 ### Lesson for the rest of this audit
 
@@ -1304,19 +1311,22 @@ layer. Disposition:
 | **F6** `MAX(id)+1` outside a transaction | → #167 → **PR #175** |
 | **F7** O(n²) ATLAS import | → **#168** (and #159 kills the costlier half) |
 | **F8** `syncManifest(strict_mode=TRUE)` deletes files on load | → **#166** |
-| **H1** `getSqlHash()` documents a normalization it does not do | → #165, **rides with #157** |
+| **H1** `getSqlHash()` documents normalized line endings but does not normalize them | → #165: normalize CRLF/CR to LF before hashing; keep file hashes byte-sensitive |
 | **H2** `.fileHash == .sqlHash` for `.sql` cohorts | → #165, a decision |
-| **H3** "MD5" misdocumented (it is xxHash128) ×3 | → #165, rides with #157 |
-| **H4** `manifest_canonical_json()` does not sort keys | → #165, **rides with #157** |
+| **H3** hashes depend on `rlang::hash()`'s algorithm; MD5 docs are wrong ×3 | → #165: use explicit `digest::digest(..., algo = "sha256")`; version and re-baseline separately from schema |
+| **H4** `manifest_canonical_json()` did not sort keys | **Done:** deterministic recursive object-key ordering; arrays retain order |
 | **H5** two competing concept-set definition hashes | → #165, after the stamp |
 | **H6** ATLAS comparison hash is a hand-rolled write simulation ×4 | → #165 |
 | ~~**H7** concept sets get no canonicalization on fetch~~ | **wrong — withdrawn.** They are canonicalized, at `WebApi.R:333`. See §5.1 |
-| **H8** the hash column's definition inlined 8× | → #165, rides with #157 |
+| **H8** the hash column's definition inlined 8× | **Done:** hash-column DDL centralized in the versioned schema registry |
 
-**Why H1/H3/H4/H8 must ride with #157.** Each changes the stored hash of every cohort in
-every existing study repo. Landed alone that is an unannounced cache bust — full
-regeneration and a full task rerun with no way for a study to know why. Landed with #157's
-version stamp it is a controlled migration: *a manifest stamped below version N was hashed
-the old way → rehash from disk, re-stamp, warn once.*
+**Hash-transition scope.** H1 and H3 should be coordinated, but not conflated with schema
+versioning. H3 changes persisted file-hash values and needs a one-time re-baseline from
+exact bytes that does not mark unchanged definitions stale or cascade invalidation. H1
+changes in-memory SQL hashes and therefore task-cache inputs; communicate the resulting
+one-time rerun, or deliberately migrate recorded cache values. H4 changes aggregate
+manifest hashes only where object-key order differs; it does not rewrite the stored file
+hash column. H8 is structural and already resolved. Record hash-format provenance with a
+Picard-owned hash-version marker, separate from `picard_manifest_version`.
 
 ---
