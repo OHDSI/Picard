@@ -210,7 +210,9 @@ ConceptSetManifest <- R6::R6Class(
 
     # Find the active concept set registered with this ATLAS id (via the
     # atlasId tag). Returns a one-row data frame (id, label), or zero rows.
-    find_active_atlas_registration = function(atlasId) {
+    # Build the atlasId lookup for this manifest in one scan. Lockstep with
+    # CohortManifest$build_atlas_index().
+    build_atlas_index = function() {
       conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
@@ -220,13 +222,25 @@ ConceptSetManifest <- R6::R6Class(
          WHERE status = 'active' AND tags IS NOT NULL"
       )
 
-      for (i in seq_len(nrow(rows))) {
-        parsed <- tryCatch(jsonlite::fromJSON(rows$tags[i]), error = function(e) NULL)
-        if (!is.null(parsed$atlasId) && as.integer(parsed$atlasId) == as.integer(atlasId)) {
-          return(rows[i, c("id", "label")])
-        }
+      index <- manifest_atlas_index(rows)
+      return(index)
+    },
+
+    # Find the registered row carrying this atlasId, if any.
+    #
+    # `index` is an optional prebuilt lookup from manifest_atlas_index(). A
+    # caller importing many rows builds it once and passes it to every add,
+    # which is what keeps a bulk import linear -- without it each add re-scans
+    # the table and re-parses every row's tags. An index passed in is a
+    # snapshot: it does not see rows inserted after it was built, which is why
+    # importAtlasConceptSets() rejects a load file with a duplicate atlasId.
+    find_active_atlas_registration = function(atlasId, index = NULL) {
+      if (is.null(index)) {
+        index <- private$build_atlas_index()
       }
-      rows[0, c("id", "label")]
+
+      found <- manifest_atlas_index_lookup(index, atlasId)
+      return(found)
     },
 
     # Return the id of the active concept set with this label, or NA if none exists
@@ -1033,9 +1047,18 @@ ConceptSetManifest <- R6::R6Class(
     #'   concept set in place — same ID and file path, hash refreshed,
     #'   `category`/`tags`/atlasId replaced. An unchanged definition leaves the
     #'   file untouched. Default: TRUE (fail-safe).
+    #' @param atlasIndex Named list or NULL. An optional prebuilt atlasId lookup
+    #'   from `manifest_atlas_index()`, used instead of scanning the manifest.
+    #'   `importAtlasConceptSets()` builds one once and passes it to every row,
+    #'   which is what keeps a bulk import linear rather than quadratic. An
+    #'   index is a snapshot taken before the first insert, so a caller reusing
+    #'   one across several adds must ensure the atlasIds are distinct — which
+    #'   is why `importAtlasConceptSets()` rejects a duplicate atlasId in the
+    #'   load file. Leave `NULL` (default) for a standalone call.
     #'
     #' @return Invisible integer. The assigned concept set ID.
-    addAtlasConceptSet = function(atlasId, label, category = "init", tags = list(), atlasConnection = NULL, stopIfExists = TRUE) {
+    addAtlasConceptSet = function(atlasId, label, category = "init", tags = list(), atlasConnection = NULL, stopIfExists = TRUE,
+                                  atlasIndex = NULL) {
       if (is.null(atlasConnection)) {
         atlasConnection <- private$.atlasConnection
       }
@@ -1070,7 +1093,7 @@ ConceptSetManifest <- R6::R6Class(
       # the caller to re-run under the *old* label (#121).
       renamed_from <- NA_character_
       if (is.na(existing_id) && !stopIfExists) {
-        prior <- private$find_active_atlas_registration(atlasId)
+        prior <- private$find_active_atlas_registration(atlasId, index = atlasIndex)
         if (nrow(prior) > 0) {
           existing_id <- as.integer(prior$id[1])
           renamed_from <- as.character(prior$label[1])
@@ -1182,7 +1205,7 @@ ConceptSetManifest <- R6::R6Class(
       # Guard: the same ATLAS concept set must not be imported twice under
       # different labels. Only reachable with stopIfExists = TRUE — the rename
       # path above handles the relabel case.
-      dup <- private$find_active_atlas_registration(atlasId)
+      dup <- private$find_active_atlas_registration(atlasId, index = atlasIndex)
       if (nrow(dup) > 0) {
         cli::cli_abort(c(
           "ATLAS concept set {atlasId} is already registered as concept set {dup$id[1]} ({dup$label[1]}).",
@@ -1468,9 +1491,20 @@ ConceptSetManifest <- R6::R6Class(
         cli::cli_abort("conceptSetsLoad missing required columns: {paste(missing_cols, collapse = ', ')}")
       }
 
+      # A load file naming the same ATLAS concept set, or the same label, twice
+      # is a user error -- and it has to be refused before the loop, because
+      # the atlasId lookup below is built once and would not see a row
+      # inserted earlier in the same import.
+      assert_no_duplicate_atlas_load_rows(conceptSetsLoad, what = "concept set")
+
       # Determine which concept sets are new and which already exist
       cm_atlas_subset <- self$queryConceptSetsByTagName(tagName = "atlasId", tags_format = "json")
       concept_set_load_2 <- check_which_atlas_exist(cm_atlas_subset, conceptSetsLoad)
+
+      # One scan, parsed once, reused by every add below -- see
+      # CohortManifest$importAtlasCohorts() for the quadratic behaviour this
+      # replaces.
+      atlas_index <- private$build_atlas_index()
 
       # Header
       cli::cli_rule("ATLAS Concept Set Import")
@@ -1525,7 +1559,8 @@ ConceptSetManifest <- R6::R6Class(
             label = row$label,
             category = ifelse(is.na(row$category), "None", row$category),
             tags = additional_tags,
-            atlasConnection = atlasConnection
+            atlasConnection = atlasConnection,
+            atlasIndex = atlas_index
           )
           assigned_ids[[row_index]] <- concept_set_id
         }
@@ -1545,7 +1580,8 @@ ConceptSetManifest <- R6::R6Class(
             category = ifelse(is.na(row$category), "None", row$category),
             tags = additional_tags,
             atlasConnection = atlasConnection,
-            stopIfExists = FALSE
+            stopIfExists = FALSE,
+            atlasIndex = atlas_index
           )
           assigned_ids[[row_index]] <- concept_set_id
         }

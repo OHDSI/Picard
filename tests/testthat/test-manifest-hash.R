@@ -326,3 +326,93 @@ testthat::test_that("the content producers reject non-string input", {
   testthat::expect_error(manifest_sql_hash(NULL))
   testthat::expect_error(manifest_normalize_newlines(NA_character_))
 })
+
+# ============================================================
+# #168 — THE ATLAS ID INDEX
+# ============================================================
+#
+# `atlasId` stays in the serialized tags object, deliberately: it is an API
+# locator, not an identity (M10). These pin the behaviour of the lookup that
+# replaces the per-add full scan, including the cases that made the scan's
+# result order observable.
+
+testthat::test_that("manifest_atlas_index maps atlasId to id and label", {
+  rows <- data.frame(
+    id = c(1L, 2L),
+    label = c("A", "B"),
+    tags = c('{"atlasId":100}', '{"atlasId":200,"team":"x"}'),
+    stringsAsFactors = FALSE
+  )
+
+  index <- manifest_atlas_index(rows)
+
+  testthat::expect_identical(manifest_atlas_index_lookup(index, 100)$label, "A")
+  testthat::expect_identical(manifest_atlas_index_lookup(index, 200L)$label, "B")
+  testthat::expect_equal(nrow(manifest_atlas_index_lookup(index, 999)), 0L)
+})
+
+testthat::test_that("manifest_atlas_index skips rows with no usable atlasId", {
+  rows <- data.frame(
+    id = 1:4,
+    label = c("none", "unparseable", "notanumber", "good"),
+    tags = c('{"team":"x"}', "{not json", '{"atlasId":"abc"}', '{"atlasId":7}'),
+    stringsAsFactors = FALSE
+  )
+
+  index <- manifest_atlas_index(rows)
+
+  testthat::expect_length(index, 1)
+  testthat::expect_identical(manifest_atlas_index_lookup(index, 7)$label, "good")
+})
+
+testthat::test_that("the first registration of an atlasId wins", {
+  # The scan this replaces returned on its first match, in the order the query
+  # produced (id order). Preserved so a manifest that already holds a duplicate
+  # -- registered before the import guard existed -- resolves the same way.
+  rows <- data.frame(
+    id = c(3L, 9L),
+    label = c("earlier", "later"),
+    tags = c('{"atlasId":100}', '{"atlasId":100}'),
+    stringsAsFactors = FALSE
+  )
+
+  index <- manifest_atlas_index(rows)
+
+  testthat::expect_identical(manifest_atlas_index_lookup(index, 100)$label, "earlier")
+})
+
+testthat::test_that("manifest_atlas_index tolerates an empty manifest", {
+  empty <- data.frame(
+    id = integer(0), label = character(0), tags = character(0),
+    stringsAsFactors = FALSE
+  )
+
+  testthat::expect_length(manifest_atlas_index(empty), 0)
+  testthat::expect_length(manifest_atlas_index(NULL), 0)
+  testthat::expect_equal(nrow(manifest_atlas_index_lookup(list(), 100)), 0L)
+})
+
+testthat::test_that("looking up a non-numeric atlasId is a miss, not an error", {
+  index <- manifest_atlas_index(data.frame(
+    id = 1L, label = "A", tags = '{"atlasId":100}', stringsAsFactors = FALSE
+  ))
+
+  testthat::expect_equal(nrow(manifest_atlas_index_lookup(index, NA)), 0L)
+  testthat::expect_equal(nrow(manifest_atlas_index_lookup(index, "abc")), 0L)
+})
+
+testthat::test_that("the lookup returns the same shape the scan it replaces did", {
+  # Callers use nrow() and $id[1] / $label[1], so the contract is a data frame.
+  index <- manifest_atlas_index(data.frame(
+    id = 5L, label = "A", tags = '{"atlasId":100}', stringsAsFactors = FALSE
+  ))
+
+  hit <- manifest_atlas_index_lookup(index, 100)
+  miss <- manifest_atlas_index_lookup(index, 101)
+
+  testthat::expect_s3_class(hit, "data.frame")
+  testthat::expect_s3_class(miss, "data.frame")
+  testthat::expect_identical(names(hit), c("id", "label"))
+  testthat::expect_identical(names(miss), c("id", "label"))
+  testthat::expect_identical(hit$id[1], 5L)
+})

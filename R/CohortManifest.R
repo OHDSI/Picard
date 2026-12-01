@@ -287,7 +287,9 @@ CohortManifest <- R6::R6Class(
     # Find the registered cohort ('active' or 'stale') for this ATLAS id (via
     # the atlasId tag). Returns a one-row data frame (id, label), or zero rows
     # if none. Stale rows count — otherwise re-importing would duplicate them.
-    find_registered_atlas_registration = function(atlasId) {
+    # Build the atlasId lookup for this manifest in one scan. Callers that add
+    # many rows build it once and pass it to each add.
+    build_atlas_index = function() {
       conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
@@ -297,13 +299,25 @@ CohortManifest <- R6::R6Class(
          WHERE status IN ('active', 'stale') AND tags IS NOT NULL"
       )
 
-      for (i in seq_len(nrow(rows))) {
-        parsed <- tryCatch(jsonlite::fromJSON(rows$tags[i]), error = function(e) NULL)
-        if (!is.null(parsed$atlasId) && as.integer(parsed$atlasId) == as.integer(atlasId)) {
-          return(rows[i, c("id", "label")])
-        }
+      index <- manifest_atlas_index(rows)
+      return(index)
+    },
+
+    # Find the registered row carrying this atlasId, if any.
+    #
+    # `index` is an optional prebuilt lookup from manifest_atlas_index(). A
+    # caller importing many rows builds it once and passes it to every add,
+    # which is what keeps the import linear -- without it each add re-scans the
+    # table and re-parses every row's tags. An index passed in is a snapshot:
+    # it does not see rows inserted after it was built, which is why
+    # importAtlasCohorts() rejects a load file with a duplicate atlasId.
+    find_registered_atlas_registration = function(atlasId, index = NULL) {
+      if (is.null(index)) {
+        index <- private$build_atlas_index()
       }
-      rows[0, c("id", "label")]
+
+      found <- manifest_atlas_index_lookup(index, atlasId)
+      return(found)
     },
 
     # Resolve the upsert target for a derived build. Returns the existing
@@ -2046,9 +2060,18 @@ CohortManifest <- R6::R6Class(
     #'   place — same ID and file path, hash refreshed, `category`/`tags`/atlasId
     #'   replaced, derived dependents marked 'stale'. An unchanged definition
     #'   leaves the file untouched. Default: TRUE (fail-safe).
+    #' @param atlasIndex Named list or NULL. An optional prebuilt atlasId lookup
+    #'   from `manifest_atlas_index()`, used instead of scanning the manifest.
+    #'   `importAtlasCohorts()` builds one once and passes it to every row,
+    #'   which is what keeps a bulk import linear rather than quadratic. An
+    #'   index is a snapshot taken before the first insert, so a caller reusing
+    #'   one across several adds must ensure the atlasIds are distinct — which
+    #'   is why `importAtlasCohorts()` rejects a duplicate atlasId in the load
+    #'   file. Leave `NULL` (default) for a standalone call.
     #'
     #' @return Invisible integer. The assigned cohort ID.
-    addAtlasCohort = function(atlasId, label, category, tags = list(), atlasConnection = NULL, stopIfExists = TRUE) {
+    addAtlasCohort = function(atlasId, label, category, tags = list(), atlasConnection = NULL, stopIfExists = TRUE,
+                              atlasIndex = NULL) {
       if (is.null(atlasConnection)) {
         atlasConnection <- private$.atlasConnection
       }
@@ -2080,7 +2103,7 @@ CohortManifest <- R6::R6Class(
         # re-run under the *old* label (#121). Lockstep with
         # ConceptSetManifest$addAtlasConceptSet().
         if (is.na(existing_id)) {
-          prior <- private$find_registered_atlas_registration(atlasId)
+          prior <- private$find_registered_atlas_registration(atlasId, index = atlasIndex)
           if (nrow(prior) > 0) {
             existing_id <- as.integer(prior$id[1])
             renamed_from <- as.character(prior$label[1])
@@ -2207,7 +2230,7 @@ CohortManifest <- R6::R6Class(
       # Guard: the same ATLAS cohort must not be imported twice under
       # different labels. Only reachable with stopIfExists = TRUE — the rename
       # path above handles the relabel case.
-      dup <- private$find_registered_atlas_registration(atlasId)
+      dup <- private$find_registered_atlas_registration(atlasId, index = atlasIndex)
       if (nrow(dup) > 0) {
         cli::cli_abort(c(
           "ATLAS cohort {atlasId} is already registered as cohort {dup$id[1]} ({dup$label[1]}).",
@@ -2311,9 +2334,20 @@ CohortManifest <- R6::R6Class(
         cli::cli_abort("cohortsLoad missing required columns: {paste(missing_cols, collapse = ', ')}")
       }
 
+      # A load file naming the same ATLAS cohort, or the same label, twice is a
+      # user error -- and it has to be refused before the loop, because the
+      # atlasId lookup below is built once and would not see a row inserted
+      # earlier in the same import.
+      assert_no_duplicate_atlas_load_rows(cohortsLoad, what = "cohort")
+
       # Determine which cohorts are new and need to be loaded
       cm_atlas_subset <- self$queryCohortsByTagName(tagName = "atlasId", tags_format = "json")
       cohort_load_2 <- check_which_atlas_exist(cm_atlas_subset, cohortsLoad)
+
+      # One scan, parsed once, reused by every add below. Previously each
+      # addAtlasCohort() re-scanned the table and re-parsed every row's tags,
+      # so importing n cohorts cost on the order of n^2 JSON parses.
+      atlas_index <- private$build_atlas_index()
 
       # Header
       cli::cli_rule("ATLAS Cohort Import")
@@ -2346,7 +2380,7 @@ CohortManifest <- R6::R6Class(
 
       # Fail fast on label collisions too, before any row is imported
       colliding <- new_cohorts$label[
-        vapply(new_cohorts$label, function(l) !is.na(private$find_registered_id_by_label(l)), logical(1))
+        purrr::map_lgl(new_cohorts$label, function(l) !is.na(private$find_registered_id_by_label(l)))
       ]
       if (length(colliding) > 0) {
         cli::cli_abort(c(
@@ -2368,7 +2402,8 @@ CohortManifest <- R6::R6Class(
             label = row$label,
             category = row$category,
             tags = additional_tags,
-            atlasConnection = atlasConnection
+            atlasConnection = atlasConnection,
+            atlasIndex = atlas_index
           )
           assigned_ids[[row_index]] <- cohort_id
         }
@@ -2388,7 +2423,8 @@ CohortManifest <- R6::R6Class(
             category = row$category,
             tags = additional_tags,
             atlasConnection = atlasConnection,
-            stopIfExists = FALSE
+            stopIfExists = FALSE,
+            atlasIndex = atlas_index
           )
           assigned_ids[[row_index]] <- cohort_id
         }

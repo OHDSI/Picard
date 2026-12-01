@@ -1030,3 +1030,94 @@ testthat::test_that("checkAtlasConceptSets agrees with the stored hash for an un
   ))
   testthat::expect_true(res2$hasChanged[res2$label == "Check Me"])
 })
+
+# --- #168: the ATLAS import index (lockstep with CohortManifest) --------------
+
+testthat::test_that("importAtlasConceptSets scans the manifest once regardless of row count", {
+  setup <- csm_test_new_manifest("csm-atlas-index-bounded")
+  manifest <- setup$manifest
+  jsons <- csm_test_atlas_fixture_jsons_no_capr()
+
+  scans <- 0L
+  testthat::local_mocked_bindings(
+    manifest_atlas_index = function(rows) {
+      scans <<- scans + 1L
+      index <- list()
+      for (i in seq_len(nrow(rows))) {
+        parsed <- tryCatch(jsonlite::fromJSON(rows$tags[i]), error = function(e) NULL)
+        if (is.null(parsed$atlasId)) {
+          next
+        }
+        index[[as.character(as.integer(parsed$atlasId))]] <-
+          list(id = rows$id[i], label = rows$label[i])
+      }
+      index
+    },
+    .package = "picard"
+  )
+
+  conn <- csm_test_fake_atlas_connection(list(
+    "100" = jsons$v1, "200" = jsons$v2, "300" = jsons$v1
+  ))
+  suppressMessages(manifest$importAtlasConceptSets(
+    conceptSetsLoad = data.frame(
+      atlasId = c(100L, 200L, 300L),
+      label = c("One", "Two", "Three"),
+      category = "drug_exposure",
+      stringsAsFactors = FALSE
+    ),
+    atlasConnection = conn
+  ))
+
+  testthat::expect_equal(scans, 1L)
+  testthat::expect_equal(nrow(csm_test_all_rows(manifest)), 3L)
+})
+
+testthat::test_that("importAtlasConceptSets rejects duplicate atlasIds and labels in the load file", {
+  setup <- csm_test_new_manifest("csm-atlas-dup")
+  manifest <- setup$manifest
+  jsons <- csm_test_atlas_fixture_jsons_no_capr()
+  conn <- csm_test_fake_atlas_connection(list("100" = jsons$v1, "200" = jsons$v2))
+
+  testthat::expect_error(
+    suppressMessages(manifest$importAtlasConceptSets(
+      conceptSetsLoad = data.frame(
+        atlasId = c(100L, 100L), label = c("A", "B"),
+        category = "drug_exposure", stringsAsFactors = FALSE
+      ),
+      atlasConnection = conn
+    )),
+    "same ATLAS id more than once"
+  )
+
+  testthat::expect_error(
+    suppressMessages(manifest$importAtlasConceptSets(
+      conceptSetsLoad = data.frame(
+        atlasId = c(100L, 200L), label = c("Same", "Same"),
+        category = "drug_exposure", stringsAsFactors = FALSE
+      ),
+      atlasConnection = conn
+    )),
+    "same label more than once"
+  )
+
+  testthat::expect_equal(nrow(csm_test_all_rows(manifest)), 0L)
+})
+
+testthat::test_that("addAtlasConceptSet still guards duplicates without a prebuilt index", {
+  setup <- csm_test_new_manifest("csm-atlas-no-index")
+  manifest <- setup$manifest
+  jsons <- csm_test_atlas_fixture_jsons_no_capr()
+  conn <- csm_test_fake_atlas_connection(list("100" = jsons$v1))
+
+  suppressMessages(manifest$addAtlasConceptSet(
+    atlasId = 100L, label = "Solo", category = "drug_exposure", atlasConnection = conn
+  ))
+
+  testthat::expect_error(
+    suppressMessages(manifest$addAtlasConceptSet(
+      atlasId = 100L, label = "Solo Again", category = "drug_exposure", atlasConnection = conn
+    )),
+    "already registered"
+  )
+})

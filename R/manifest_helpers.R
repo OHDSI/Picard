@@ -466,6 +466,126 @@ manifest_canonical_json <- function(x) {
   return(canonical)
 }
 
+# Build an atlasId -> row lookup from a manifest's tags column, visiting each
+# row's JSON exactly once.
+#
+# `atlasId` lives inside the serialized `tags` object rather than in a column of
+# its own, deliberately: it is an API locator meaningful only on the ATLAS
+# route, not an identity (M10 of the manifest class review). Answering "is this
+# atlasId already registered?" therefore means deserializing tags -- and doing
+# that once per lookup made a bulk import quadratic, n rows against n parses,
+# because `importAtlasCohorts()` computed the lookup up front and then had every
+# `addAtlasCohort()` re-derive it by full scan.
+#
+# Building it once makes each subsequent question a hash hit. Note that is also
+# faster than promoting `atlasId` to an indexed column would be: an index is
+# O(log n) *per query*, and the loop would still issue one query per row.
+#
+# @param rows Data frame with `id`, `label` and `tags` columns.
+# @return Named list keyed by atlasId as character; each element is a list of
+#   `id` and `label`. Rows whose tags do not parse, or carry no usable
+#   `atlasId`, are omitted.
+manifest_atlas_index <- function(rows) {
+  index <- list()
+  if (is.null(rows) || nrow(rows) == 0) {
+    return(index)
+  }
+
+  for (i in seq_len(nrow(rows))) {
+    parsed <- tryCatch(
+      jsonlite::fromJSON(rows$tags[i]),
+      error = function(e) NULL
+    )
+    if (is.null(parsed) || is.null(parsed$atlasId)) {
+      next
+    }
+
+    key <- suppressWarnings(as.integer(parsed$atlasId))
+    if (is.na(key)) {
+      next
+    }
+
+    key <- as.character(key)
+    # First registration wins, matching the scan this replaces: it returned on
+    # the first match in the order the query produced, which is id order.
+    if (is.null(index[[key]])) {
+      index[[key]] <- list(id = rows$id[i], label = rows$label[i])
+    }
+  }
+
+  return(index)
+}
+
+# Look one atlasId up in an index from manifest_atlas_index().
+#
+# Returns the same shape the scan it replaces returned -- a data frame of `id`
+# and `label`, zero rows for a miss -- so callers keep using `nrow()` and
+# `$id[1]`.
+#
+# @param index Named list from manifest_atlas_index().
+# @param atlasId Integer-ish. The ATLAS id to look up.
+# @return Data frame with `id` and `label`; zero rows when not registered.
+manifest_atlas_index_lookup <- function(index, atlasId) {
+  empty <- data.frame(
+    id = integer(0),
+    label = character(0),
+    stringsAsFactors = FALSE
+  )
+
+  key <- suppressWarnings(as.integer(atlasId))
+  if (is.na(key)) {
+    return(empty)
+  }
+
+  hit <- index[[as.character(key)]]
+  if (is.null(hit)) {
+    return(empty)
+  }
+
+  found <- data.frame(
+    id = hit$id,
+    label = hit$label,
+    stringsAsFactors = FALSE
+  )
+  return(found)
+}
+
+# Abort when a load file names the same ATLAS id, or the same label, twice.
+#
+# Required for correctness, not just tidiness. The import loop now carries a
+# lookup built before the first insert, so a second row sharing an atlasId would
+# not see the row the first one registered and would register a duplicate. The
+# full scan this replaces happened to catch that, because it re-read the table
+# each time. Rejecting the load file up front is the better fix than keeping a
+# mutable index in step: naming the same ATLAS asset twice is a mistake worth
+# reporting rather than silently collapsing.
+#
+# @param load Data frame. The load file, with `atlasId` and `label` columns.
+# @param what Character. Noun for the error message ("cohort"/"concept set").
+# @return Invisibly NULL.
+assert_no_duplicate_atlas_load_rows <- function(load, what = "cohort") {
+  checkmate::assert_data_frame(load)
+  checkmate::assert_string(what, min.chars = 1)
+
+  duplicated_ids <- unique(load$atlasId[duplicated(load$atlasId)])
+  if (length(duplicated_ids) > 0) {
+    cli::cli_abort(c(
+      "The load file lists the same ATLAS id more than once: {paste(duplicated_ids, collapse = ', ')}.",
+      i = "Each ATLAS {what} may appear only once per import. Remove the duplicate rows."
+    ))
+  }
+
+  duplicated_labels <- unique(load$label[duplicated(load$label)])
+  if (length(duplicated_labels) > 0) {
+    cli::cli_abort(c(
+      "The load file uses the same label more than once: {paste(duplicated_labels, collapse = ', ')}.",
+      i = "Labels identify a manifest row, so they must be unique. Rename the duplicate rows."
+    ))
+  }
+
+  return(invisible(NULL))
+}
+
 # ============================================================
 # COHORT MANIFEST HELPERS
 # ============================================================

@@ -564,7 +564,8 @@ the cohort in the manifest.
   category,
   tags = list(),
   atlasConnection = NULL,
-  stopIfExists = TRUE
+  stopIfExists = TRUE,
+  atlasIndex = NULL
 )}
     \if{html}{\out{</div>}}
   }
@@ -584,6 +585,14 @@ the current definition from ATLAS and updates the registered cohort in
 place — same ID and file path, hash refreshed, \code{category}/\code{tags}/atlasId
 replaced, derived dependents marked 'stale'. An unchanged definition
 leaves the file untouched. Default: TRUE (fail-safe).}
+      \item{\code{atlasIndex}}{Named list or NULL. An optional prebuilt atlasId lookup
+from \code{manifest_atlas_index()}, used instead of scanning the manifest.
+\code{importAtlasCohorts()} builds one once and passes it to every row,
+which is what keeps a bulk import linear rather than quadratic. An
+index is a snapshot taken before the first insert, so a caller reusing
+one across several adds must ensure the atlasIds are distinct — which
+is why \code{importAtlasCohorts()} rejects a duplicate atlasId in the load
+file. Leave \code{NULL} (default) for a standalone call.}
     }
     \if{html}{\out{</div>}}
   }

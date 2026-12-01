@@ -1671,3 +1671,121 @@ testthat::test_that("insert_cohort allocates sequential IDs inside a transaction
   tbl <- manifest$tabulateManifest()
   testthat::expect_equal(sort(tbl$id), c(1L, 2L))
 })
+
+# --- #168: the ATLAS import index ---------------------------------------------
+
+# Testing: the bounded-work guarantee. The import used to compute the atlasId
+# lookup once up front, discard it, and then have every addAtlasCohort()
+# re-derive it by full scan -- n rows against n JSON parses. Counting scans is
+# the assertion that matters, because the behavioural tests pass either way:
+# the old code was correct, just quadratic.
+testthat::test_that("importAtlasCohorts scans the manifest once regardless of row count", {
+  setup <- cm_test_new_manifest("mgmt-atlas-index-bounded")
+  manifest <- setup$manifest
+  jsons <- cm_test_atlas_fixture_jsons()
+
+  scans <- 0L
+  testthat::local_mocked_bindings(
+    manifest_atlas_index = function(rows) {
+      scans <<- scans + 1L
+      index <- list()
+      for (i in seq_len(nrow(rows))) {
+        parsed <- tryCatch(jsonlite::fromJSON(rows$tags[i]), error = function(e) NULL)
+        if (is.null(parsed$atlasId)) {
+          next
+        }
+        index[[as.character(as.integer(parsed$atlasId))]] <-
+          list(id = rows$id[i], label = rows$label[i])
+      }
+      index
+    },
+    .package = "picard"
+  )
+
+  conn <- cm_test_fake_atlas_connection(list(
+    "100" = jsons$v1, "200" = jsons$v2, "300" = jsons$v1, "400" = jsons$v2
+  ))
+  suppressMessages(manifest$importAtlasCohorts(
+    cohortsLoad = data.frame(
+      atlasId = c(100L, 200L, 300L, 400L),
+      label = c("One", "Two", "Three", "Four"),
+      category = "Test",
+      stringsAsFactors = FALSE
+    ),
+    atlasConnection = conn
+  ))
+
+  # One build for the import; the per-add lookups reuse it.
+  testthat::expect_equal(scans, 1L)
+  testthat::expect_equal(nrow(manifest$tabulateManifest(filter = "active")), 4L)
+})
+
+# Testing: the correctness trap the index introduces. A prebuilt lookup is a
+# snapshot taken before the first insert, so a second row sharing an atlasId
+# would not see the row the first one registered. The full scan this replaces
+# happened to catch that by re-reading the table every time, so the guard has
+# to be explicit.
+testthat::test_that("importAtlasCohorts rejects a duplicate atlasId in the load file", {
+  setup <- cm_test_new_manifest("mgmt-atlas-dup-id")
+  manifest <- setup$manifest
+  jsons <- cm_test_atlas_fixture_jsons()
+  conn <- cm_test_fake_atlas_connection(list("100" = jsons$v1))
+
+  testthat::expect_error(
+    suppressMessages(manifest$importAtlasCohorts(
+      cohortsLoad = data.frame(
+        atlasId = c(100L, 100L),
+        label = c("First", "Second"),
+        category = "Test",
+        stringsAsFactors = FALSE
+      ),
+      atlasConnection = conn
+    )),
+    "same ATLAS id more than once"
+  )
+
+  # Refused before anything was written.
+  testthat::expect_equal(nrow(cm_test_all_rows(manifest)), 0L)
+})
+
+testthat::test_that("importAtlasCohorts rejects a duplicate label in the load file", {
+  setup <- cm_test_new_manifest("mgmt-atlas-dup-label")
+  manifest <- setup$manifest
+  jsons <- cm_test_atlas_fixture_jsons()
+  conn <- cm_test_fake_atlas_connection(list("100" = jsons$v1, "200" = jsons$v2))
+
+  testthat::expect_error(
+    suppressMessages(manifest$importAtlasCohorts(
+      cohortsLoad = data.frame(
+        atlasId = c(100L, 200L),
+        label = c("Same", "Same"),
+        category = "Test",
+        stringsAsFactors = FALSE
+      ),
+      atlasConnection = conn
+    )),
+    "same label more than once"
+  )
+
+  testthat::expect_equal(nrow(cm_test_all_rows(manifest)), 0L)
+})
+
+# Testing: a standalone addAtlasCohort() still works with no index supplied --
+# the parameter is an optimization for bulk callers, not a new requirement.
+testthat::test_that("addAtlasCohort still guards duplicates without a prebuilt index", {
+  setup <- cm_test_new_manifest("mgmt-atlas-no-index")
+  manifest <- setup$manifest
+  jsons <- cm_test_atlas_fixture_jsons()
+  conn <- cm_test_fake_atlas_connection(list("100" = jsons$v1))
+
+  suppressMessages(manifest$addAtlasCohort(
+    atlasId = 100L, label = "Solo", category = "Test", atlasConnection = conn
+  ))
+
+  testthat::expect_error(
+    suppressMessages(manifest$addAtlasCohort(
+      atlasId = 100L, label = "Solo Again", category = "Test", atlasConnection = conn
+    )),
+    "already registered"
+  )
+})
