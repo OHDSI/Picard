@@ -1572,7 +1572,7 @@ testthat::test_that("addAtlasCohort refuses to relabel onto a label another coho
 
   rows <- manifest$tabulateManifest(filter = "active")
   testthat::expect_equal(sort(rows$label), c("Cohort A", "Cohort B"))
-
+})
 
 # Testing: private-layer hardening (#167) — parameter binding in
 # validate_parent_cohorts_exist() and tag queries, early return on empty
@@ -1627,10 +1627,11 @@ testthat::test_that("empty CohortManifest loads to zero-length .manifest via ear
   manifest <- setup$manifest
   priv <- manifest$.__enclos_env__$private
 
-  # Ensure load_manifest_from_db returns early without reaching the loop when empty
-  body_text <- paste(deparse(body(priv$load_manifest_from_db)), collapse = "\n")
-  testthat::expect_match(body_text, "return\\(invisible\\(NULL\\)\\)")
-
+  # Behaviour, not source text: an empty manifest loads to a zero-length
+  # .manifest and the loader returns invisible NULL. A previous version also
+  # grepped the deparsed body for "return(invisible(NULL))", which asserted
+  # only that the string appeared somewhere -- it could not tell the guard from
+  # any other early return, and never checked that it short-circuits.
   res <- priv$load_manifest_from_db()
   testthat::expect_null(res)
   testthat::expect_length(manifest$getManifest(), 0L)

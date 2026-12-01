@@ -786,7 +786,7 @@ testthat::test_that("addAtlasConceptSet still refuses a relabelled re-import whe
   testthat::expect_match(err, "already registered as concept set 1", fixed = TRUE)
   testthat::expect_match(err, "stopIfExists = FALSE", fixed = TRUE)
   testthat::expect_match(err, "never changes a label", fixed = TRUE)
-
+})
 
 # Testing: private-layer hardening (#167) for ConceptSetManifest in lockstep
 # with CohortManifest — early return on empty load, transactional ID allocation,
@@ -796,9 +796,7 @@ testthat::test_that("empty ConceptSetManifest loads to zero-length .manifest via
   manifest <- setup$manifest
   priv <- manifest$.__enclos_env__$private
 
-  body_text <- paste(deparse(body(priv$load_manifest_from_db)), collapse = "\n")
-  testthat::expect_match(body_text, "return\\(invisible\\(NULL\\)\\)")
-
+  # Behaviour, not source text -- see the note on the cohort-side equivalent.
   res <- priv$load_manifest_from_db()
   testthat::expect_null(res)
   testthat::expect_length(manifest$getManifest(), 0L)

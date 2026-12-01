@@ -135,7 +135,7 @@ ConceptSetManifest <- R6::R6Class(
         })
       }
 
-      invisible(NULL)
+      return(invisible(NULL))
     },
 
     # Every concept-set JSON on disk with no registered row behind it. Shared
@@ -292,10 +292,10 @@ ConceptSetManifest <- R6::R6Class(
       hash <- rlang::hash(readr::read_file(resolved_file))
 
       # Serialize tags to JSON
-      tags_json <- if (length(tags) > 0) {
-        jsonlite::toJSON(tags, auto_unbox = TRUE)
+      if (length(tags) > 0) {
+        tags_json <- jsonlite::toJSON(tags, auto_unbox = TRUE)
       } else {
-        NA_character_
+        tags_json <- NA_character_
       }
 
       # Store the path relative to the study repository root so the manifest

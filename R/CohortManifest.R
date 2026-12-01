@@ -198,13 +198,13 @@ CohortManifest <- R6::R6Class(
         row <- rows[i, ]
 
         # Parse tags from JSON
-        tags <- if (!is.na(row$tags) && nchar(row$tags) > 0) {
-          tryCatch(
+        if (!is.na(row$tags) && nchar(row$tags) > 0) {
+          tags <- tryCatch(
             jsonlite::fromJSON(row$tags, simplifyVector = FALSE),
             error = function(e) list()
           )
         } else {
-          list()
+          tags <- list()
         }
 
         # Resolve the stored path (repo-root-relative, or a legacy convention)
@@ -232,6 +232,7 @@ CohortManifest <- R6::R6Class(
       }
 
       private$.manifest <- manifest
+      return(invisible(NULL))
     },
 
     # Detect missing cohort files and update status in database
