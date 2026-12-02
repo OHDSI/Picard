@@ -12,6 +12,38 @@ Upon initialization, it loads and validates cohort definitions from either
 JSON (CIRCE format) or SQL files, and creates a hash to uniquely identify
 the generated SQL.
 }
+\section{The two hashes}{
+
+A \code{CohortDef} carries two hashes, and they answer different questions.
+\itemize{
+\item \code{\link[=getFileHash]{getFileHash()}} is the byte-exact SHA256 of the file on disk. It is the
+value stored in the manifest \code{hash} column, and it answers \emph{did the
+registered file change} — so it moves on a line-ending flip or a
+whitespace reformat, which is what makes \code{syncManifest()}'s drift
+detection meaningful.
+\item \code{\link[=getSqlHash]{getSqlHash()}} is the SHA256 of the rendered SQL with line endings
+normalized. It answers \emph{did the cohort this file defines change} — so it
+is stable across a reformat, and it is what gates cohort regeneration in
+the DBMS and task reruns.
+}
+
+For a \code{.sql} cohort — and for every \code{derived} cohort, which is a \code{.sql} file
+under \verb{inputs/cohorts/derived/} — the file content \emph{is} the rendered SQL.
+These two hashes were therefore byte-identical, and the two-signal design
+existed only for CIRCE/JSON cohorts. Normalizing line endings in the SQL
+hash (and only there) separated them: a CRLF rewrite of a \code{.sql} cohort now
+moves the file hash and leaves the SQL hash alone, which is exactly the
+intended meaning of each. They are not interchangeable and are never
+compared to one another.
+
+One consequence is worth knowing: for a JSON cohort the SQL hash tracks the
+\strong{renderer}, not just the file. A CirceR upgrade that changes its generated
+SQL will move every JSON cohort's SQL hash with no file change, regenerating
+every cohort and rerunning every task. That is correct — the SQL really did
+change — but picard does not currently record which CirceR version produced
+a stored checksum, so the cause is not attributable after the fact.
+}
+
 \section{Active bindings}{
   \if{html}{\out{<div class="r6-active-bindings">}}
   \describe{
@@ -132,7 +164,9 @@ Get the file hash
     \if{html}{\out{</div>}}
   }
   \subsection{Returns}{
-    Character. MD5 hash of the raw file content on disk.
+    Character. Prefixed SHA256 hash of the raw bytes of the file on
+disk (\verb{sha256:<hex>}). This is the value stored in the manifest
+\code{hash} column.
 Get the SQL hash
   }
 }
@@ -147,7 +181,10 @@ Get the SQL hash
     \if{html}{\out{</div>}}
   }
   \subsection{Returns}{
-    Character. MD5 hash of the normalized SQL definition (line endings standardized).
+    Character. Prefixed SHA256 hash of the rendered SQL definition
+with line endings normalized to \verb{\\n} (\verb{sha256:<hex>}). Distinct from
+\code{\link[=getFileHash]{getFileHash()}} even for a \code{.sql} cohort, whose file content and
+rendered SQL are the same string.
 Get the cohort ID
   }
 }

@@ -57,6 +57,12 @@ This method updates ATLAS concept sets that have changed in the remote repositor
 Use \code{checkAtlasConceptSets()} first to identify which concept sets have changed, then call
 this method to apply updates.
 
+The mirror of \code{cleanupMissing()}: that repairs rows with no file,
+this removes files with no row. \code{syncManifest()} reports them but
+does not delete them -- a file with no row is inert, so the invariant
+does not need enforcing by destruction. Only the top level of
+\code{json/} is considered; anything nested is support material.
+
 \strong{Requirements:}
 \itemize{
 \item ExecutionSettings must be initialized with a valid database connection
@@ -166,6 +172,9 @@ by finding the reverse mapping relationship. For each concept set:
     \item \href{#method-ConceptSetManifest-getManifestHash}{\code{ConceptSetManifest$getManifestHash()}}
     \item \href{#method-ConceptSetManifest-tabulateManifest}{\code{ConceptSetManifest$tabulateManifest()}}
     \item \href{#method-ConceptSetManifest-viewManifest}{\code{ConceptSetManifest$viewManifest()}}
+    \item \href{#method-ConceptSetManifest-statusReport}{\code{ConceptSetManifest$statusReport()}}
+    \item \href{#method-ConceptSetManifest-print}{\code{ConceptSetManifest$print()}}
+    \item \href{#method-ConceptSetManifest-reloadFromDb}{\code{ConceptSetManifest$reloadFromDb()}}
     \item \href{#method-ConceptSetManifest-getDbPath}{\code{ConceptSetManifest$getDbPath()}}
     \item \href{#method-ConceptSetManifest-getProjectRoot}{\code{ConceptSetManifest$getProjectRoot()}}
     \item \href{#method-ConceptSetManifest-getExecutionSettings}{\code{ConceptSetManifest$getExecutionSettings()}}
@@ -207,6 +216,7 @@ by finding the reverse mapping relationship. For each concept set:
     \item \href{#method-ConceptSetManifest-bulkModifyTagValue}{\code{ConceptSetManifest$bulkModifyTagValue()}}
     \item \href{#method-ConceptSetManifest-checkAtlasConceptSets}{\code{ConceptSetManifest$checkAtlasConceptSets()}}
     \item \href{#method-ConceptSetManifest-updateAtlasConceptSets}{\code{ConceptSetManifest$updateAtlasConceptSets()}}
+    \item \href{#method-ConceptSetManifest-cleanupOrphans}{\code{ConceptSetManifest$cleanupOrphans()}}
     \item \href{#method-ConceptSetManifest-cleanupMissing}{\code{ConceptSetManifest$cleanupMissing()}}
     \item \href{#method-ConceptSetManifest-syncManifest}{\code{ConceptSetManifest$syncManifest()}}
     \item \href{#method-ConceptSetManifest-grabConceptInfoFromSet}{\code{ConceptSetManifest$grabConceptInfoFromSet()}}
@@ -268,11 +278,25 @@ Compute a deterministic hash of the manifest for task-rerun detection
 concept sets that a task can depend on. Used by the study pipeline (via
 \code{\link[=shouldRerunTask]{shouldRerunTask()}}): when it changes, tasks rerun.
 
-This is distinct from a concept set's \emph{definition hash}
-(\code{ConceptSetDef$getHash()}), which covers only the expression JSON.
-Tasks also select or group concept sets by label, category, or tag, so a
-change to that metadata changes the analysis even when no definition
-changed.
+This is distinct from a concept set's stored hash
+(\code{ConceptSetDef$getHash()}), which is the byte-exact hash of the
+JSON file on disk and is what the manifest \code{hash} column holds.
+The per-concept-set component folded in here is a different value: a
+SHA256 over the \emph{canonicalized} expression JSON, so a cosmetic
+reformat of the file does not rerun tasks even though it does register
+as file drift. Tasks also select or group concept sets by label,
+category, or tag, so a change to that metadata changes the analysis even
+when no definition changed.
+
+The cohort manifest reaches the same property by a different route: its
+per-cohort component is the hash of the \emph{rendered SQL}, and
+rendering already discards JSON whitespace and key order, so it needs no
+explicit canonicalization. The asymmetry is required rather than drift —
+a concept set has no renderer, so canonicalizing the expression is the
+only way to get reformat-immunity. Measured: both sides are stable under
+a whitespace reformat and a key reorder. Do not "align" them by making
+the concept-set side hash its raw JSON; that would reintroduce spurious
+task reruns.
 
 For each concept set, ordered by id, the hash combines:
 \itemize{
@@ -282,8 +306,12 @@ For each concept set, ordered by id, the hash combines:
 the sentinel \code{"<missing>"} when the file is absent from disk
 }
 
-The stored file path is excluded, so path normalization does not force
-spurious reruns.
+JSON-valued columns are canonicalized before hashing: whitespace is
+normalized and object keys are sorted recursively, so supplying the same
+tags in a different order does not move the hash, while reordering a
+JSON array does -- an array's order is part of its meaning. The stored
+file path is excluded, so path normalization does not force spurious
+reruns.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{ConceptSetManifest$getManifestHash()}
@@ -331,16 +359,17 @@ Defaults to "active".}
 \if{html}{\out{<a id="method-ConceptSetManifest-viewManifest"></a>}}
 \if{latex}{\out{\hypertarget{method-ConceptSetManifest-viewManifest}{}}}
 \subsection{\code{ConceptSetManifest$viewManifest()}}{
-  View the concept set manifest in RStudio viewer
+  View the concept set manifest in an interactive table
 
-Opens an interactive RStudio viewer showing key concept set metadata:
-id, label, category, tags, and file_path. This is a convenience function
-for exploring manifest contents without console clutter.
+Opens a \code{DT::datatable()} showing key concept set metadata: id,
+label, category, tags, status, and file_path. A convenience for exploring
+the manifest without console clutter.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{ConceptSetManifest$viewManifest(
   filter = c("active", "deleted", "all"),
-  tags_format = c("nested", "json", "wide")
+  tags_format = c("nested", "json", "wide"),
+  tagDelimiter = " | "
 )}
     \if{html}{\out{</div>}}
   }
@@ -351,15 +380,76 @@ for exploring manifest contents without console clutter.
 Defaults to "active".}
       \item{\code{tags_format}}{Character. One of "nested", "json", or "wide".
 \itemize{
-\item "nested" (default): Tags as structured nested tibble
-\item "json": Tags as raw JSON string
-\item "wide": Tags expanded into individual columns
+\item "nested" (default): tags flattened to readable \code{key: value}
+pairs. A browser table cannot render the nested tibble that
+\code{tabulateManifest()} returns, so the viewer flattens it.
+\item "json": tags as the raw stored JSON string
+\item "wide": tags expanded into one column per tag key
 }}
+      \item{\code{tagDelimiter}}{Character. Separator between tag pairs when
+\code{tags_format = "nested"}. Default \code{" | "}.}
     }
     \if{html}{\out{</div>}}
   }
   \subsection{Returns}{
     Invisibly returns the tibble displayed in the viewer.
+  }
+}
+
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-ConceptSetManifest-statusReport"></a>}}
+\if{latex}{\out{\hypertarget{method-ConceptSetManifest-statusReport}{}}}
+\subsection{\code{ConceptSetManifest$statusReport()}}{
+  Generate a status report for the manifest
+
+Prints a summary table of every registered concept set. The cohort
+manifest's report also carries the source route and the dependency
+graph; concept sets have neither, so this shows what there is rather
+than padding out empty columns.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{ConceptSetManifest$statusReport()}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    Invisible tibble with columns: id, label, category, status.
+  }
+}
+
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-ConceptSetManifest-print"></a>}}
+\if{latex}{\out{\hypertarget{method-ConceptSetManifest-print}{}}}
+\subsection{\code{ConceptSetManifest$print()}}{
+  Print a friendly view of the ConceptSetManifest
+
+Displays key metadata about the manifest and its contents. There is no
+stale tier to report: nothing is generated into the CDM for a concept
+set, so there is nothing for it to go stale against.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{ConceptSetManifest$print()}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    Invisible self.
+Reload the in-memory manifest from the SQLite database
+  }
+}
+
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-ConceptSetManifest-reloadFromDb"></a>}}
+\if{latex}{\out{\hypertarget{method-ConceptSetManifest-reloadFromDb}{}}}
+\subsection{\code{ConceptSetManifest$reloadFromDb()}}{
+  Re-reads all active concept set records from SQLite and rebuilds the
+in-memory list of ConceptSetDef objects. Useful after changes made to the
+database outside this object.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{ConceptSetManifest$reloadFromDb()}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    Invisible self.
 Get the manifest path
   }
 }
@@ -489,7 +579,12 @@ Stores a connection so it does not need to be passed to
   \subsection{Arguments}{
     \if{html}{\out{<div class="arguments">}}
     \describe{
-      \item{\code{filePath}}{Character. Absolute or relative path to a valid CIRCE JSON file.}
+      \item{\code{filePath}}{Character. Path to the source concept set JSON file.
+Read and \strong{copied} into \verb{inputs/conceptSets/json/} under a name derived
+from \code{label}; the copy is what the manifest registers, so a row always
+points at a file inside the study repository. The caller's original file
+is left untouched. Two labels reducing to the same filename are rejected
+rather than overwriting each other.}
       \item{\code{label}}{Character. Display name for the concept set.}
       \item{\code{category}}{Character. Category for the concept set. Defaults to \code{"init"}.}
       \item{\code{tags}}{Named list. Optional extra metadata tags. Defaults to \code{list()}.}
@@ -514,7 +609,8 @@ Stores a connection so it does not need to be passed to
   category = "init",
   tags = list(),
   atlasConnection = NULL,
-  stopIfExists = TRUE
+  stopIfExists = TRUE,
+  atlasIndex = NULL
 )}
     \if{html}{\out{</div>}}
   }
@@ -535,6 +631,14 @@ fetches the current definition from ATLAS and updates the registered
 concept set in place — same ID and file path, hash refreshed,
 \code{category}/\code{tags}/atlasId replaced. An unchanged definition leaves the
 file untouched. Default: TRUE (fail-safe).}
+      \item{\code{atlasIndex}}{Named list or NULL. An optional prebuilt atlasId lookup
+from \code{manifest_atlas_index()}, used instead of scanning the manifest.
+\code{importAtlasConceptSets()} builds one once and passes it to every row,
+which is what keeps a bulk import linear rather than quadratic. An
+index is a snapshot taken before the first insert, so a caller reusing
+one across several adds must ensure the atlasIds are distinct — which
+is why \code{importAtlasConceptSets()} rejects a duplicate atlasId in the
+load file. Leave \code{NULL} (default) for a standalone call.}
     }
     \if{html}{\out{</div>}}
   }
@@ -1049,7 +1153,8 @@ Pass TRUE to skip the prompt (suitable for scripts).}
     \if{html}{\out{</div>}}
   }
   \subsection{Returns}{
-    Invisibly returns TRUE if successful, FALSE otherwise.
+    Invisibly, the integer id marked deleted; an empty integer vector
+when nothing was deleted (unknown id, cancelled prompt, failed update).
   }
 }
 
@@ -1065,11 +1170,12 @@ exclude+descendants), exports the result as JSON, and registers it in the manife
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{ConceptSetManifest$combineConceptSets(
-  conceptSetIds,
+  conceptSetIds = NULL,
   combinedLabel,
   combinedCategory = "combined",
   combinedTags = list(),
-  stopIfExists = TRUE
+  stopIfExists = TRUE,
+  conceptSetEntries = NULL
 )}
     \if{html}{\out{</div>}}
   }
@@ -1088,6 +1194,11 @@ active concept set with \code{combinedLabel} is already registered. If FALSE,
 updates the existing concept set in place via \code{addCaprConceptSet()}'s
 upsert path — it keeps its ID and file path, and \code{combinedCategory}/
 \code{combinedTags} replace the registered metadata. Default: TRUE (fail-safe).}
+      \item{\code{conceptSetEntries}}{Data frame. Manifest entry rows (from a query
+method or \code{tabulateManifest()}) whose \code{id} column names the concept
+sets to combine. The preferred route: the rows carry their labels, so
+the log says what was combined rather than which ids. Provide this or
+\code{conceptSetIds}, not both.}
     }
     \if{html}{\out{</div>}}
   }
@@ -1447,6 +1558,29 @@ id, label, atlasId, filePath, hasChanged, localHash, remoteHash
 }
 
 \if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-ConceptSetManifest-cleanupOrphans"></a>}}
+\if{latex}{\out{\hypertarget{method-ConceptSetManifest-cleanupOrphans}{}}}
+\subsection{\code{ConceptSetManifest$cleanupOrphans()}}{
+  Delete concept-set files that have no manifest row
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{ConceptSetManifest$cleanupOrphans(confirm = FALSE)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{confirm}}{Logical. If FALSE (default), list the files and ask for
+confirmation. Pass TRUE to skip the prompt in automation.}
+    }
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    Invisible character vector of the paths removed.
+  }
+}
+
+\if{html}{\out{<hr>}}
 \if{html}{\out{<a id="method-ConceptSetManifest-cleanupMissing"></a>}}
 \if{latex}{\out{\hypertarget{method-ConceptSetManifest-cleanupMissing}{}}}
 \subsection{\code{ConceptSetManifest$cleanupMissing()}}{
@@ -1485,25 +1619,33 @@ the SQLite manifest, and updates both the database and the in-memory list:
 Stored file paths are resolved against the study repository root before any
 disk comparison, and hashes are computed from file contents only, so a row
 is reported as \code{"hash_updated"} only when the file's contents actually
-changed — never because its stored path used an older convention. To
-rewrite legacy stored paths to the current repo-root-relative form, run
-\code{normalizeConceptSetManifestPaths()} once.
+changed — never because its stored path used an older convention, and
+never because its stored hash predates the current hash format. A row
+whose hash is merely in the older format, and which still describes its
+file exactly, is rewritten and reported as \code{"hash_rebaselined"}
+instead. To
+Legacy stored paths were rewritten to the repo-root-relative form when the
+manifest was migrated to schema v1, so every stored path is a single
+convention by the time this method sees it.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
-    \preformatted{ConceptSetManifest$syncManifest(strict_mode = TRUE)}
+    \preformatted{ConceptSetManifest$syncManifest(orphanAction = c("warn", "remove"))}
     \if{html}{\out{</div>}}
   }
   \subsection{Arguments}{
     \if{html}{\out{<div class="arguments">}}
     \describe{
-      \item{\code{strict_mode}}{Logical. If TRUE (default), automatically removes orphaned files found
-on disk. If FALSE, only warns about them without deletion. Default: TRUE.}
+      \item{\code{orphanAction}}{Character. What to do about concept-set files that have
+no manifest row. \code{"warn"} (the default) reports them and leaves them
+alone; \code{"remove"} deletes them. Prefer \code{$cleanupOrphans()}.
+Only the top level of \code{json/} is scanned.}
     }
     \if{html}{\out{</div>}}
   }
   \subsection{Returns}{
     Data frame with columns: id, label, action
-(\code{"hash_updated"}, \code{"missing_flagged"}, \code{"unchanged"}, or
+(\code{"hash_updated"}, \code{"hash_rebaselined"},
+\code{"missing_flagged"}, \code{"unchanged"}, or
 \code{"auto_removed_orphan"}).
   }
 }

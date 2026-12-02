@@ -23,22 +23,33 @@ CohortManifest <- R6::R6Class(
     .executionSettings = NULL,
     .atlasConnection = NULL,
 
-    # Resolve a stored file_path to an absolute path on disk, tolerating the
-    # legacy path conventions (absolute / repo-root-relative /
-    # manifest-folder-relative). See resolve_manifest_path() in
-    # manifest_helpers.R.
-    resolve_path = function(stored_path) {
-      resolve_manifest_path(
-        stored_path = stored_path,
-        project_root = private$.projectRoot,
-        manifest_dir = private$.manifestDir
+    # Open a connection to the manifest database, but only after checking the
+    # file is still there -- hence safe_connect() rather than a bare dbConnect().
+    #
+    # DBI::dbConnect(RSQLite::SQLite(), path) *creates* a zero-byte file when
+    # path does not exist, so an unguarded connection manufactures a table-less
+    # database and the query that follows fails with an opaque "no such table"
+    # (#69). The bogus file then exists, so the next loadCohortManifest() passes
+    # its own existence check and fails deeper instead.
+    #
+    # This object holds a path, not a handle, so the file can disappear beneath
+    # it mid-session -- resetCohortManifest() at "manifest" or "full" scope
+    # deletes it, and so does a git checkout or a manual delete. Every method
+    # that opens its own connection goes through here; only init_manifest()
+    # connects directly, because creating the database is its job.
+    #
+    # Existence only, deliberately: it is a pure stat, so it stays free on the
+    # per-cohort generation paths. See assert_manifest_db().
+    safe_connect = function() {
+      assert_manifest_db(
+        private$.dbPath,
+        table = "cohort_manifest",
+        checkTable = FALSE
       )
-    },
 
-    # Express a path relative to the study repository root, the form stored in
-    # the file_path column for newly registered files.
-    to_manifest_path = function(path) {
-      manifest_path_relative(path, private$.projectRoot)
+      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+
+      return(conn)
     },
 
     # Initialize the SQLite database
@@ -49,7 +60,6 @@ CohortManifest <- R6::R6Class(
         dir.create(dbDir, recursive = TRUE, showWarnings = FALSE)
       }
 
-      # Check if database file already exists
       db_exists <- file.exists(dbPath)
 
       conn <- DBI::dbConnect(RSQLite::SQLite(), dbPath)
@@ -59,94 +69,27 @@ CohortManifest <- R6::R6Class(
         cli::cli_alert_info("Initializing manifest at {dbPath}.")
       }
 
-      # Create cohort table with new schema
-      DBI::dbExecute(
-        conn,
-        "CREATE TABLE IF NOT EXISTS cohort_manifest (
-          id INTEGER PRIMARY KEY,
-          label TEXT NOT NULL,
-          category TEXT NOT NULL,
-          tags TEXT,
-          file_path TEXT NOT NULL,
-          hash TEXT NOT NULL,
-          source_type TEXT NOT NULL,
-          cohort_type TEXT NOT NULL,
-          depends_on TEXT,
-          dependency_rule TEXT,
-          status TEXT DEFAULT 'active',
-          created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-          updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-          deleted_at DATETIME DEFAULT NULL
-        )"
-      )
+      manifest_create_table(conn, "cohort_manifest")
+      manifest_migrate_schema(conn, "cohort_manifest")
 
-      # Create unique indexes scoped to registered records. 'stale' rows are
-      # still registered (they own their label and file path until deleted),
-      # so they must be covered too. Older manifests carry indexes scoped to
-      # status = 'active' only — drop and recreate so they widen on load.
-      private$ensure_registered_index(
-        conn,
+      # Create unique indexes scoped to registered records. Do for file_path and label
+      manifest_ensure_index(
+        conn = conn,
+        table = "cohort_manifest",
         indexName = "idx_label_active",
         column = "label"
       )
-      private$ensure_registered_index(
-        conn,
+      manifest_ensure_index(
+        conn = conn,
+        table = "cohort_manifest",
         indexName = "idx_filepath_active",
         column = "file_path"
       )
-
-      # suppress message since it will always exist
-      # if (db_exists) {
-      #   cli::cli_alert_warning("Manifest already exists at {dbPath}.")
-      # }
-    },
-
-    # Create (or widen) a unique partial index covering registered rows.
-    # Recreating is idempotent and cheap; it is skipped when the existing
-    # index already has the wanted definition. If widening would violate
-    # uniqueness (a pre-existing duplicate label/path across active and stale
-    # rows), the old index is restored and the user is warned rather than
-    # blocked — the R-level validators still catch new duplicates.
-    ensure_registered_index = function(conn, indexName, column) {
-      wanted <- paste0(
-        "CREATE UNIQUE INDEX ", indexName,
-        " ON cohort_manifest(", column, ") WHERE status IN ('active', 'stale')"
-      )
-
-      current <- DBI::dbGetQuery(
-        conn,
-        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?",
-        list(indexName)
-      )
-
-      if (nrow(current) > 0) {
-        normalized <- gsub("\\s+", " ", trimws(current$sql[1]))
-        if (identical(normalized, wanted)) {
-          return(invisible(NULL))
-        }
-        DBI::dbExecute(conn, paste0("DROP INDEX IF EXISTS ", indexName))
-      }
-
-      created <- tryCatch({
-        DBI::dbExecute(conn, wanted)
-        TRUE
-      }, error = function(e) {
-        cli::cli_alert_warning(
-          "Could not widen manifest index {indexName} to cover stale cohorts: {conditionMessage(e)}"
-        )
-        FALSE
-      })
-
-      if (!created && nrow(current) > 0) {
-        try(DBI::dbExecute(conn, current$sql[1]), silent = TRUE)
-      }
-
-      invisible(NULL)
     },
 
     # Load manifest entries from SQLite into in-memory list of CohortDef objects
     load_manifest_from_db = function() {
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       # Stale cohorts stay loaded: their definition is still current, only the
@@ -156,12 +99,13 @@ CohortManifest <- R6::R6Class(
         conn,
         "SELECT id, label, category, tags, file_path, hash, source_type, cohort_type
          FROM cohort_manifest
-         WHERE status IN ('active', 'stale')"
+         WHERE status IN ('active', 'stale')
+         ORDER BY id"
       )
 
       if (nrow(rows) == 0) {
         private$.manifest <- list()
-        invisible(NULL)
+        return(invisible(NULL))
       }
 
       manifest <- list()
@@ -169,19 +113,19 @@ CohortManifest <- R6::R6Class(
         row <- rows[i, ]
 
         # Parse tags from JSON
-        tags <- if (!is.na(row$tags) && nchar(row$tags) > 0) {
-          tryCatch(
+        if (!is.na(row$tags) && nchar(row$tags) > 0) {
+          tags <- tryCatch(
             jsonlite::fromJSON(row$tags, simplifyVector = FALSE),
             error = function(e) list()
           )
         } else {
-          list()
+          tags <- list()
         }
 
         # Resolve the stored path (repo-root-relative, or a legacy convention)
         # to an absolute path before touching disk. CohortDef$new() asserts the
         # file exists, so an unresolved relative path would hard-fail here.
-        resolved_path <- private$resolve_path(row$file_path)
+        resolved_path <- resolve_stored_path(stored_path = row$file_path, project_root = private$.projectRoot)
 
         # Only create CohortDef if file exists (skip missing files with a warning)
         if (!file.exists(resolved_path)) {
@@ -203,42 +147,11 @@ CohortManifest <- R6::R6Class(
       }
 
       private$.manifest <- manifest
-    },
-
-    # Detect missing cohort files and update status in database
-    detect_missing_cohorts = function() {
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
-      on.exit(DBI::dbDisconnect(conn))
-      
-      # Get all registered ('active' or 'stale') cohorts from database
-      db_records <- tryCatch({
-        DBI::dbGetQuery(
-          conn,
-          "SELECT id, label, file_path, status FROM cohort_manifest
-           WHERE status IN ('active', 'stale')"
-        )
-      }, error = function(e) {
-        return(data.frame())
-      })
-      
-      if (nrow(db_records) == 0) {
-        return(NULL)
-      }
-      
-      missing_cohorts <- list()
-      
-      for (i in seq_len(nrow(db_records))) {
-        record <- db_records[i, ]
-        if (!file.exists(private$resolve_path(record$file_path))) {
-          missing_cohorts[[length(missing_cohorts) + 1]] <- record
-        }
-      }
-      
-      return(missing_cohorts)
+      return(invisible(NULL))
     },
 
     # Validate that execution settings have been set
-    validateExecutionSettings = function() {
+    validate_execution_settings = function() {
       if (is.null(private$.executionSettings)) {
         stop(
           "This operation requires ExecutionSettings. ",
@@ -250,37 +163,50 @@ CohortManifest <- R6::R6Class(
     # ========== PRIVATE HELPERS FOR ADD METHODS ==========
 
     # Validate that a label is unique among registered entries
-    validate_label_unique = function(label) {
-      existing_id <- private$find_registered_id_by_label(label)
-      if (!is.na(existing_id)) {
-        cli::cli_abort("Label '{label}' is already in use by cohort {existing_id}")
-      }
-    },
-
-    # Return the id of the registered ('active' or 'stale') cohort with this
-    # label, or NA if none exists. Stale cohorts still own their label — they
-    # are pending regeneration, not gone.
-    find_registered_id_by_label = function(label) {
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
-      on.exit(DBI::dbDisconnect(conn))
-
-      existing <- DBI::dbGetQuery(
-        conn,
-        "SELECT id FROM cohort_manifest WHERE label = ? AND status IN ('active', 'stale')",
-        list(label)
+    # `excludeId` is for a rename: it asks whether the label is taken by anyone
+    # *other than* the entry being renamed, which is otherwise the same check.
+    validate_label_unique = function(label, excludeId = NA_integer_) {
+      existing_id <- private$find_registered_id(
+        item = "label",
+        value = label,
+        excludeId = excludeId
       )
 
-      if (nrow(existing) == 0) {
-        return(NA_integer_)
+      if (!is.na(existing_id)) {
+        manifest_label_in_use_abort(
+          table = "cohort_manifest",
+          label = label,
+          existing_id = existing_id
+        )
       }
-      as.integer(existing$id[1])
+
+      return(invisible(NULL))
     },
 
-    # Find the registered cohort ('active' or 'stale') for this ATLAS id (via
-    # the atlasId tag). Returns a one-row data frame (id, label), or zero rows
-    # if none. Stale rows count — otherwise re-importing would duplicate them.
-    find_registered_atlas_registration = function(atlasId) {
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+    # Match a value against one of the two columns this manifest keeps unique,
+    # returning the id of the registered ('active' or 'stale') row holding it or
+    # NA if none does. Stale cohorts still own their label and file path — they
+    # are pending regeneration, not gone.
+    #
+    # The mechanics live in find_registered_id_by(), which derives the
+    # registered statuses from the table name, so ConceptSetManifest carries the
+    # same method with only its own table substituted.
+    find_registered_id = function(item, value, excludeId = NA_integer_) {
+      existing_id <- find_registered_id_by(
+        dbPath = private$.dbPath,
+        table = "cohort_manifest",
+        item = item,
+        value = value,
+        excludeId = excludeId
+      )
+
+      return(existing_id)
+    },
+
+    # Build the atlasId lookup for this manifest in one scan. Callers that add
+    # many rows build it once and pass it to each add.
+    build_atlas_index = function() {
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       rows <- DBI::dbGetQuery(
@@ -289,13 +215,25 @@ CohortManifest <- R6::R6Class(
          WHERE status IN ('active', 'stale') AND tags IS NOT NULL"
       )
 
-      for (i in seq_len(nrow(rows))) {
-        parsed <- tryCatch(jsonlite::fromJSON(rows$tags[i]), error = function(e) NULL)
-        if (!is.null(parsed$atlasId) && as.integer(parsed$atlasId) == as.integer(atlasId)) {
-          return(rows[i, c("id", "label")])
-        }
+      index <- manifest_atlas_index(rows)
+      return(index)
+    },
+
+    # Find the registered row carrying this atlasId, if any.
+    #
+    # `index` is an optional prebuilt lookup from manifest_atlas_index(). A
+    # caller importing many rows builds it once and passes it to every add,
+    # which is what keeps the import linear -- without it each add re-scans the
+    # table and re-parses every row's tags. An index passed in is a snapshot:
+    # it does not see rows inserted after it was built, which is why
+    # importAtlasCohorts() rejects a load file with a duplicate atlasId.
+    find_atlas_registration_row = function(atlasId, index = NULL) {
+      if (is.null(index)) {
+        index <- private$build_atlas_index()
       }
-      rows[0, c("id", "label")]
+
+      found <- manifest_atlas_index_lookup(index, atlasId)
+      return(found)
     },
 
     # Resolve the upsert target for a derived build. Returns the existing
@@ -305,7 +243,7 @@ CohortManifest <- R6::R6Class(
     # type this builder creates (accidental label collision), or when the new
     # parents would create a dependency cycle.
     resolve_derived_upsert = function(label, stopIfExists, parent_ids, cohort_type) {
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       existing <- DBI::dbGetQuery(
@@ -322,10 +260,12 @@ CohortManifest <- R6::R6Class(
       existing_id <- as.integer(existing$id[1])
 
       if (stopIfExists) {
-        cli::cli_abort(c(
-          "Label '{label}' is already in use by cohort {existing_id}.",
-          i = "Re-run with {.code stopIfExists = FALSE} to update the derived cohort in place."
-        ))
+        manifest_label_in_use_abort(
+          table = "cohort_manifest",
+          label = label,
+          existing_id = existing_id,
+          hint = "Re-run with {.code stopIfExists = FALSE} to update the derived cohort in place."
+        )
       }
 
       if (existing$cohort_type[1] %in% c("circe", "custom")) {
@@ -345,7 +285,7 @@ CohortManifest <- R6::R6Class(
 
       # Guard against cycles: the new parents must not include the cohort
       # itself or anything derived from it
-      forbidden <- c(existing_id, findTransitiveDependents(private$.dbPath, existing_id))
+      forbidden <- c(existing_id, find_transitive_dependents(dbPath = private$.dbPath, cohort_ids = existing_id, conn = conn))
       bad_parents <- intersect(as.integer(parent_ids), forbidden)
       if (length(bad_parents) > 0) {
         cli::cli_abort(
@@ -358,25 +298,41 @@ CohortManifest <- R6::R6Class(
 
     # Existing derived definitions are rewritten at their registered location;
     # only new cohorts derive a filename from their label.
-    derived_output_path = function(existingId) {
-      if (is.na(existingId)) {
-        return(NULL)
+    # Resolve where a derived cohort's generated SQL belongs, and verify no other
+    # registered row already owns that path. Returns an absolute path and writes
+    # nothing, so callers render only after it returns.
+    #
+    # Resolve where a definition file belongs, and verify no other registered
+    # row already owns that path. `kind` names the input folder, so the layout
+    # of inputs/cohorts/ is stated here rather than at every call site:
+    #
+    #   "sql"     -> inputs/cohorts/sql/<label>.sql       (staged, addSqlCohort)
+    #   "json"    -> inputs/cohorts/json/<label>.json     (staged, addCirceCohort)
+    #   "derived" -> inputs/cohorts/derived/<label>.sql   (rendered by a builder)
+    #
+    # Replaces the earlier derived_output_path(), which resolved the registered
+    # path on an upsert but left a *new* cohort to compute its own filename --
+    # the route by which two distinct labels mapping to one filename silently
+    # overwrote each other's definition before failing on the unique index.
+    destination_for = function(label, kind, existingId = NA_integer_,
+                               sourcePath = NULL) {
+      ext <- "sql"
+      if (identical(kind, "json")) {
+        ext <- "json"
       }
 
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
-      on.exit(DBI::dbDisconnect(conn))
-
-      existing <- DBI::dbGetQuery(
-        conn,
-        "SELECT file_path FROM cohort_manifest WHERE id = ?",
-        list(existingId)
+      destination <- manifest_resolve_destination(
+        dbPath = private$.dbPath,
+        table = "cohort_manifest",
+        label = label,
+        dir = fs::path(private$.manifestDir, kind),
+        ext = ext,
+        project_root = private$.projectRoot,
+        existingId = existingId,
+        sourcePath = sourcePath
       )
 
-      if (nrow(existing) != 1 || is.na(existing$file_path[1])) {
-        cli::cli_abort("Cannot find the registered file path for derived cohort {existingId}.")
-      }
-
-      private$resolve_path(existing$file_path[1])
+      return(destination)
     },
 
     # Insert a new derived cohort, or — when existingId is not NA — update the
@@ -403,7 +359,7 @@ CohortManifest <- R6::R6Class(
         ))
       }
 
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       previous <- DBI::dbGetQuery(
@@ -415,9 +371,9 @@ CohortManifest <- R6::R6Class(
 
       # Existing derived cohorts must be rendered to their registered path.
       # Resolve both paths so equivalent path conventions remain valid.
-      resolved_file <- private$resolve_path(file_path)
+      resolved_file <- resolve_stored_path(stored_path = file_path, project_root = private$.projectRoot)
       previous_file_path <- previous$file_path[1]
-      previous_resolved <- private$resolve_path(previous_file_path)
+      previous_resolved <- resolve_stored_path(stored_path = previous_file_path, project_root = private$.projectRoot)
 
       if (!identical(as.character(resolved_file), as.character(previous_resolved))) {
         cli::cli_abort(c(
@@ -430,7 +386,7 @@ CohortManifest <- R6::R6Class(
 
       # The rendered file must exist at the registered location.
       hash <- if (file.exists(resolved_file)) {
-        rlang::hash(readr::read_file(resolved_file))
+        manifest_file_hash(resolved_file)
       } else {
         cli::cli_abort(c(
           "Cannot register derived cohort {.val {label}}: file not found.",
@@ -458,7 +414,10 @@ CohortManifest <- R6::R6Class(
       # Compare paths by resolved-absolute form so a pure path-convention
       # difference (e.g. a legacy row rewritten repo-root-relative) is not
       # mistaken for a definition change and does not mark the cohort stale.
-      definition_changed <- !identical(hash, previous$hash[1]) ||
+      # A hash written before the sha256 transition is compared in its own
+      # format rather than assumed stale, so an unchanged definition is not
+      # reported as an edit on first run after upgrade.
+      definition_changed <- !manifest_file_hash_matches(previous$hash[1], resolved_file) ||
         !identical(as.character(resolved_file), as.character(previous_resolved)) ||
         !identical(as.character(depends_on_json), as.character(previous$depends_on[1])) ||
         !identical(as.character(dep_rule_json), as.character(previous$dependency_rule[1]))
@@ -494,7 +453,7 @@ CohortManifest <- R6::R6Class(
 
       # This cohort's own dependents are only out of date if its definition moved
       if (definition_changed) {
-        cascadeStaleDownstream(private$.dbPath, existingId)
+        cascade_stale_downstream(dbPath = private$.dbPath, cohort_ids = existingId, conn = conn)
       }
 
       # Refresh in-memory manifest
@@ -512,51 +471,118 @@ CohortManifest <- R6::R6Class(
       return(existingId)
     },
 
-    # Validate that a file_path is unique among registered entries. Stored rows
-    # may use mixed path conventions (absolute, repo-root-relative, legacy
-    # manifest-folder-relative), so compare on resolved-absolute form rather
-    # than raw string — a raw match would let the same file be registered twice
-    # under two different spellings.
+    # Abort if this file path is already registered. Lockstep with
+    # ConceptSetManifest$validate_filepath_unique(): both own the "path in use"
+    # message so the two classes fail the same way on the same mistake.
+    #
+    # The comparison is on the raw stored string, which is what the file_path
+    # unique index compares too, so the two agree on what counts as a
+    # duplicate. Sound as of schema v1: stored paths are a single convention,
+    # so there is nothing to resolve. This used to resolve *every* stored path
+    # on *every* add purely to compare across the old conventions, at ~1ms per
+    # resolution, which made registering n files cost on the order of n^2
+    # filesystem probes.
     validate_filepath_unique = function(file_path) {
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      existing_id <- private$find_registered_id(item = "file_path", value = file_path)
+      if (!is.na(existing_id)) {
+        cli::cli_abort("File path '{file_path}' is already registered to cohort {existing_id}")
+      }
+
+      return(invisible(NULL))
+    },
+
+    # Every definition file on disk with no registered row behind it.
+    # Shared by syncManifest() (which reports them) and cleanupOrphans()
+    # (which deletes them), so the two can never disagree about the set.
+    find_orphan_files = function() {
+      layout <- manifest_cohort_layout()
+      on_disk <- manifest_layout_files(private$.manifestDir, layout)
+
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
+      placeholders <- paste(rep("?", nrow(layout)), collapse = ", ")
       rows <- DBI::dbGetQuery(
         conn,
-        "SELECT id, file_path FROM cohort_manifest WHERE status IN ('active', 'stale')"
+        paste0(
+          "SELECT file_path FROM cohort_manifest",
+          " WHERE cohort_type IN (", placeholders, ")",
+          " AND status IN ('active', 'stale')"
+        ),
+        as.list(layout$cohort_type)
       )
 
       if (nrow(rows) == 0) {
-        return(invisible(NULL))
+        return(on_disk)
       }
 
-      target <- private$resolve_path(file_path)
-      stored_resolved <- vapply(
+      registered <- purrr::map_chr(
         rows$file_path,
-        function(p) as.character(private$resolve_path(p)),
-        character(1)
+        ~ as.character(resolve_stored_path(stored_path = .x, project_root = private$.projectRoot))
       )
 
-      hit <- which(stored_resolved == as.character(target))
-      if (length(hit) > 0) {
-        cli::cli_abort("File path '{file_path}' is already registered to cohort {rows$id[hit[1]]}")
+      orphans <- on_disk[!(on_disk %in% registered)]
+      return(orphans)
+    },
+
+    # Delete files with no row. Returns both the result rows (so
+    # syncManifest(orphanAction = "remove") and cleanupOrphans() report the same
+    # `auto_removed_orphan` action) and the paths actually removed -- tracked
+    # explicitly rather than inferred from a count, since a deletion in the
+    # middle of the set can fail while later ones succeed.
+    remove_orphan_files = function(orphaned_files) {
+      cli::cli_rule("Removing {length(orphaned_files)} unregistered file(s) from disk")
+
+      rows <- list()
+      removed_paths <- character(0)
+
+      for (f in orphaned_files) {
+        f_rel <- fs::path_rel(f, start = private$.projectRoot)
+        deleted <- tryCatch({
+          # fs::file_delete() throws where unlink() only returned a status
+          # code, so this tryCatch can finally fire.
+          fs::file_delete(f)
+          cli::cli_alert_success("Deleted unregistered file: {f_rel}")
+          TRUE
+        }, error = function(e) {
+          cli::cli_alert_warning("Could not delete unregistered file {f_rel}: {e$message}")
+          FALSE
+        })
+
+        if (deleted) {
+          removed_paths <- c(removed_paths, as.character(f))
+          rows[[length(rows) + 1L]] <- data.frame(
+            id = NA_integer_,
+            label = as.character(fs::path_ext_remove(fs::path_file(f_rel))),
+            action = "auto_removed_orphan",
+            stringsAsFactors = FALSE
+          )
+        }
       }
+
+      ll <- list(rows = rows, paths = removed_paths)
+      return(ll)
     },
 
     # Validate that parent cohort IDs exist and are registered. A 'stale'
     # parent is a valid parent — it is registered and will be regenerated
     # before its dependents on the next generateCohorts() run.
     validate_parent_cohorts_exist = function(cohortIds) {
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      if (length(cohortIds) == 0L) {
+        return(invisible(NULL))
+      }
+
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
-      ids_str <- paste(cohortIds, collapse = ", ")
+      placeholders <- paste(rep("?", length(cohortIds)), collapse = ", ")
       existing <- DBI::dbGetQuery(
         conn,
         paste0(
-          "SELECT id FROM cohort_manifest WHERE id IN (", ids_str, ")",
+          "SELECT id FROM cohort_manifest WHERE id IN (", placeholders, ")",
           " AND status IN ('active', 'stale')"
-        )
+        ),
+        as.list(as.integer(cohortIds))
       )
 
       missing_ids <- setdiff(as.integer(cohortIds), existing$id)
@@ -565,83 +591,29 @@ CohortManifest <- R6::R6Class(
       }
     },
 
-    # Resolve a single manifest entry (1-row data.frame/tibble with id) to cohort ID
+    # Resolve a single manifest entry (1-row data.frame/tibble with id) to a
+    # cohort id. Mechanics in manifest_resolve_entry_id(); ConceptSetManifest
+    # carries the same method with only its own table substituted.
     resolve_single_entry_id = function(entry, arg_name) {
-      if (is.null(entry)) {
-        return(NULL)
-      }
+      id <- manifest_resolve_entry_id(
+        entry = entry,
+        arg_name = arg_name,
+        table = "cohort_manifest"
+      )
 
-      if (!is.data.frame(entry)) {
-        cli::cli_abort(c(
-          "{.arg {arg_name}} must be a data.frame/tibble with an {.field id} column.",
-          i = "Use query methods like {.code queryCohortsByLabel()} and pass the returned row."
-        ))
-      }
-
-      if (!("id" %in% names(entry))) {
-        cli::cli_abort(c(
-          "{.arg {arg_name}} is missing required column {.field id}.",
-          i = "Expected a manifest entry with columns like id, label, category."
-        ))
-      }
-
-      if (nrow(entry) == 0) {
-        cli::cli_abort(c(
-          "{.arg {arg_name}} has 0 rows.",
-          i = "Provide exactly 1 manifest entry row."
-        ))
-      }
-
-      if (nrow(entry) > 1) {
-        cli::cli_abort(c(
-          "{.arg {arg_name}} has {nrow(entry)} rows.",
-          i = "Provide exactly 1 row for single-cohort inputs."
-        ))
-      }
-
-      id <- entry$id[[1]]
-      if (length(id) != 1 || is.na(id)) {
-        cli::cli_abort("{.arg {arg_name}} must contain one non-missing cohort ID in column {.field id}.")
-      }
-
-      checkmate::assert_integerish(id, len = 1, any.missing = FALSE)
-      return(as.integer(id))
+      return(id)
     },
 
-    # Resolve multi-row manifest entries (data.frame/tibble with id) to cohort IDs
+    # Resolve multi-row manifest entries to cohort ids.
     resolve_multi_entry_ids = function(entries, arg_name, min_len = 1L) {
-      if (is.null(entries)) {
-        return(NULL)
-      }
+      ids <- manifest_resolve_entry_ids(
+        entries = entries,
+        arg_name = arg_name,
+        table = "cohort_manifest",
+        min_len = min_len
+      )
 
-      if (!is.data.frame(entries)) {
-        cli::cli_abort(c(
-          "{.arg {arg_name}} must be a data.frame/tibble with an {.field id} column.",
-          i = "Use query methods like {.code queryCohortsByTag()} or {.code tabulateManifest()}."
-        ))
-      }
-
-      if (!("id" %in% names(entries))) {
-        cli::cli_abort(c(
-          "{.arg {arg_name}} is missing required column {.field id}.",
-          i = "Expected a manifest entry table including {.field id}."
-        ))
-      }
-
-      if (nrow(entries) < min_len) {
-        cli::cli_abort(c(
-          "{.arg {arg_name}} has {nrow(entries)} rows; expected at least {min_len}.",
-          i = "Provide more manifest entries."
-        ))
-      }
-
-      ids <- entries$id
-      if (any(is.na(ids))) {
-        cli::cli_abort("{.arg {arg_name}} contains missing values in {.field id}.")
-      }
-
-      checkmate::assert_integerish(ids, min.len = min_len, any.missing = FALSE, unique = TRUE)
-      return(as.integer(ids))
+      return(ids)
     },
 
     register_custom_sql_cohort = function(filePath, label, category, tags = list(),
@@ -740,13 +712,12 @@ CohortManifest <- R6::R6Class(
           cohort_type = "custom_derived"
         )
       } else if (!stopIfExists) {
-        existing_id <- private$find_registered_id_by_label(label)
+        existing_id <- private$find_registered_id(item = "label", value = label)
       } else {
         private$validate_label_unique(label)
       }
 
-      rel_path <- private$to_manifest_path(filePath)
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       # A plain upsert can only overwrite another custom SQL cohort
@@ -765,44 +736,41 @@ CohortManifest <- R6::R6Class(
         cli::cli_alert_info("Cohort {.val {label}} already exists (ID {existing_id}) — updating in place")
       }
 
-      if (!is_dependent) {
-        # Compare on resolved-absolute form: stored rows may use any of the
-        # legacy path conventions, and a raw string match would miss a
-        # duplicate registered under a different spelling.
-        all_rows <- DBI::dbGetQuery(
-          conn,
-          "SELECT id, file_path FROM cohort_manifest WHERE status IN ('active', 'stale')"
-        )
-        target_resolved <- as.character(private$resolve_path(rel_path))
-        match_idx <- if (nrow(all_rows) > 0) {
-          which(vapply(
-            all_rows$file_path,
-            function(p) as.character(private$resolve_path(p)) == target_resolved,
-            logical(1)
-          ))
-        } else {
-          integer(0)
-        }
-        existing_cohort <- all_rows[match_idx, , drop = FALSE]
-
-        # A file-path conflict with the upsert target itself is not a conflict
-        is_self <- nrow(existing_cohort) > 0 && !is.na(existing_id) &&
-          as.integer(existing_cohort$id[1]) == existing_id
-
-        if (nrow(existing_cohort) > 0 && !is_self) {
-          if (isTRUE(stopIfExists)) {
-            cli::cli_abort(c(
-              "File path already registered in manifest (cohort {existing_cohort$id[1]})",
-              i = "Set {.arg stopIfExists = FALSE} to replace registration"
-            ))
-          } else {
-            cli::cli_warn("Replacing existing manifest entry for {.file {rel_path}}")
-          }
-        }
-      }
-
       sql_content <- readr::read_file(filePath)
       .validateCustomSql(sql_content, label)
+
+      # Stage the caller's file into inputs/cohorts/sql/ under a label-derived
+      # name and register the copy, so a row can never point outside the study
+      # repo (which would make the manifest non-portable: syncManifest() on
+      # another machine cannot find the file, soft-deletes the row and cascades
+      # that delete to every derived cohort built on it).
+      #
+      # Validation runs first so an invalid definition never lands in inputs/.
+      # The dependent branch below stages for itself - it renders the caller's
+      # SQL into inputs/cohorts/derived/ - so it is skipped here.
+      staged_path <- filePath
+      if (!is_dependent) {
+        destination <- private$destination_for(
+          label = label,
+          kind = "sql",
+          existingId = existing_id,
+          sourcePath = filePath
+        )
+        staged_path <- manifest_stage_file(destination, filePath, private$.projectRoot)
+
+        # A registration that fails after the copy would leave an unregistered
+        # file behind, which syncManifest() then reports as an orphan.
+        registered <- FALSE
+        on.exit(
+          {
+            if (!registered) {
+              manifest_unstage_file(destination)
+            }
+          },
+          add = TRUE
+        )
+      }
+      rel_path <- manifest_path_relative(path = staged_path, project_root = private$.projectRoot)
 
       if (is_dependent) {
         private$validate_parent_cohorts_exist(as.integer(unname(dependent_ids)))
@@ -842,7 +810,7 @@ CohortManifest <- R6::R6Class(
             label = label,
             sql_content = sql_content,
             header = header,
-            output_path = private$derived_output_path(existing_id)
+            output_path = private$destination_for(label, "derived", existing_id)$path
           ), render_params)
         )
 
@@ -851,7 +819,7 @@ CohortManifest <- R6::R6Class(
           label = label,
           category = category,
           tags = tags,
-          file_path = private$to_manifest_path(sql_path),
+          file_path = manifest_path_relative(path = sql_path, project_root = private$.projectRoot),
           cohort_type = "custom_derived",
           depends_on = as.integer(unname(dependent_ids)),
           dependency_rule = list(
@@ -863,21 +831,30 @@ CohortManifest <- R6::R6Class(
       } else if (!is.na(existing_id)) {
         # Replace metadata wholesale (matching the other upsert routes): tags
         # not re-supplied here are dropped
-        new_tags_json <- if (length(tags) > 0) jsonlite::toJSON(tags, auto_unbox = TRUE) else NA_character_
+        if (length(tags) > 0) {
+          new_tags_json <- jsonlite::toJSON(tags, auto_unbox = TRUE)
+        } else {
+          new_tags_json <- NA_character_
+        }
         metadata_changed <- !identical(as.character(category), as.character(upsert_target$category[1])) ||
           !identical(as.character(new_tags_json), as.character(upsert_target$tags[1]))
         private$update_cohort_def(cohortId = existing_id, category = category, tags = tags, silent = TRUE)
 
-        new_hash <- rlang::hash(sql_content)
+        # Hash the *registered* file rather than the source content: the stored
+        # hash column is defined as the content of the registered file, and
+        # hashing a separate read of the source would silently diverge if
+        # staging ever stopped being byte-exact.
+        new_hash <- manifest_file_hash(staged_path)
         # Compare paths by resolved-absolute form so a pure path-convention
         # difference is not mistaken for a definition change.
-        prev_resolved <- if (!is.na(upsert_target$file_path[1])) {
-          as.character(private$resolve_path(upsert_target$file_path[1]))
+        if (!is.na(upsert_target$file_path[1])) {
+          prev_resolved <- as.character(resolve_stored_path(stored_path = upsert_target$file_path[1], project_root = private$.projectRoot))
         } else {
-          NA_character_
+          prev_resolved <- NA_character_
         }
-        definition_changed <- !identical(new_hash, upsert_target$hash[1]) ||
-          !identical(as.character(private$resolve_path(rel_path)), prev_resolved)
+        rel_path_check <- as.character(resolve_stored_path(stored_path = rel_path, project_root = private$.projectRoot))
+
+        definition_changed <- !manifest_file_hash_matches(upsert_target$hash[1], staged_path) || !identical(rel_path_check, prev_resolved)
 
         if (!definition_changed) {
           if (metadata_changed) {
@@ -892,7 +869,7 @@ CohortManifest <- R6::R6Class(
             list(as.character(rel_path), new_hash, existing_id)
           )
           # Derived cohorts built on this definition are now out of date
-          private$cascade_stale_downstream(existing_id)
+          cascade_stale_downstream(dbPath = private$.dbPath, cohort_ids = existing_id, conn = conn)
 
           if (metadata_changed) {
             cli::cli_alert_success("Updated cohort {existing_id}: {label} — definition and metadata updated")
@@ -914,6 +891,10 @@ CohortManifest <- R6::R6Class(
           depends_on = NULL,
           dependency_rule = NULL
         )
+      }
+
+      if (!is_dependent) {
+        registered <- TRUE
       }
 
       return(invisible(list(id = cohort_id, isNew = is.na(existing_id))))
@@ -941,26 +922,22 @@ CohortManifest <- R6::R6Class(
         ))
       }
 
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
-      on.exit(DBI::dbDisconnect(conn))
-
-      # Get next available ID
-      max_id_result <- DBI::dbGetQuery(conn, "SELECT MAX(id) as max_id FROM cohort_manifest")
-      next_id <- if (is.na(max_id_result$max_id[1])) 1L else as.integer(max_id_result$max_id[1]) + 1L
-
       # Compute hash from file contents. Resolve the incoming path first: a
       # relative path checked/read against the wrong working directory would
-      # silently produce the label sentinel or the wrong hash. Every add*()
-      # method stages the file under inputs/cohorts/ before reaching here, so a
-      # missing file at this point is a real error.
-      resolved_file <- private$resolve_path(file_path)
+      # silently produce the label sentinel or the wrong hash.
+      #
+      # Every add*() method now stages its file under inputs/cohorts/ before
+      # reaching here (the source routes copy it, the derived builders render
+      # it), so `file_path` is always inside the study repo and a missing file
+      # at this point is a real error.
+      resolved_file <- resolve_stored_path(stored_path = file_path, project_root = private$.projectRoot)
       if (!file.exists(resolved_file)) {
         cli::cli_abort(c(
           "Cannot register cohort {.val {label}}: file not found.",
           i = "Expected a definition file at {.path {file_path}}."
         ))
       }
-      hash <- rlang::hash(readr::read_file(resolved_file))
+      hash <- manifest_file_hash(resolved_file)
 
       # Serialize tags to JSON
       if (length(tags) > 0) {
@@ -983,24 +960,27 @@ CohortManifest <- R6::R6Class(
         dep_rule_json <- NA_character_
       }
 
-      DBI::dbExecute(
-        conn,
-        "INSERT INTO cohort_manifest (id, label, category, tags, file_path, hash, source_type, cohort_type, depends_on, dependency_rule, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
-        list(next_id, label, category, tags_json, file_path, hash, source_type, cohort_type, depends_on_json, dep_rule_json)
-      )
+      conn <- private$safe_connect()
+      on.exit(DBI::dbDisconnect(conn))
+
+      next_id <- DBI::dbWithTransaction(conn, {
+        # Get next available ID
+        max_id_result <- DBI::dbGetQuery(conn, "SELECT MAX(id) as max_id FROM cohort_manifest")
+        id_val <- if (is.na(max_id_result$max_id[1])) 1L else as.integer(max_id_result$max_id[1]) + 1L
+
+        DBI::dbExecute(
+          conn,
+          "INSERT INTO cohort_manifest (id, label, category, tags, file_path, hash, source_type, cohort_type, depends_on, dependency_rule, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+          list(id_val, label, category, tags_json, file_path, hash, source_type, cohort_type, depends_on_json, dep_rule_json)
+        )
+        id_val
+      })
 
       # Refresh in-memory manifest
       private$load_manifest_from_db()
 
       return(next_id)
-    },
-
-
-    # Cascade 'stale' status to all transitive downstream dependents of the
-    # given cohort IDs. Delegates to the standalone cascadeStaleDownstream().
-    cascade_stale_downstream = function(cohort_ids) {
-      cascadeStaleDownstream(private$.dbPath, cohort_ids)
     },
 
     # Update metadata for an existing cohort
@@ -1009,7 +989,7 @@ CohortManifest <- R6::R6Class(
     update_cohort_def = function(cohortId, label = NULL, category = NULL, tags = NULL, silent = FALSE) {
       checkmate::assert_int(cohortId)
 
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       # Check that cohort exists and is registered ('active' or 'stale')
@@ -1028,15 +1008,7 @@ CohortManifest <- R6::R6Class(
 
       if (!is.null(label)) {
         checkmate::assert_string(label, min.chars = 1)
-        # Check label uniqueness (excluding self)
-        existing <- DBI::dbGetQuery(
-          conn,
-          "SELECT id FROM cohort_manifest WHERE label = ? AND id != ? AND status IN ('active', 'stale')",
-          list(label, cohortId)
-        )
-        if (nrow(existing) > 0) {
-          cli::cli_abort("Label '{label}' is already in use by cohort {existing$id[1]}")
-        }
+        private$validate_label_unique(label, excludeId = cohortId)
         updates[["label"]] <- label
       }
 
@@ -1091,6 +1063,183 @@ CohortManifest <- R6::R6Class(
         cli::cli_alert_success("Updated cohort {cohortId}")
       }
       invisible(NULL)
+    },
+
+    # soft delete row in sync
+    soft_delete_row = function(rec_id, conn) {
+      DBI::dbExecute(
+        conn,
+        "UPDATE cohort_manifest SET status = 'deleted', deleted_at = CURRENT_TIMESTAMP WHERE id = ?",
+        list(rec_id)
+      )
+
+      private$.manifest <- purrr::keep(
+        private$.manifest,
+        ~ .x$getId() != rec_id
+      )
+
+      return(invisible(NULL))
+    },
+
+    flag_missing_cohort = function(rec, conn) {
+      rec_id <- rec$id
+      rec_label <- rec$label
+      result_rows <- list()
+
+      dependents <- find_transitive_dependents(dbPath = private$.dbPath, cohort_ids = rec_id, conn = conn)
+      private$soft_delete_row(rec_id = rec_id, conn = conn)
+
+      # A stored path that escapes the repo root was never portable: it was
+      # registered before add*() staged its file (#158) and only ever resolved
+      # on the machine that created it.
+      if (startsWith(as.character(rec$file_path), "..")) {
+        cli::cli_alert_warning(
+          "Missing: {rec_label} (ID {rec_id}) — marked as deleted."
+        )
+        cli::cli_bullets(c(
+          "!" = "Its registered path {.path {rec$file_path}} points outside the study repository.",
+          "i" = "That row was created before picard staged definition files, so it only ever resolved on the machine that registered it.",
+          "i" = "Re-register the definition with {.code addSqlCohort()} / {.code addCirceCohort()} to stage a copy inside {.path inputs/}."
+        ))
+      } else {
+        cli::cli_alert_warning(
+          "Missing: {rec_label} (ID {rec_id}) — marked as deleted"
+        )
+      }
+
+      resolved_row <- data.frame(
+        id = rec_id,
+        label = rec_label,
+        action = "missing_flagged",
+        stringsAsFactors = FALSE
+      )
+      result_rows[[length(result_rows) + 1L]] <- resolved_row
+
+      for (dep_id in dependents) {
+        result_rows[[length(result_rows) + 1L]] <- private$flag_missing_dependent(
+          dep_id = dep_id,
+          parent_id = rec_id,
+          conn = conn
+        )
+      }
+
+      return(result_rows)
+    },
+
+    flag_missing_dependent = function(dep_id, parent_id, conn) {
+      dep_row <- DBI::dbGetQuery(
+        conn,
+        "SELECT label FROM cohort_manifest WHERE id = ?",
+        list(dep_id)
+      )
+
+      if (nrow(dep_row) > 0) {
+        dep_label <- dep_row$label[1]
+      } else {
+        dep_label <- NA_character_
+      }
+
+      private$soft_delete_row(rec_id = dep_id, conn = conn)
+      cli::cli_alert_warning(
+        "Cascade: {dep_label} (ID {dep_id}) depends on missing cohort {parent_id} — marked as deleted"
+      )
+
+      result_row <- data.frame(
+        id = dep_id,
+        label = dep_label,
+        action = "cascade_deleted",
+        stringsAsFactors = FALSE
+      )
+
+      return(result_row)
+    },
+
+    refresh_cohort_hash = function(rec, file_path, conn) {
+      rec_id <- rec$id
+      rec_label <- rec$label
+      result_rows <- list()
+
+      tryCatch({
+        category <- rec$category
+        if (is.na(category) || nchar(category) == 0) {
+          category <- "derived"
+        }
+
+        source_type <- rec$source_type
+        if (is.na(source_type) || nchar(source_type) == 0) {
+          source_type <- "derived"
+        }
+
+        cohort_def <- CohortDef$new(
+          label = rec_label,
+          category = category,
+          sourceType = source_type,
+          tags = list(),
+          filePath = file_path
+        )
+        new_hash <- cohort_def$getFileHash()
+
+        # Three outcomes, not two. The stored hash can be in the current
+        # format and matching (nothing to do); still in the pre-sha256 format
+        # while describing the file exactly (a re-baseline -- rewrite the
+        # value, but the definition did not change, so nothing downstream is
+        # stale); or genuinely disagree with the file (drift -- rewrite and
+        # cascade). Collapsing the middle case into drift is what would turn an
+        # upgrade into a repo-wide phantom edit.
+        hash_matches <- manifest_file_hash_matches(rec$hash, file_path)
+        needs_write <- !identical(new_hash, rec$hash)
+
+        if (needs_write) {
+          DBI::dbExecute(
+            conn,
+            "UPDATE cohort_manifest SET hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            list(new_hash, rec_id)
+          )
+
+          idx <- which(purrr::map_lgl(
+            private$.manifest,
+            ~ .x$getId() == rec_id
+          ))
+
+          if (length(idx) > 0) {
+            cohort_def$setId(as.integer(rec_id))
+            cohort_def$setCohortType(rec$cohort_type)
+
+            if (!is.na(rec$tags) && nzchar(rec$tags)) {
+              cohort_def$tags <- jsonlite::fromJSON(
+                rec$tags,
+                simplifyVector = FALSE
+              )
+            }
+
+            private$.manifest[[idx[1]]] <- cohort_def
+          }
+        }
+
+        action <- "unchanged"
+        if (!hash_matches) {
+          action <- "hash_updated"
+        } else if (needs_write) {
+          action <- "hash_rebaselined"
+        }
+
+        resolved_row <- data.frame(
+          id = rec_id,
+          label = rec_label,
+          action = action,
+          stringsAsFactors = FALSE
+        )
+        result_rows[[length(result_rows) + 1L]] <- resolved_row
+
+        if (identical(action, "hash_updated")) {
+          cli::cli_alert_warning("Hash updated: {rec_label} (ID {rec_id})")
+          cascade_stale_downstream(dbPath = private$.dbPath, cohort_ids = rec_id, conn = conn)
+        }
+      }, error = function(e) {
+        cli::cli_alert_danger("Error checking {rec_label}: {e$message}")
+      })
+
+      return(result_rows)
     }
   ),
 
@@ -1161,13 +1310,17 @@ CohortManifest <- R6::R6Class(
     #'
     #' Because the definition hash is over the rendered SQL, a cosmetic
     #' reformat of a cohort's JSON that renders to identical SQL does not move
-    #' the hash. The stored file path is excluded, so path normalization does
-    #' not force spurious reruns.
+    #' the hash. JSON-valued columns are canonicalized the same way: whitespace
+    #' is normalized and object keys are sorted recursively, so supplying the
+    #' same tags in a different order does not move the hash, while reordering
+    #' a JSON array does -- an array's order is part of its meaning. The stored
+    #' file path is excluded, so path normalization does not force spurious
+    #' reruns.
     #'
     #' @return Character. A SHA256 hash string. An empty manifest hashes to a
     #'   stable constant.
     getManifestHash = function() {
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       rows <- DBI::dbGetQuery(
@@ -1233,7 +1386,7 @@ CohortManifest <- R6::R6Class(
     #'     \item \code{created_at} - Timestamp of creation
     #'   }
     reviewDependentCohorts = function() {
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       # All registered derived cohorts (stale ones included — they are still
@@ -1408,85 +1561,51 @@ CohortManifest <- R6::R6Class(
       filter <- match.arg(filter)
       tags_format <- match.arg(tags_format)
 
-      where_clause <- switch(
-        filter,
-        active  = "WHERE status IN ('active', 'stale')",
-        deleted = "WHERE status IN ('deleted', 'purged')",
-        stale   = "WHERE status = 'stale'",
-        all     = ""
+      man <- manifest_tabulate(
+        dbPath = private$.dbPath,
+        table = "cohort_manifest",
+        filter = filter,
+        tags_format = tags_format
       )
 
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
-      on.exit(DBI::dbDisconnect(conn))
-
-      sql <- paste(
-        "SELECT id, label, category, tags, file_path, hash, source_type, cohort_type, status, depends_on, created_at, deleted_at",
-        "FROM cohort_manifest",
-        where_clause,
-        "ORDER BY id"
-      )
-
-      man <- DBI::dbGetQuery(conn, sql) |>
-        tibble::as_tibble()
-
-      # Process tags based on format
-      if (tags_format == "json") {
-        # Keep as-is
-        return(man)
-      } else if (tags_format == "nested") {
-        # Parse JSON string to nested tibble with tag_name/tag_value columns
-        man <- man |>
-          dplyr::mutate(
-            tags = purrr::map(tags, function(tags_json) {
-              parsed_tags <- safe_parse_tags(tags_json)
-              tibble::tibble(
-                tag_name = names(parsed_tags) %||% character(0),
-                tag_value = purrr::map_chr(parsed_tags, function(value) {
-                  if (is.null(value)) {
-                    NA_character_
-                  } else {
-                    as.character(value)
-                  }
-                })
-              )
-            })
-          )
-        return(man)
-      } else if (tags_format == "wide") {
-        # Expand tags into wide format (one column per tag key)
-        man <- man |>
-          dplyr::mutate(
-            tags_list = purrr::map(tags, safe_parse_tags)
-          ) |>
-          tidyr::unnest_wider(tags_list, names_sep = "_") |>
-          dplyr::select(-tags)
-        return(man)
-      }
+      return(man)
     },
 
-    #' @description View the cohort manifest in RStudio viewer
+    #' @description View the cohort manifest in an interactive table
     #'
-    #' Opens an interactive RStudio viewer showing key cohort metadata:
-    #' id, label, category, tags, status, and file_path. This is a convenience
-    #' function for exploring manifest contents without console clutter.
+    #' Opens a \code{DT::datatable()} showing key cohort metadata: id, label,
+    #' category, tags, status, and file_path. A convenience for exploring the
+    #' manifest without console clutter.
     #'
     #' @param filter Character. One of "active", "deleted", "stale", or "all".
     #'   Defaults to "active", which shows every registered cohort — including
     #'   ones marked \code{'stale'} (pending regeneration). See
     #'   \code{tabulateManifest()} for the full filter semantics.
-    #' @param tagDelimiter a character used to seperate tags in the view. Default is |
+    #' @param tags_format Character. One of "nested", "json", or "wide".
+    #'   - "nested" (default): tags flattened to readable \code{key: value}
+    #'     pairs. A browser table cannot render the nested tibble that
+    #'     \code{tabulateManifest()} returns, so the viewer flattens it.
+    #'   - "json": tags as the raw stored JSON string
+    #'   - "wide": tags expanded into one column per tag key
+    #' @param tagDelimiter Character. Separator between tag pairs when
+    #'   \code{tags_format = "nested"}. Default \code{" | "}.
     #' @return Invisibly returns the tibble displayed in the viewer.
-    viewManifest = function(filter = c("active", "deleted", "stale", "all"), tagDelimiter = " | ") {
+    viewManifest = function(filter = c("active", "deleted", "stale", "all"),
+                            tags_format = c("nested", "json", "wide"),
+                            tagDelimiter = " | ") {
       filter <- match.arg(filter)
+      tags_format <- match.arg(tags_format)
 
-      man <- self$tabulateManifest(filter = filter, tags_format = "json") |>
-        dplyr::select("id", "label", "category", "tags", "status", "file_path") |>
-        dplyr::mutate(
-          tags = purrr::map_chr(.data$tags, ~jsonToStingTags(.x, tag_delimiter = tagDelimiter))
-        )
+      man <- self$tabulateManifest(filter = filter, tags_format = "json")
+      shown <- manifest_view_table(
+        man = man,
+        tags_format = tags_format,
+        tag_delimiter = tagDelimiter
+      )
 
-      print(DT::datatable(man))
-      invisible(man)
+      print(DT::datatable(shown))
+
+      return(invisible(shown))
     },
 
     #' Review stale derived cohorts
@@ -1499,13 +1618,13 @@ CohortManifest <- R6::R6Class(
     #' valid SQL; they just need to be re-executed. \code{executeCohortGeneration()}
     #' will run them automatically regardless of checksum state, and clear the flag.
     #'
-    #' Use \code{resetCohortManifest(scope = "derived")} followed by re-running your build
+    #' Use \code{$clearDerivedCohorts()} followed by re-running your build
     #' script if you need to change build parameters rather than just re-execute.
     #'
     #' @return A tibble with columns: id, label, cohort_type, category, depends_on, updated_at.
     #'   Returns \code{NULL} invisibly if no stale cohorts exist.
     reviewStaleCohorts = function() {
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       rows <- DBI::dbGetQuery(
@@ -1526,7 +1645,7 @@ CohortManifest <- R6::R6Class(
         "These cohorts (or a parent they build on) changed since they were last generated. They will be re-executed automatically by {.code executeCohortGeneration()}."
       )
       cli::cli_alert_info(
-        "To change build parameters, run {.code resetCohortManifest(scope = 'derived')} and rebuild."
+        "To change build parameters, run {.code $clearDerivedCohorts()} and rebuild."
       )
 
       result <- tibble::tibble(
@@ -1542,17 +1661,110 @@ CohortManifest <- R6::R6Class(
       invisible(result)
     },
 
+    #' Clear the derived cohort tier
+    #'
+    #' @description
+    #' Drops every derived cohort row and its generated SQL so the derived tier
+    #' can be rebuilt with new parameters. Base cohorts (\code{circe},
+    #' \code{custom}) and their source files are untouched, and the manifest
+    #' database itself survives -- this is an authoring-loop operation, safe to
+    #' run repeatedly, not a teardown.
+    #'
+    #' Derived cohorts are identified by exclusion (any \code{cohort_type} that
+    #' is not \code{circe} or \code{custom}), so a cohort type added later is
+    #' covered without this method having to know about it.
+    #'
+    #' \code{inputs/cohorts/derived/} holds build output, not source: every file
+    #' in it is regenerated from a manifest row plus a template, so clearing it
+    #' loses nothing that cannot be rebuilt. Hand-written SQL belongs in
+    #' \code{inputs/cohorts/sql/} and is untouched.
+    #'
+    #' Replaces \code{resetCohortManifest(scope = "derived")}, which has been
+    #' removed: a routine authoring action should not sit one string literal away
+    #' from \code{scope = "full"}, which also drops the study's OMOP cohort
+    #' tables.
+    #'
+    #' @param confirm Logical. If TRUE (default), the user must type "yes" to
+    #'   proceed. Set to FALSE for non-interactive use.
+    #'
+    #' @return Integer. The number of derived cohort records removed.
+    clearDerivedCohorts = function(confirm = TRUE) {
+      checkmate::assert_logical(confirm, len = 1)
+
+      derivedDir <- fs::path(private$.manifestDir, "derived")
+
+      conn <- private$safe_connect()
+      on.exit(DBI::dbDisconnect(conn), add = TRUE)
+
+      nRows <- DBI::dbGetQuery(
+        conn,
+        "SELECT COUNT(*) AS n FROM cohort_manifest
+          WHERE status IN ('active', 'stale') AND cohort_type NOT IN ('circe', 'custom')"
+      )$n
+
+      nFiles <- 0L
+      if (fs::dir_exists(derivedDir)) {
+        nFiles <- length(fs::dir_ls(derivedDir, recurse = TRUE, type = "file"))
+      }
+
+      cli::cli_rule("Clear Derived Cohorts")
+
+      if (nRows == 0L && nFiles == 0L) {
+        cli::cli_alert_info(
+          "No derived cohorts registered and no files in {.file {fs::path_rel(derivedDir)}} \u2014 nothing to clear."
+        )
+
+        return(0L)
+      }
+
+      cli::cli_alert_danger("The following will be {.strong permanently deleted}:")
+      cli::cli_bullets(c(
+        "x" = "{nRows} derived cohort record(s) from the manifest database",
+        "x" = "{nFiles} generated file(s) in {.file {fs::path_rel(derivedDir)}}"
+      ))
+      cli::cli_alert_info("Base cohorts (circe, custom) and their source files are preserved.")
+
+      if (confirm) {
+        answer <- readline("Type 'yes' to confirm, anything else to cancel: ")
+        if (!identical(trimws(tolower(answer)), "yes")) {
+          cli::cli_alert_info("Cancelled.")
+
+          return(0L)
+        }
+      }
+
+      DBI::dbExecute(
+        conn,
+        "DELETE FROM cohort_manifest WHERE cohort_type NOT IN ('circe', 'custom')"
+      )
+      cli::cli_alert_success("Removed {nRows} derived cohort record(s) from the manifest database.")
+
+      if (nFiles > 0L) {
+        fs::file_delete(fs::dir_ls(derivedDir, recurse = TRUE, type = "file"))
+        cli::cli_alert_success("Cleared {.file {fs::path_rel(derivedDir)}} ({nFiles} file(s)).")
+      }
+
+      private$load_manifest_from_db()
+
+      cli::cli_alert_info(
+        "Rebuild with {.code $buildUnionCohort()}, {.code $buildSubsetCohortTemporal()}, etc."
+      )
+
+      return(nRows)
+    },
+
     #' Reload the in-memory manifest from the SQLite database
     #'
     #' @description
     #' Re-reads all active cohort records from SQLite and rebuilds the in-memory
     #' list of CohortDef objects. Useful after external changes to the database
-    #' (e.g., after \code{resetCohortManifest(scope = "derived")}).
+    #' (e.g., after \code{$clearDerivedCohorts()}).
     #'
     #' @return Invisible self.
     reloadFromDb = function() {
       private$load_manifest_from_db()
-      invisible(self)
+
+      return(invisible(self))
     },
 
     #' Get the manifest path
@@ -1624,9 +1836,18 @@ CohortManifest <- R6::R6Class(
     #'   place — same ID and file path, hash refreshed, `category`/`tags`/atlasId
     #'   replaced, derived dependents marked 'stale'. An unchanged definition
     #'   leaves the file untouched. Default: TRUE (fail-safe).
+    #' @param atlasIndex Named list or NULL. An optional prebuilt atlasId lookup
+    #'   from `manifest_atlas_index()`, used instead of scanning the manifest.
+    #'   `importAtlasCohorts()` builds one once and passes it to every row,
+    #'   which is what keeps a bulk import linear rather than quadratic. An
+    #'   index is a snapshot taken before the first insert, so a caller reusing
+    #'   one across several adds must ensure the atlasIds are distinct — which
+    #'   is why `importAtlasCohorts()` rejects a duplicate atlasId in the load
+    #'   file. Leave `NULL` (default) for a standalone call.
     #'
     #' @return Invisible integer. The assigned cohort ID.
-    addAtlasCohort = function(atlasId, label, category, tags = list(), atlasConnection = NULL, stopIfExists = TRUE) {
+    addAtlasCohort = function(atlasId, label, category, tags = list(), atlasConnection = NULL, stopIfExists = TRUE,
+                              atlasIndex = NULL) {
       if (is.null(atlasConnection)) {
         atlasConnection <- private$.atlasConnection
       }
@@ -1645,12 +1866,34 @@ CohortManifest <- R6::R6Class(
       checkmate::assert_flag(stopIfExists)
 
       # Upsert path: refresh the registered cohort from ATLAS in place
+      renamed_from <- NA_character_
       if (!stopIfExists) {
-        existing_id <- private$find_registered_id_by_label(label)
-        if (!is.na(existing_id)) {
-          cli::cli_alert_info("Cohort {.val {label}} already exists (ID {existing_id}) — updating from ATLAS in place")
+        # The label is the manifest's identity, so it is the primary lookup.
+        existing_id <- private$find_registered_id(item = "label", value = label)
 
-          conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+        # Rename: the label moved, but this ATLAS cohort is already registered.
+        # Only consulted on the ATLAS route and only once the caller has asked
+        # for an in-place update, so atlasId stays what it is everywhere else —
+        # an API locator, not an identity. Without this a relabelled row
+        # reached the duplicate guard below and aborted, telling the caller to
+        # re-run under the *old* label (#121). Lockstep with
+        # ConceptSetManifest$addAtlasConceptSet().
+        if (is.na(existing_id)) {
+          prior <- private$find_atlas_registration_row(atlasId, index = atlasIndex)
+          if (nrow(prior) > 0) {
+            existing_id <- as.integer(prior$id[1])
+            renamed_from <- as.character(prior$label[1])
+          }
+        }
+
+        if (!is.na(existing_id)) {
+          if (is.na(renamed_from)) {
+            cli::cli_alert_info("Cohort {.val {label}} already exists (ID {existing_id}) — updating from ATLAS in place")
+          } else {
+            cli::cli_alert_info("ATLAS cohort {atlasId} is registered as {.val {renamed_from}} (ID {existing_id}) — relabelling to {.val {label}} and updating from ATLAS in place")
+          }
+
+          conn <- private$safe_connect()
           on.exit(DBI::dbDisconnect(conn))
 
           existing <- DBI::dbGetQuery(
@@ -1693,20 +1936,32 @@ CohortManifest <- R6::R6Class(
 
           # Refresh metadata (category, tags, atlasId) regardless of content change
           tags$atlasId <- as.integer(atlasId)
-          new_tags_json <- if (length(tags) > 0) jsonlite::toJSON(tags, auto_unbox = TRUE) else NA_character_
+
+          if (length(tags) > 0) {
+            new_tags_json <- jsonlite::toJSON(tags, auto_unbox = TRUE)
+          } else {
+            new_tags_json <- NA_character_
+          }
+
           metadata_changed <- !identical(as.character(category), as.character(existing$category[1])) ||
-            !identical(as.character(new_tags_json), as.character(existing$tags[1]))
-          private$update_cohort_def(cohortId = existing_id, category = category, tags = tags, silent = TRUE)
+            !identical(as.character(new_tags_json), as.character(existing$tags[1])) ||
+            !is.na(renamed_from)
+          # The label is passed too so a rename lands; update_cohort_def()
+          # excludes self from its uniqueness check, so re-passing an unchanged
+          # label is a no-op.
+          private$update_cohort_def(
+            cohortId = existing_id, label = label, category = category, tags = tags, silent = TRUE
+          )
 
           # Write to a temp file first so a failed write cannot clobber the
           # registered JSON, and unchanged definitions leave the file untouched.
           # Resolve the stored path so the copy lands next to the registered
           # file regardless of the caller's working directory.
-          file_path <- private$resolve_path(existing$file_path[1])
+          file_path <- resolve_stored_path(stored_path = existing$file_path[1], project_root = private$.projectRoot)
           tmp_json <- tempfile(fileext = ".json")
           readr::write_lines(cohort_def$expression[1], tmp_json)
-          new_hash <- rlang::hash(readr::read_file(tmp_json))
-          definition_changed <- !identical(new_hash, existing$hash[1])
+          new_hash <- manifest_file_hash(tmp_json)
+          definition_changed <- !manifest_file_hash_matches(existing$hash[1], tmp_json)
 
           if (!definition_changed) {
             unlink(tmp_json)
@@ -1731,7 +1986,7 @@ CohortManifest <- R6::R6Class(
           )
 
           # Derived cohorts built on this definition are now out of date
-          private$cascade_stale_downstream(existing_id)
+          cascade_stale_downstream(dbPath = private$.dbPath, cohort_ids = existing_id, conn = conn)
 
           # Refresh in-memory manifest
           private$load_manifest_from_db()
@@ -1749,12 +2004,14 @@ CohortManifest <- R6::R6Class(
       private$validate_label_unique(label)
 
       # Guard: the same ATLAS cohort must not be imported twice under
-      # different labels
-      dup <- private$find_registered_atlas_registration(atlasId)
+      # different labels. Only reachable with stopIfExists = TRUE — the rename
+      # path above handles the relabel case.
+      dup <- private$find_atlas_registration_row(atlasId, index = atlasIndex)
       if (nrow(dup) > 0) {
         cli::cli_abort(c(
           "ATLAS cohort {atlasId} is already registered as cohort {dup$id[1]} ({dup$label[1]}).",
-          i = "To update it, call addAtlasCohort() with that label and {.code stopIfExists = FALSE}, or run {.code updateAtlasCohorts()}."
+          i = "To update it in place, re-run with {.code stopIfExists = FALSE}; that also relabels it to {.val {label}} if the label has changed.",
+          i = "{.code updateAtlasCohorts()} refreshes definitions but never changes a label."
         ))
       }
 
@@ -1775,7 +2032,14 @@ CohortManifest <- R6::R6Class(
       }
 
       # extract cohort name from definition to use as file name (fallback to label if not available)
-      cohort_name <- ifelse(!is.null(cohort_def$saveName[1]) && cohort_def$saveName[1] != "", cohort_def$saveName[1], label)
+      # ATLAS supplies saveName (already snake_case, and carrying the ATLAS id
+      # which is part of the import identity) - it keeps winning. The fallback
+      # used the raw label, so a label containing "/" would try to write into a
+      # subdirectory; route it through the shared filename helper instead.
+      cohort_name <- manifest_label_to_filename(label)
+      if (!is.null(cohort_def$saveName[1]) && cohort_def$saveName[1] != "") {
+        cohort_name <- cohort_def$saveName[1]
+      }
       json_path <- fs::path(json_dir, paste0(cohort_name, ".json"))
       readr::write_lines(expression_json, json_path) # make line ending always \\n
 
@@ -1786,7 +2050,7 @@ CohortManifest <- R6::R6Class(
         label = label,
         category = category,
         tags = tags,
-        file_path = private$to_manifest_path(json_path),
+        file_path = manifest_path_relative(path = json_path, project_root = private$.projectRoot),
         source_type = "atlas",
         cohort_type = "circe"
       )
@@ -1820,6 +2084,11 @@ CohortManifest <- R6::R6Class(
     #'
     #' @return Invisible tibble of imported cohorts.
     importAtlasCohorts = function(cohortsLoad, atlasConnection = NULL, stopIfExists = TRUE) {
+      # Validate the load table before requiring a connection: a malformed
+      # load file is the caller's problem either way, and reporting it only
+      # after an ATLAS connection is configured hides it behind unrelated setup.
+      assert_no_retired_load_columns(cohortsLoad, "cohortsLoad")
+
       if (is.null(atlasConnection)) {
         atlasConnection <- private$.atlasConnection
       }
@@ -1841,9 +2110,20 @@ CohortManifest <- R6::R6Class(
         cli::cli_abort("cohortsLoad missing required columns: {paste(missing_cols, collapse = ', ')}")
       }
 
+      # A load file naming the same ATLAS cohort, or the same label, twice is a
+      # user error -- and it has to be refused before the loop, because the
+      # atlasId lookup below is built once and would not see a row inserted
+      # earlier in the same import.
+      assert_no_duplicate_atlas_load_rows(cohortsLoad, what = "cohort")
+
       # Determine which cohorts are new and need to be loaded
       cm_atlas_subset <- self$queryCohortsByTagName(tagName = "atlasId", tags_format = "json")
       cohort_load_2 <- check_which_atlas_exist(cm_atlas_subset, cohortsLoad)
+
+      # One scan, parsed once, reused by every add below. Previously each
+      # addAtlasCohort() re-scanned the table and re-parsed every row's tags,
+      # so importing n cohorts cost on the order of n^2 JSON parses.
+      atlas_index <- private$build_atlas_index()
 
       # Header
       cli::cli_rule("ATLAS Cohort Import")
@@ -1876,7 +2156,7 @@ CohortManifest <- R6::R6Class(
 
       # Fail fast on label collisions too, before any row is imported
       colliding <- new_cohorts$label[
-        vapply(new_cohorts$label, function(l) !is.na(private$find_registered_id_by_label(l)), logical(1))
+        purrr::map_lgl(new_cohorts$label, function(l) !is.na(private$find_registered_id(item = "label", value = l)))
       ]
       if (length(colliding) > 0) {
         cli::cli_abort(c(
@@ -1898,7 +2178,8 @@ CohortManifest <- R6::R6Class(
             label = row$label,
             category = row$category,
             tags = additional_tags,
-            atlasConnection = atlasConnection
+            atlasConnection = atlasConnection,
+            atlasIndex = atlas_index
           )
           assigned_ids[[row_index]] <- cohort_id
         }
@@ -1918,7 +2199,8 @@ CohortManifest <- R6::R6Class(
             category = row$category,
             tags = additional_tags,
             atlasConnection = atlasConnection,
-            stopIfExists = FALSE
+            stopIfExists = FALSE,
+            atlasIndex = atlas_index
           )
           assigned_ids[[row_index]] <- cohort_id
         }
@@ -1981,9 +2263,9 @@ CohortManifest <- R6::R6Class(
 
       # Upsert path: update the existing cohort in place instead of erroring
       if (!stopIfExists) {
-        existing_id <- private$find_registered_id_by_label(label)
+        existing_id <- private$find_registered_id(item = "label", value = label)
         if (!is.na(existing_id)) {
-          conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+          conn <- private$safe_connect()
           before <- DBI::dbGetQuery(
             conn,
             "SELECT category, tags FROM cohort_manifest WHERE id = ?",
@@ -1997,7 +2279,11 @@ CohortManifest <- R6::R6Class(
 
           # Replace metadata wholesale (matching addAtlasCohort): tags not
           # re-supplied here are dropped.
-          new_tags_json <- if (length(tags) > 0) jsonlite::toJSON(tags, auto_unbox = TRUE) else NA_character_
+          if (length(tags) > 0) {
+            new_tags_json <- jsonlite::toJSON(tags, auto_unbox = TRUE)
+          } else {
+            new_tags_json <- NA_character_
+          }
           metadata_changed <- !identical(as.character(category), as.character(before$category[1])) ||
             !identical(as.character(new_tags_json), as.character(before$tags[1]))
           private$update_cohort_def(cohortId = existing_id, category = category, tags = tags, silent = TRUE)
@@ -2027,7 +2313,7 @@ CohortManifest <- R6::R6Class(
         label = label,
         category = category,
         tags = tags,
-        file_path = private$to_manifest_path(json_path),
+        file_path = manifest_path_relative(path = json_path, project_root = private$.projectRoot),
         source_type = "capr",
         cohort_type = "circe"
       )
@@ -2064,7 +2350,7 @@ CohortManifest <- R6::R6Class(
 
       checkmate::assert_string(label, min.chars = 1)
 
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       existing <- DBI::dbGetQuery(
@@ -2102,15 +2388,15 @@ CohortManifest <- R6::R6Class(
       cohort_id <- as.integer(existing$id[1])
       # Resolve the stored path so the copy lands next to the registered file
       # regardless of the caller's working directory.
-      file_path <- private$resolve_path(existing$file_path[1])
+      file_path <- resolve_stored_path(stored_path = existing$file_path[1], project_root = private$.projectRoot)
 
       # Export to a temp file first so a failed write cannot clobber the
       # registered JSON, and unchanged definitions leave the file untouched
       tmp_json <- tempfile(fileext = ".json")
       Capr::writeCohort(caprCohort, tmp_json)
-      new_hash <- rlang::hash(readr::read_file(tmp_json))
+      new_hash <- manifest_file_hash(tmp_json)
 
-      if (identical(new_hash, existing$hash[1])) {
+      if (manifest_file_hash_matches(existing$hash[1], tmp_json)) {
         unlink(tmp_json)
         cli::cli_alert_info("Cohort {cohort_id}: {label} is unchanged")
         return(invisible(cohort_id))
@@ -2129,7 +2415,7 @@ CohortManifest <- R6::R6Class(
       )
 
       # Derived cohorts built on this definition are now out of date
-      private$cascade_stale_downstream(cohort_id)
+      cascade_stale_downstream(dbPath = private$.dbPath, cohort_ids = cohort_id, conn = conn)
 
       # Refresh in-memory manifest
       private$load_manifest_from_db()
@@ -2140,10 +2426,22 @@ CohortManifest <- R6::R6Class(
 
     #' @description Add a custom SQL cohort
     #'
-    #' Registers an existing SQL file in the manifest. The file must already exist
-    #' on disk (typically in `sql/`).
+    #' Registers a SQL file in the manifest. The file is **copied** into
+    #' `inputs/cohorts/sql/` under a name derived from `label`, and the copy is
+    #' what the manifest registers - so a row always points at a file inside the
+    #' study repository and the manifest stays portable across machines. The
+    #' caller's original file is left untouched.
     #'
-    #' @param filePath Character. Path to the SQL file.
+    #' The label fixes the filename at first registration only: a later
+    #' [updateCohortLabel()] changes the label but never moves the file, and an
+    #' upsert (`stopIfExists = FALSE`) restages over the already-registered file
+    #' rather than creating a second one.
+    #'
+    #' Two labels that reduce to the same filename (e.g. `"T2D broad"` and
+    #' `"T2D (broad)"`) are rejected rather than silently overwriting each other.
+    #'
+    #' @param filePath Character. Path to the source SQL file. Read and copied,
+    #'   not registered in place.
     #' @param label Character. Display name for the cohort.
     #' @param category Character. Required classification.
     #' @param tags Named list. Optional metadata tags.
@@ -2237,11 +2535,18 @@ CohortManifest <- R6::R6Class(
 
     #' @description Add a Circe JSON cohort from disk
     #'
-    #' Registers an existing Circe-compatible JSON file in the manifest.
-    #' The file must already exist on disk (typically in `json/`).
-    #' Validates that the JSON is valid Circe format using CirceR.
+    #' Registers a Circe-compatible JSON file in the manifest. The JSON is
+    #' validated with CirceR first, then **copied** into `inputs/cohorts/json/`
+    #' under a name derived from `label`; the copy is what gets registered, so a
+    #' row always points at a file inside the study repository. The caller's
+    #' original file is left untouched.
     #'
-    #' @param filePath Character. Path to the Circe JSON file.
+    #' As with [addSqlCohort()], the label fixes the filename at first
+    #' registration only, and two labels reducing to the same filename are
+    #' rejected rather than overwriting each other.
+    #'
+    #' @param filePath Character. Path to the source Circe JSON file. Read and
+    #'   copied, not registered in place.
     #' @param label Character. Display name for the cohort.
     #' @param category Character. Required classification.
     #' @param tags Named list. Optional metadata tags.
@@ -2262,11 +2567,8 @@ CohortManifest <- R6::R6Class(
       # Validate label uniqueness
       private$validate_label_unique(label)
 
-      # Validate file_path uniqueness
-      rel_path <- private$to_manifest_path(filePath)
-      private$validate_filepath_unique(rel_path)
-
-      # Validate CIRCE compatibility
+      # Validate CIRCE compatibility before anything is copied, so an invalid
+      # definition never lands in inputs/.
       json_content <- readr::read_file(filePath)
       tryCatch(
         CirceR::cohortExpressionFromJson(json_content),
@@ -2276,6 +2578,30 @@ CohortManifest <- R6::R6Class(
           )
         }
       )
+
+      # Stage the caller's file into inputs/cohorts/json/ under a label-derived
+      # name and register the copy, so a row can never point outside the study
+      # repo. See register_custom_sql_cohort() for why that matters.
+      destination <- private$destination_for(
+        label = label,
+        kind = "json",
+        sourcePath = filePath
+      )
+      staged_path <- manifest_stage_file(destination, filePath, private$.projectRoot)
+
+      registered <- FALSE
+      on.exit(
+        {
+          if (!registered) {
+            manifest_unstage_file(destination)
+          }
+        },
+        add = TRUE
+      )
+
+      # Uniqueness is checked on the staged path - the form actually stored.
+      rel_path <- manifest_path_relative(path = staged_path, project_root = private$.projectRoot)
+      private$validate_filepath_unique(rel_path)
 
       # Tag the route for provenance
       tags$route <- "manual"
@@ -2289,6 +2615,8 @@ CohortManifest <- R6::R6Class(
         source_type = "circe",
         cohort_type = "circe"
       )
+
+      registered <- TRUE
 
       cli::cli_alert_success("Added Circe cohort {cohort_id}: {label}")
       invisible(cohort_id)
@@ -2412,7 +2740,7 @@ CohortManifest <- R6::R6Class(
       # Generate SQL via internal builder
       derived_dir <- make_derived_folder(private$.manifestDir)
       sql_path <- write_derived_template(derived_dir, label, "createUnionCohort.sql",
-        output_path = private$derived_output_path(existing_id),
+        output_path = private$destination_for(label, "derived", existing_id)$path,
         cohort_ids = paste(cohortIds, collapse = ", "),
         cohort_id_name_mapping = cohortIdNameMapping,
         gap_days = gapDays,
@@ -2430,7 +2758,7 @@ CohortManifest <- R6::R6Class(
         label = label,
         category = category,
         tags = tags,
-        file_path = private$to_manifest_path(sql_path),
+        file_path = manifest_path_relative(path = sql_path, project_root = private$.projectRoot),
         cohort_type = "union",
         depends_on = as.integer(cohortIds),
         dependency_rule = dependency_rule
@@ -2592,7 +2920,7 @@ CohortManifest <- R6::R6Class(
       # Generate SQL from template
       derived_dir <- make_derived_folder(private$.manifestDir)
       sql_path <- write_derived_template(derived_dir, label, "createSubsetCohort_Cohort.sql",
-        output_path = private$derived_output_path(existing_id),
+        output_path = private$destination_for(label, "derived", existing_id)$path,
         base_cohort_id = baseCohortId,
         base_cohort_name = baseCohortName,
         filter_cohort_id = filterCohortId,
@@ -2610,7 +2938,7 @@ CohortManifest <- R6::R6Class(
         label = label,
         category = category,
         tags = tags,
-        file_path = private$to_manifest_path(sql_path),
+        file_path = manifest_path_relative(path = sql_path, project_root = private$.projectRoot),
         cohort_type = "subset",
         depends_on = as.integer(parent_ids),
         dependency_rule = dependency_rule
@@ -2754,7 +3082,7 @@ CohortManifest <- R6::R6Class(
 
       derived_dir <- make_derived_folder(private$.manifestDir)
       sql_path <- write_derived_template(derived_dir, label, "createComplementCohort.sql",
-        output_path = private$derived_output_path(existing_id),
+        output_path = private$destination_for(label, "derived", existing_id)$path,
         population_cohort_id = populationCohortId,
         population_cohort_name = populationCohortName,
         exclude_cohort_ids = paste(as.integer(excludeCohortIds), collapse = ", "),
@@ -2770,7 +3098,7 @@ CohortManifest <- R6::R6Class(
         label = label,
         category = category,
         tags = tags,
-        file_path = private$to_manifest_path(sql_path),
+        file_path = manifest_path_relative(path = sql_path, project_root = private$.projectRoot),
         cohort_type = "complement",
         depends_on = parent_ids,
         dependency_rule = dependency_rule
@@ -2893,7 +3221,7 @@ CohortManifest <- R6::R6Class(
       derived_dir <- make_derived_folder(private$.manifestDir)
       cohort_ids_str <- paste(criteriaCohortIds, collapse = ",")
       sql_path <- write_derived_template(derived_dir, label, "createCompositeCohort.sql",
-        output_path = private$derived_output_path(existing_id),
+        output_path = private$destination_for(label, "derived", existing_id)$path,
         criteria_cohort_ids = cohort_ids_str,
         criteria_cohort_name_mapping = criteriaCohortNameMapping,
         minimum_event_count = minEventCount,
@@ -2905,7 +3233,7 @@ CohortManifest <- R6::R6Class(
         label = label,
         category = category,
         tags = tags,
-        file_path = private$to_manifest_path(sql_path),
+        file_path = manifest_path_relative(path = sql_path, project_root = private$.projectRoot),
         cohort_type = "composite",
         depends_on = as.integer(criteriaCohortIds),
         dependency_rule = dependency_rule
@@ -3017,37 +3345,26 @@ CohortManifest <- R6::R6Class(
         ethnicityConceptIds = if (!is.null(ethnicityConceptIds)) as.integer(ethnicityConceptIds) else NULL
       )
 
-      cohorts_dir <- dirname(private$.dbPath)
-      derived_dir <- fs::path(cohorts_dir, "derived")
-      if (!dir.exists(derived_dir)) dir.create(derived_dir, recursive = TRUE)
+      derived_dir <- make_derived_folder(private$.manifestDir)
 
-      sql_path <- private$derived_output_path(existing_id)
-
-      if (is.null(sql_path)) {
-        safe_label <- gsub("[^a-zA-Z0-9_-]", "_", label)
-        sql_path <- fs::path(derived_dir, paste0(safe_label, ".sql"))
-      }
-
-      template_path <- system.file("sql", "createSubsetCohort_Person.sql", package = "picard")
-      rendered_sql <- readr::read_file(template_path) |>
-        SqlRender::render(
-          base_cohort_id        = baseCohortId,
-          base_cohort_name      = baseCohortName,
-          min_age               = sql_min_age,
-          max_age               = sql_max_age,
-          gender_concept_ids    = sql_gender_ids,
-          race_concept_ids      = sql_race_ids,
-          ethnicity_concept_ids = sql_ethnicity_ids
-        )
-      fs::dir_create(fs::path_dir(sql_path), recurse = TRUE)
-      writeLines(rendered_sql, sql_path)
+      sql_path <- write_derived_template(
+        derived_dir, label, "createSubsetCohort_Person.sql",
+        output_path           = private$destination_for(label, "derived", existing_id)$path,
+        base_cohort_id        = baseCohortId,
+        base_cohort_name      = baseCohortName,
+        min_age               = sql_min_age,
+        max_age               = sql_max_age,
+        gender_concept_ids    = sql_gender_ids,
+        race_concept_ids      = sql_race_ids,
+        ethnicity_concept_ids = sql_ethnicity_ids
+      )
 
       cohort_id <- private$upsert_derived_cohort(
         existingId      = existing_id,
         label           = label,
         category        = category,
         tags            = tags,
-        file_path       = private$to_manifest_path(sql_path),
+        file_path       = manifest_path_relative(path = sql_path, project_root = private$.projectRoot),
         cohort_type     = "subset",
         depends_on      = as.integer(baseCohortId),
         dependency_rule = dependency_rule
@@ -3172,12 +3489,12 @@ CohortManifest <- R6::R6Class(
 
       cohorts_dir <- dirname(private$.dbPath)
       derived_dir <- fs::path(cohorts_dir, "derived")
-      if (!dir.exists(derived_dir)) dir.create(derived_dir, recursive = TRUE)
+      if (!dir.exists(derived_dir)) {
+        dir.create(derived_dir, recursive = TRUE)
+      }
 
       template_path <- system.file("sql", "createStratifiedCohort_Stratum.sql", package = "picard")
       template_sql <- readr::read_file(template_path)
-
-      sanitise_name <- function(nm) gsub("[^A-Za-z0-9_]", "_", tolower(nm))
 
       result <- list()
       cli::cli_rule("Building stratified cohorts from base cohort {baseCohortId}")
@@ -3197,14 +3514,10 @@ CohortManifest <- R6::R6Class(
         )
 
         existing_id <- existing_ids[[cohort_label]]
-        sql_path <- private$derived_output_path(existing_id)
+        sql_path <- private$destination_for(cohort_label, "derived", existing_id)$path
 
-        if (is.null(sql_path)) {
-          file_name <- sprintf("stratified_%d_%s", as.integer(baseCohortId), sanitise_name(nm))
-          sql_path <- fs::path(derived_dir, paste0(file_name, ".sql"))
-        }
-
-        writeLines(rendered_sql, sql_path)
+        fs::dir_create(fs::path_dir(sql_path), recurse = TRUE)
+        readr::write_lines(rendered_sql, sql_path)
 
         dependency_rule <- list(
           baseCohortId      = as.integer(baseCohortId),
@@ -3218,7 +3531,7 @@ CohortManifest <- R6::R6Class(
           label           = cohort_label,
           category        = category,
           tags            = tags,
-          file_path       = private$to_manifest_path(sql_path),
+          file_path       = manifest_path_relative(path = sql_path, project_root = private$.projectRoot),
           cohort_type     = "subset",
           depends_on      = as.integer(baseCohortId),
           dependency_rule = dependency_rule
@@ -3729,12 +4042,13 @@ CohortManifest <- R6::R6Class(
       checkmate::assert_string(tagName, min.chars = 1)
 
       # Get current tags
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       current_tags_json <- DBI::dbGetQuery(
         conn,
-        paste0("SELECT tags FROM cohort_manifest WHERE id = ", cohortId, " AND status IN ('active', 'stale')")
+        "SELECT tags FROM cohort_manifest WHERE id = ? AND status IN ('active', 'stale')",
+        list(as.integer(cohortId))
       )
 
       if (nrow(current_tags_json) == 0) {
@@ -3747,7 +4061,7 @@ CohortManifest <- R6::R6Class(
       # Check if tag exists
       if (!tagName %in% names(current_tags)) {
         cli::cli_alert_warning("Tag '{tagName}' not found in cohort {cohortId}")
-        invisible(NULL)
+        return(invisible(NULL))
       }
 
       # Remove tag
@@ -3773,12 +4087,13 @@ CohortManifest <- R6::R6Class(
       checkmate::assert_string(newValue, min.chars = 1)
 
       # Get current tags
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       current_tags_json <- DBI::dbGetQuery(
         conn,
-        paste0("SELECT tags FROM cohort_manifest WHERE id = ", cohortId, " AND status IN ('active', 'stale')")
+        "SELECT tags FROM cohort_manifest WHERE id = ? AND status IN ('active', 'stale')",
+        list(as.integer(cohortId))
       )
 
       if (nrow(current_tags_json) == 0) {
@@ -3819,12 +4134,13 @@ CohortManifest <- R6::R6Class(
       checkmate::assert_string(tagValue, min.chars = 1)
 
       # Get current tags
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       current_tags_json <- DBI::dbGetQuery(
         conn,
-        paste0("SELECT tags FROM cohort_manifest WHERE id = ", cohortId, " AND status IN ('active', 'stale')")
+        "SELECT tags FROM cohort_manifest WHERE id = ? AND status IN ('active', 'stale')",
+        list(as.integer(cohortId))
       )
 
       if (nrow(current_tags_json) == 0) {
@@ -3852,12 +4168,13 @@ CohortManifest <- R6::R6Class(
     getCohortTags = function(cohortId) {
       checkmate::assert_int(cohortId, lower = 1)
 
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       current_tags_json <- DBI::dbGetQuery(
         conn,
-        paste0("SELECT tags FROM cohort_manifest WHERE id = ", cohortId, " AND status IN ('active', 'stale')")
+        "SELECT tags FROM cohort_manifest WHERE id = ? AND status IN ('active', 'stale')",
+        list(as.integer(cohortId))
       )
 
       if (nrow(current_tags_json) == 0) {
@@ -3879,12 +4196,13 @@ CohortManifest <- R6::R6Class(
       checkmate::assert_list(newTags, names = "named")
 
       # Get current tags
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       current_tags_json <- DBI::dbGetQuery(
         conn,
-        paste0("SELECT tags FROM cohort_manifest WHERE id = ", cohortId, " AND status IN ('active', 'stale')")
+        "SELECT tags FROM cohort_manifest WHERE id = ? AND status IN ('active', 'stale')",
+        list(as.integer(cohortId))
       )
 
       if (nrow(current_tags_json) == 0) {
@@ -4151,9 +4469,16 @@ CohortManifest <- R6::R6Class(
           next
         }
 
-        expression_json <- c(cohort_def$expression[1], "\n") |> paste(collapse = "") # make sure matches file read
-        remote_hash <- rlang::hash(expression_json)
-        has_changed <- !identical(remote_hash, current_hash)
+        # Hash what the write would actually produce, by performing it against
+        # a temp file, rather than simulating it by hand. The previous form
+        # appended "\n" to mimic readr::write_lines() -- correct only while
+        # that call keeps behaving exactly that way, and silently inverting the
+        # comparison if it ever stops.
+        tmp_json <- tempfile(fileext = ".json")
+        readr::write_lines(cohort_def$expression[1], tmp_json)
+        remote_hash <- manifest_file_hash(tmp_json)
+        has_changed <- !manifest_file_hash_matches(current_hash, tmp_json)
+        unlink(tmp_json)
 
         if (has_changed) {
           cli::cli_alert_warning("{row_label} (ID {existing_id}): CHANGED")
@@ -4236,7 +4561,7 @@ CohortManifest <- R6::R6Class(
 
       # get sqlite
       dbPath <- private$.dbPath
-      sqlite_conn <- DBI::dbConnect(RSQLite::SQLite(), dbPath)
+      sqlite_conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(sqlite_conn))
 
       # Header
@@ -4275,18 +4600,21 @@ CohortManifest <- R6::R6Class(
           next
         }
         expression_json <- cohort_def$expression[1]
-        expression_json_file <- c(expression_json, "\n") |> paste(collapse = "") # make sure matches file read line ending
-        new_hash <- rlang::hash(expression_json_file)
-
 
         # Overwrite the registered JSON in place. Resolve the stored path so the
         # write lands on the registered file regardless of the caller's working
         # directory or which path convention the row uses.
-        json_path <- private$resolve_path(existing_path)
+        json_path <-resolve_stored_path(stored_path = existing_path, project_root = private$.projectRoot)
         if (!dir.exists(dirname(json_path))) {
           dir.create(dirname(json_path), recursive = TRUE)
         }
         readr::write_lines(expression_json, json_path) # make line ending always \\n
+
+        # Hash the file that was just written, not a hand-built guess at its
+        # contents. Self-consistent by construction: the stored hash can no
+        # longer disagree with the file it describes, so the next
+        # syncManifest() has nothing to "correct".
+        new_hash <- manifest_file_hash(json_path)
 
         #update the manifest sqlite
         DBI::dbExecute(
@@ -4297,7 +4625,7 @@ CohortManifest <- R6::R6Class(
 
         cli::cli_alert_success("Updated {row_label} (ID {existing_id})")
         # cascade dependency
-        cascadeStaleDownstream(dbPath, existing_id)
+        cascade_stale_downstream(dbPath = dbPath, cohort_ids = existing_id, conn = sqlite_conn)
 
       }
 
@@ -4319,84 +4647,24 @@ CohortManifest <- R6::R6Class(
     #'
     #' @return Invisible tibble with columns: id, label, category, source_type, depends_on, status.
     statusReport = function() {
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
-      on.exit(DBI::dbDisconnect(conn))
-
-      report <- DBI::dbGetQuery(
-        conn,
-        "SELECT id, label, category, source_type, depends_on, status FROM cohort_manifest
-         WHERE status IN ('active', 'stale') ORDER BY id"
+      report <- manifest_status_report(
+        dbPath = private$.dbPath,
+        table = "cohort_manifest"
       )
 
-      if (nrow(report) == 0) {
-        cli::cli_alert_info("No active cohorts in manifest")
-        invisible(tibble::tibble())
-      }
-
-      # Parse depends_on JSON for display
-      report$depends_on <- sapply(report$depends_on, function(x) {
-        if (is.na(x) || x == "") {
-          "—"
-        } else {
-          tryCatch(
-            paste(jsonlite::fromJSON(x), collapse = ", "),
-            error = function(e) x
-          )
-        }
-      })
-
-      report_tbl <- tibble::as_tibble(report)
-
-      cli::cli_h1("Cohort Manifest Status Report")
-      print(report_tbl)
-
-      invisible(report_tbl)
+      return(invisible(report))
     },
 
     #' @description Print a friendly view of the CohortManifest
     #'
     #' Displays key metadata about the manifest and its contents.
     print = function() {
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
-      on.exit(DBI::dbDisconnect(conn))
+      manifest_print_summary(
+        dbPath = private$.dbPath,
+        table = "cohort_manifest"
+      )
 
-      # 'stale' cohorts are registered members of the study awaiting
-      # regeneration, so they count as active and are surfaced separately
-      active_count <- DBI::dbGetQuery(
-        conn,
-        "SELECT COUNT(*) as n FROM cohort_manifest WHERE status IN ('active', 'stale')"
-      )$n
-      stale_count <- DBI::dbGetQuery(conn, "SELECT COUNT(*) as n FROM cohort_manifest WHERE status = 'stale'")$n
-      deleted_count <- DBI::dbGetQuery(conn, "SELECT COUNT(*) as n FROM cohort_manifest WHERE status = 'deleted'")$n
-      total_count <- active_count + deleted_count
-
-      cat("CohortManifest\n")
-      cat("  Database:", private$.dbPath, "\n")
-      cat("  Total cohorts: ", total_count, "\n", sep = "")
-      cat("  Active: ", active_count, "\n", sep = "")
-      cat("    Stale (awaiting regeneration): ", stale_count, "\n", sep = "")
-      cat("  Deleted: ", deleted_count, "\n", sep = "")
-
-      if (active_count > 0) {
-        cat("\n  Active cohorts:\n")
-        active <- DBI::dbGetQuery(
-          conn,
-          "SELECT id, label, category, source_type, status FROM cohort_manifest
-           WHERE status IN ('active', 'stale') ORDER BY id LIMIT 10"
-        )
-        for (i in seq_len(nrow(active))) {
-          stale_flag <- if (identical(active$status[i], "stale")) " [stale]" else ""
-          cat(sprintf(
-            "    [%d] %s (%s / %s)%s\n",
-            active$id[i], active$label[i], active$category[i], active$source_type[i], stale_flag
-          ))
-        }
-        if (active_count > 10) {
-          cat("    ... and", active_count - 10, "more\n")
-        }
-      }
-
-      invisible(self)
+      return(invisible(self))
     },
 
     #' Check cohort tables in the database
@@ -4413,7 +4681,7 @@ CohortManifest <- R6::R6Class(
     #' @return tibble with cohort tables and there exist status
     checkCohortTables = function() {
       # Validate execution settings are available
-      private$validateExecutionSettings()
+      private$validate_execution_settings()
 
       # Get execution parameters
       settings <- private$.executionSettings
@@ -4497,7 +4765,7 @@ CohortManifest <- R6::R6Class(
     #' @return Invisible NULL.
     createCohortTable = function(type, tableName = NULL) {
       # Validate execution settings are available
-      private$validateExecutionSettings()
+      private$validate_execution_settings()
 
       # Get execution parameters
       settings <- private$.executionSettings
@@ -4602,7 +4870,7 @@ CohortManifest <- R6::R6Class(
     #' @return Invisible NULL. Creates tables in the database and prints status messages.
     createAllCohortTables = function() {
       # Validate execution settings are available
-      private$validateExecutionSettings()
+      private$validate_execution_settings()
 
       # Get execution parameters
       settings <- private$.executionSettings
@@ -4819,224 +5087,210 @@ CohortManifest <- R6::R6Class(
     #' Sync the manifest against cohort files on disk
     #'
     #' @description
-    #' Scans the \code{json/} and \code{sql/} subdirectories of the cohorts folder, reconciles
-    #' them against the SQLite manifest, and updates both the database and the in-memory list:
+    #' Scans the top level of \code{json/}, \code{sql/} and \code{derived/},
+    #' reconciles them against the SQLite manifest, and updates both the database
+    #' and the in-memory list:
     #' \itemize{
-    #'   \item Active manifest records whose file no longer exists are soft-deleted,
+    #'   \item Registered records whose file no longer exists are soft-deleted,
     #'     along with their derived dependents (which cannot generate without the parent).
-    #'   \item Existing files whose SQL hash has changed are updated in the manifest.
-    #'   \item Orphaned files on disk not in manifest are automatically deleted.
+    #'   \item Existing files whose contents have changed are rehashed in the manifest.
+    #'   \item Files with no manifest row are **reported, not deleted** — see
+    #'     \code{orphanAction} and \code{$cleanupOrphans()}.
     #' }
-    #' Only the \code{json/} and \code{sql/} source directories are scanned — derived cohorts
-    #' managed via \code{build*()} methods are not touched.
+    #' The folders scanned and the \code{cohort_type} rows they are compared
+    #' against both come from one declaration, so all ten cohort types are
+    #' reconciled — including the \code{build*()} types, which were previously
+    #' invisible to this method in both directions.
+    #'
+    #' Only the **top level** of those folders is scanned. Registered definitions
+    #' are always written flat, so anything nested is builder support material
+    #' and is neither reported nor touched.
     #'
     #' Stored file paths are resolved against the study repository root before
     #' any disk comparison, and hashes are computed from file contents only, so a
     #' row is reported as \code{"hash_updated"} only when the file's contents
-    #' actually changed — never because its stored path used an older convention.
-    #' To rewrite legacy stored paths to the current repo-root-relative form, run
-    #' \code{normalizeCohortManifestPaths()} once; \code{syncManifest()} does not
-    #' do this.
+    #' actually changed — never because its stored path used an older convention,
+    #' and never because its stored hash predates the current hash format. A row
+    #' whose hash is merely in the older format, and which still describes its
+    #' file exactly, is rewritten and reported as \code{"hash_rebaselined"}
+    #' instead: no cascade, no staleness, no rerun.
+    #' Legacy stored paths were rewritten to the repo-root-relative form when
+    #' the manifest was migrated to schema v1, so every stored path is a single
+    #' convention by the time \code{syncManifest()} sees it.
     #'
-    #' @param strict_mode Logical. If TRUE (default), automatically removes orphaned files found
-    #'   on disk. If FALSE, only warns about them without deletion. Default: TRUE.
+    #' @param orphanAction Character. What to do about definition files that have
+    #'   no manifest row. \code{"warn"} (the default) reports them and leaves them
+    #'   alone; \code{"remove"} deletes them. A row with no file is broken — it
+    #'   claims an input that is not there — but a file with no row is inert, so
+    #'   the invariant does not need enforcing by destruction. Prefer
+    #'   \code{$cleanupOrphans()} over re-syncing with \code{"remove"}.
     #'
     #' @return Data frame with columns: id, label, action
-    #'   (\code{"hash_updated"}, \code{"missing_flagged"}, \code{"cascade_deleted"},
+    #'   (\code{"hash_updated"}, \code{"hash_rebaselined"},
+    #'    \code{"missing_flagged"}, \code{"cascade_deleted"},
     #'    \code{"unchanged"}, \code{"auto_removed_orphan"}).
-    syncManifest = function(strict_mode = TRUE) {
-      checkmate::assert_flag(strict_mode)
+    syncManifest = function(orphanAction = c("warn", "remove")) {
+      orphanAction <- match.arg(orphanAction)
       
       cohorts_folder <- private$.manifestDir
-      json_dir <- file.path(cohorts_folder, "json")
-      sql_dir  <- file.path(cohorts_folder, "sql")
 
-      # Collect all source files currently on disk (as normalized absolute paths)
-      on_disk <- c()
+      # Both sides of the comparison come from one declaration, so the folders
+      # listed on disk and the cohort_type rows they are compared against cannot
+      # drift apart. Before this they were two hardcoded lists twenty lines
+      # apart covering 3 of 10 types, which left the seven builder-generated
+      # types and all of derived/ unreconciled in both directions.
+      layout <- manifest_cohort_layout()
 
-      if (dir.exists(json_dir)) {
-        on_disk <- c(on_disk, list.files(json_dir, pattern = "\\.json$",
-                                          full.names = TRUE, recursive = TRUE))
-      }
-
-      if (dir.exists(sql_dir)) {
-        on_disk <- c(on_disk, list.files(sql_dir, pattern = "\\.sql$",
-                                          full.names = TRUE, recursive = TRUE))
-      }
-
-      on_disk <- if (length(on_disk) > 0) {
-        as.character(fs::path_norm(fs::path_abs(on_disk)))
-      } else {
-        character(0)
-      }
+      # Source files currently on disk, as normalized absolute paths.
+      on_disk <- manifest_layout_files(cohorts_folder, layout)
 
       # Pull current active source records from the SQLite manifest
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
+      # Live rows only. 'deleted' and 'purged' rows were previously included,
+      # which did two wrong things: they reached the hash branch and were
+      # rehashed and reported as `hash_updated` beside live cohorts, and their
+      # stored paths counted as registered -- so a file left behind when
+      # deleteCohort() removed the row but failed to remove the file was
+      # shielded from the orphan report by the very row that was meant to be
+      # gone.
+      placeholders <- paste(rep("?", nrow(layout)), collapse = ", ")
       db_records <- DBI::dbGetQuery(
         conn,
-        "SELECT id, label, category, tags, file_path, hash, source_type, cohort_type, status
-         FROM cohort_manifest
-        WHERE cohort_type IN ('circe', 'custom', 'custom_derived')"
+        paste0(
+          "SELECT id, label, category, tags, file_path, hash, source_type, cohort_type, status
+             FROM cohort_manifest
+            WHERE cohort_type IN (", placeholders, ")
+              AND status IN ('active', 'stale')"
+        ),
+        as.list(layout$cohort_type)
       )
 
       # Resolved-absolute form of every stored path, so disk/DB comparisons are
       # independent of which path convention a row was written with. Resolving a
       # path never changes file contents, so this cannot affect a hash.
-      db_resolved <- if (nrow(db_records) > 0) {
-        vapply(db_records$file_path,
-               function(p) as.character(private$resolve_path(p)),
-               character(1))
+      if (nrow(db_records) > 0) {
+        db_resolved <- purrr::map_chr(
+          db_records$file_path,
+          ~ as.character(resolve_stored_path(stored_path = .x, project_root = private$.projectRoot))  
+        )
       } else {
-        character(0)
+        db_resolved <- character(0)
       }
 
-      results <- data.frame(
-        id     = integer(),
-        label  = character(),
-        action = character(),
-        stringsAsFactors = FALSE
-      )
+      # Accumulated as a list and bound once at the end: the previous
+      # rbind(results, data.frame(...)) per row reallocated the whole frame on
+      # every append, which dominated sync cost on a large manifest.
+      result_rows <- list()
 
       cli::cli_rule("Syncing Manifest")
 
       # ── Step 1: Check files already in the manifest ──────────────────────────
-      for (i in seq_len(nrow(db_records))) {
-        rec        <- db_records[i, ]
-        rec_id     <- rec$id
-        rec_label  <- rec$label
-        rec_status <- rec$status
-        file_path  <- db_resolved[i]
-
-        if (rec_status %in% c("active", "stale") && !file.exists(file_path)) {
-          # File has gone missing — soft-delete, along with any derived
-          # dependents (without their parent they can never generate)
-          dependents <- findTransitiveDependents(private$.dbPath, rec_id)
-
-          DBI::dbExecute(
-            conn,
-            "UPDATE cohort_manifest SET status = 'deleted', deleted_at = CURRENT_TIMESTAMP WHERE id = ?",
-            list(rec_id)
-          )
-          # Remove from in-memory list
-          private$.manifest <- Filter(function(c) c$getId() != rec_id, private$.manifest)
-          cli::cli_alert_warning("Missing: {rec_label} (ID {rec_id}) — marked as deleted")
-          results <- rbind(results, data.frame(id = rec_id, label = rec_label,
-                                                action = "missing_flagged", stringsAsFactors = FALSE))
-
-          for (dep_id in dependents) {
-            dep_row <- DBI::dbGetQuery(
-              conn,
-              "SELECT label FROM cohort_manifest WHERE id = ?",
-              list(dep_id)
-            )
-            dep_label <- if (nrow(dep_row) > 0) dep_row$label[1] else NA_character_
-            DBI::dbExecute(
-              conn,
-              "UPDATE cohort_manifest SET status = 'deleted', deleted_at = CURRENT_TIMESTAMP WHERE id = ?",
-              list(dep_id)
-            )
-            private$.manifest <- Filter(function(c) c$getId() != dep_id, private$.manifest)
-            cli::cli_alert_warning("Cascade: {dep_label} (ID {dep_id}) depends on missing cohort {rec_id} — marked as deleted")
-            results <- rbind(results, data.frame(id = dep_id, label = dep_label,
-                                                  action = "cascade_deleted", stringsAsFactors = FALSE))
+      #
+      # One transaction around the whole loop. It writes three kinds of row --
+      # soft-delete a missing cohort, soft-delete its cascaded dependents,
+      # update a drifted hash -- and a failure partway used to leave the
+      # manifest half-synced.
+      #
+      # Everything reached from in here must use `conn`. Nothing may open a
+      # second connection to the same database: SQLite's write lock makes the
+      # nested write fail with "database is locked". That is why
+      # find_transitive_dependents() and cascade_stale_downstream() take a `conn`,
+      # and it is also why nothing in here may call assert_manifest_db() --
+      # it opens its own connection to check the table exists.
+      sync_failed <- TRUE
+      on.exit(
+        {
+          # The transaction rolls the *database* back, but the loop has already
+          # removed entries from private$.manifest in memory. Resync so a failed
+          # sync really does leave the manifest as it was, rather than leaving
+          # the object disagreeing with the rows. Safe here: the transaction has
+          # already ended, so load_manifest_from_db()'s own connection cannot
+          # deadlock against it.
+          if (sync_failed) {
+            private$load_manifest_from_db()
           }
-          next
-        }
+        },
+        add = TRUE
+      )
 
-        if (!file.exists(file_path)) {
-          next  # Already deleted/purged record with missing file — skip
-        }
+      DBI::dbWithTransaction(conn, {
+        for (i in seq_len(nrow(db_records))) {
+          rec        <- db_records[i, ]
+          rec_status <- rec$status
+          file_path  <- db_resolved[i]
 
-        # Recompute hash and compare
-        tryCatch({
-          tmp_def <- CohortDef$new(
-            label = rec_label,
-            category = if (!is.na(rec$category) && nchar(rec$category) > 0) rec$category else "derived",
-            sourceType = if (!is.na(rec$source_type) && nchar(rec$source_type) > 0) rec$source_type else "derived",
-            tags = list(),
-            filePath = file_path
-          )
-          new_hash <- tmp_def$getFileHash()
-
-          if (new_hash != rec$hash) {
-            DBI::dbExecute(
-              conn,
-              "UPDATE cohort_manifest SET hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-              list(new_hash, rec_id)
+          if (rec_status %in% c("active", "stale") && !fs::file_exists(file_path)) {
+            # File has gone missing — soft-delete, along with any derived
+            # dependents (without their parent they can never generate)
+            result_rows <- c(
+              result_rows,
+              private$flag_missing_cohort(rec = rec, conn = conn)
             )
-            # Update in-memory entry if present
-            for (cohort in private$.manifest) {
-              if (cohort$getId() == rec_id) {
-                tmp_def$setId(as.integer(rec_id))
-                tmp_def$setCohortType(rec$cohort_type)
-                if (!is.na(rec$tags) && rec$tags != "") {
-                  tmp_def$tags <- jsonlite::fromJSON(rec$tags, simplifyVector = FALSE)
-                }
-                private$.manifest[[which(sapply(private$.manifest, function(c) c$getId() == rec_id))]] <- tmp_def
-                break
-              }
-            }
-            cli::cli_alert_warning("Hash updated: {rec_label} (ID {rec_id})")
-            results <- rbind(results, data.frame(id = rec_id, label = rec_label,
-                                                  action = "hash_updated", stringsAsFactors = FALSE))
-
-            # Cascade stale to all derived cohorts that depend on this one
-            private$cascade_stale_downstream(rec_id)
-          } else {
-            results <- rbind(results, data.frame(id = rec_id, label = rec_label,
-                                                  action = "unchanged", stringsAsFactors = FALSE))
+            next
           }
-        }, error = function(e) {
-          cli::cli_alert_danger("Error checking {rec_label}: {e$message}")
-        })
-      }
 
-      # ── Step 2: Auto-remove orphaned files not in manifest ──────────────────
+          if (!fs::file_exists(file_path)) {
+            next  # Already deleted/purged record with missing file — skip
+          }
+
+          result_rows <- c(
+            result_rows,
+            private$refresh_cohort_hash(rec = rec, file_path = file_path, conn = conn)
+          )
+        }
+      })
+      sync_failed <- FALSE
+
+      # ── Step 2: report files with no row ────────────────────────────────────
+      #
+      # A row with no file is broken -- it claims an input that is not there.
+      # A file with no row is *inert*: nothing hashes, generates or exports it.
+      # So this reports by default and only removes when asked. Removal is a
+      # named action (cleanupOrphans()) rather than something a read does on
+      # the caller's behalf.
       orphaned_files <- on_disk[!(on_disk %in% db_resolved)]
 
       if (length(orphaned_files) > 0) {
-        if (strict_mode) {
-          cli::cli_rule("Removing {length(orphaned_files)} orphaned file(s) from disk")
-          
-          for (f in orphaned_files) {
-            f_rel <- fs::path_rel(f)
-            tryCatch({
-              unlink(f)
-              cli::cli_alert_success("Deleted orphaned file: {f_rel}")
-              results <- rbind(results, data.frame(id = NA_integer_, 
-                                                    label = tools::file_path_sans_ext(basename(f_rel)),
-                                                    action = "auto_removed_orphan", 
-                                                    stringsAsFactors = FALSE))
-            }, error = function(e) {
-              cli::cli_alert_warning("Could not delete orphaned file {f_rel}: {e$message}")
-            })
-          }
+        if (identical(orphanAction, "remove")) {
+          removal <- private$remove_orphan_files(orphaned_files)
+          result_rows <- c(result_rows, removal$rows)
         } else {
-          # Warn-only mode (for testing or audit trails)
-          cli::cli_alert_warning("{length(orphaned_files)} orphaned file(s) on disk not in manifest:")
-          for (f in utils::head(orphaned_files, 5)) {
-            f_rel <- fs::path_rel(f)
-            cli::cli_bullets(c("!" = "{f_rel}"))
-          }
-          if (length(orphaned_files) > 5) {
-            cli::cli_bullets(c("!" = "... and {length(orphaned_files) - 5} more"))
-          }
-          cli::cli_alert_info("Set {.code strict_mode = TRUE} to auto-remove these files.")
+          report_orphan_files(orphaned_files, kind = "cohort", project_root = private$.projectRoot)
         }
       }
 
       # ── Summary ──────────────────────────────────────────────────────────────
+      if (length(result_rows) == 0) {
+        results <- data.frame(
+          id     = integer(),
+          label  = character(),
+          action = character(),
+          stringsAsFactors = FALSE
+        )
+      } else {
+        results <- dplyr::bind_rows(result_rows)
+      }
+
       n_hash_updated <- sum(results$action == "hash_updated")
+      n_rebaselined <- sum(results$action == "hash_rebaselined")
       n_missing <- sum(results$action == "missing_flagged")
       n_orphan_removed <- sum(results$action == "auto_removed_orphan")
       n_same    <- sum(results$action == "unchanged")
-      
+
       cli::cli_rule()
       cli::cli_alert_success(
         "Sync complete — Updated: {n_hash_updated} | Missing: {n_missing} | Orphaned removed: {n_orphan_removed} | Unchanged: {n_same}"
       )
+      # Reported separately from "Updated": these rows had their stored hash
+      # rewritten into the current format, but their definitions did not change
+      # and nothing downstream was marked stale.
+      if (n_rebaselined > 0) {
+        cli::cli_alert_info(
+          "Re-baselined {n_rebaselined} hash{?es} to the current format; no definitions changed."
+        )
+      }
 
       return(results)
     },
@@ -5054,7 +5308,7 @@ CohortManifest <- R6::R6Class(
     #'
     #' @return Data frame with columns: id, label.
     cleanCohortTable = function() {
-      private$validateExecutionSettings()
+      private$validate_execution_settings()
 
       settings <- private$.executionSettings
       did_connect <- FALSE
@@ -5084,7 +5338,7 @@ CohortManifest <- R6::R6Class(
       checksum_table <- table_names$cohortChecksumTable
 
       # Get all deleted cohort IDs from SQLite
-      conn_sqlite <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn_sqlite <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn_sqlite), add = TRUE)
 
       deleted_records <- DBI::dbGetQuery(
@@ -5217,7 +5471,7 @@ CohortManifest <- R6::R6Class(
 
       # ==== Prep Execution Settings ===== #
       # Validate execution settings are available
-      private$validateExecutionSettings()
+      private$validate_execution_settings()
 
       # Get connection
       settings <- private$.executionSettings
@@ -5322,8 +5576,12 @@ CohortManifest <- R6::R6Class(
       # Cache for storing hashes of each cohort (used for computing dependency hashes)
       cohort_hashes <- list()
 
+      # Leaf cohorts whose SQL changed with no edit to their definition file --
+      # the signature of a renderer upgrade. Summarized once after the loop.
+      n_renderer_suspected <- 0L
+
       # Open SQLite connection once for dependency lookups inside the loop
-      sqlite_conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      sqlite_conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(sqlite_conn), add = TRUE)
       # see if checksum table is empty
       is_checksum_empty <- is_the_checksum_empty(
@@ -5361,6 +5619,10 @@ CohortManifest <- R6::R6Class(
           cohort_hashes = cohort_hashes,
           dbPath = private$.dbPath
         )
+        if (isTRUE(skip_info$renderer_suspected)) {
+          n_renderer_suspected <- n_renderer_suspected + 1L
+        }
+
         # resolve if should skip
         if (skip_info$should_skip) {
           cli::cli_alert_info("Skipping cohort {cohort_id}: {cohort_label} ({cohort_type})")
@@ -5439,10 +5701,25 @@ CohortManifest <- R6::R6Class(
           break
         }
       }
-      # Step 3: report result 
+      # Step 3: report result
+      # Explain a mass rebuild before reporting it. Regenerating every cohort
+      # with no definition file edited is correct when the renderer changed --
+      # the SQL really is different -- but it is indistinguishable from
+      # corruption unless picard says so, and the analyst's first move is
+      # otherwise to search git for a diff that does not exist.
+      if (n_renderer_suspected > 0) {
+        cli::cli_alert_info(c(
+          "{n_renderer_suspected} cohort{?s} regenerated with no change to {?its/their} definition file."
+        ))
+        cli::cli_bullets(c(
+          i = "The rendered SQL changed, which usually means the renderer was upgraded.",
+          i = "Now: {.val {.getRendererVersions()}}."
+        ))
+      }
+
       res <- report_cohort_results(results_df)
       print(res)
-      invisible(res)
+      return(invisible(res))
         
     },
 
@@ -5464,7 +5741,7 @@ CohortManifest <- R6::R6Class(
     #'
     retrieveCohortCounts = function(cohortIds = NULL) {
       # Validate execution settings are available
-      private$validateExecutionSettings()
+      private$validate_execution_settings()
 
       # Get connection
       settings <- private$.executionSettings
@@ -5573,7 +5850,7 @@ CohortManifest <- R6::R6Class(
     #'
     #' @return A tibble with columns: id, label, status (active/missing/deleted), deleted_at, file_exists
     validateManifest = function() {
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
       
       # Get all cohorts from database (including deleted ones)
@@ -5595,7 +5872,7 @@ CohortManifest <- R6::R6Class(
       # Add file_exists column (resolve stored paths before checking disk)
       db_records$file_exists <- sapply(
         db_records$file_path,
-        function(p) file.exists(private$resolve_path(p))
+        function(p) file.exists(resolve_stored_path(stored_path = p, project_root = private$.projectRoot))
       )
       
       # Convert to tibble and select columns
@@ -5666,14 +5943,16 @@ CohortManifest <- R6::R6Class(
     #'   cohort generation). If TRUE, all transitive dependents are deleted too,
     #'   deepest-first. Default: FALSE (fail-safe).
     #'
-    #' @return Invisible NULL.
+    #' @return Invisibly, an integer vector of the ids marked deleted, deepest
+    #'   dependent first; empty when nothing was deleted (unknown id, cancelled
+    #'   prompt, failed update).
     deleteCohort = function(id, confirm = FALSE, dropFromDBMS = FALSE, cascade = FALSE) {
       checkmate::assert_int(id)
       checkmate::assert_flag(confirm)
       checkmate::assert_flag(dropFromDBMS)
       checkmate::assert_flag(cascade)
 
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       # Retrieve cohort record
@@ -5685,13 +5964,13 @@ CohortManifest <- R6::R6Class(
 
       if (nrow(cohort_row) == 0) {
         cli::cli_alert_danger("Cohort {id} not found in manifest")
-        return(invisible(NULL))
+        return(invisible(integer(0)))
       }
 
       label <- cohort_row$label[1]
 
       # Guard: refuse to orphan derived dependents unless cascading
-      dependents <- findTransitiveDependents(private$.dbPath, id)
+      dependents <- find_transitive_dependents(dbPath = private$.dbPath, cohort_ids = id, conn = conn)
       if (length(dependents) > 0) {
         placeholders <- paste(rep("?", length(dependents)), collapse = ", ")
         dep_rows <- DBI::dbGetQuery(
@@ -5723,10 +6002,9 @@ CohortManifest <- R6::R6Class(
         extra_msg <- ""
       }
 
-      cascade_msg <- if (length(dependents) > 0) {
-        " and {length(dependents)} dependent cohort(s)"
-      } else {
-        ""
+      cascade_msg <- ""
+      if (length(dependents) > 0) {
+        cascade_msg <- " and {length(dependents)} dependent cohort(s)"
       }
 
       # Request confirmation if not already confirmed
@@ -5738,12 +6016,18 @@ CohortManifest <- R6::R6Class(
         response <- readline("Type 'yes' to confirm: ")
         if (!grepl("^yes$", trimws(tolower(response)))) {
           cli::cli_alert_info("Cancelled.")
-          return(invisible(NULL))
+          return(invisible(integer(0)))
         }
       }
 
       # Delete dependents deepest-first, then the target cohort itself
       ids_to_delete <- c(rev(dependents), id)
+
+      # Tracked rather than assumed: a cohort whose UPDATE failed is still
+      # registered, so its file must stay, it must not be dropped from the DBMS,
+      # and the closing message must not call it deleted (#177).
+      deleted_ids <- integer(0)
+      failed_ids  <- integer(0)
 
       for (del_id in ids_to_delete) {
         del_row <- DBI::dbGetQuery(
@@ -5754,12 +6038,50 @@ CohortManifest <- R6::R6Class(
         del_label <- del_row$label[1]
         file_path <- del_row$file_path[1]
         has_path <- !is.na(file_path) && nchar(trimws(file_path)) > 0
-        resolved_path <- if (has_path) private$resolve_path(file_path) else NA_character_
+        if (has_path) {
+          resolved_path  <- resolve_stored_path(stored_path = file_path, project_root = private$.projectRoot)
+        } else {
+          resolved_path  <- NA_character_
+        }
 
-        # Delete file from disk if it exists and path is not empty
-        if (has_path && file.exists(resolved_path)) {
+        # Mark as deleted in SQLite (soft delete with audit trail) BEFORE touching
+        # the file. The two failure modes are not equally bad: a file with no row
+        # is inert (M11) -- never hashed, generated or exported -- while a row
+        # still registered whose file is gone claims an input that is not there,
+        # and breaks on the next load. The original order deleted the file first,
+        # so a failed UPDATE left exactly the broken state (#177).
+        rows_updated <- tryCatch(
+          {
+            DBI::dbExecute(
+              conn,
+              "UPDATE cohort_manifest SET status = 'deleted', deleted_at = CURRENT_TIMESTAMP WHERE id = ?",
+              list(del_id)
+            )
+          },
+          error = function(e) {
+            cli::cli_alert_danger("Failed to mark cohort {del_id} as deleted: {e$message}")
+            # The handler's value is read below. The #177 defect was a handler
+            # that only alerted, so execution fell through to a success message.
+            return(0L)
+          }
+        )
+
+        if (rows_updated < 1) {
+          cli::cli_alert_danger(
+            "Cohort {del_id} ({del_label}) was not marked as deleted; its file has been left on disk."
+          )
+          failed_ids <- c(failed_ids, as.integer(del_id))
+          next
+        }
+
+        deleted_ids <- c(deleted_ids, as.integer(del_id))
+
+        # Delete file from disk if it exists and path is not empty.
+        # fs::file_delete() rather than unlink(): unlink() signals failure with a
+        # return code and raises nothing, so the tryCatch could never fire.
+        if (has_path && fs::file_exists(resolved_path)) {
           tryCatch({
-            unlink(resolved_path)
+            fs::file_delete(resolved_path)
             cli::cli_alert_success("Deleted file: {file_path}")
           }, error = function(e) {
             cli::cli_alert_warning("Could not delete file {file_path}: {e$message}")
@@ -5770,21 +6092,12 @@ CohortManifest <- R6::R6Class(
         } else {
           cli::cli_alert_warning("File not found on disk: {file_path} (manifest will be cleaned)")
         }
-
-        # Mark as deleted in SQLite (soft delete with audit trail)
-        tryCatch({
-          DBI::dbExecute(
-            conn,
-            "UPDATE cohort_manifest SET status = 'deleted', deleted_at = CURRENT_TIMESTAMP WHERE id = ?",
-            list(del_id)
-          )
-        }, error = function(e) {
-          cli::cli_alert_danger("Failed to mark cohort {del_id} as deleted: {e$message}")
-        })
       }
 
-    # Remove from DBMS cohort table and checksum table if requested
-      if (dropFromDBMS) {
+    # Remove from DBMS cohort table and checksum table if requested. Only the ids
+    # whose manifest row actually flipped: dropping a still-registered cohort's
+    # rows would leave the manifest claiming a cohort the CDM no longer holds.
+      if (dropFromDBMS && length(deleted_ids) > 0) {
         settings    <- private$.executionSettings
         conn_db     <- settings$getConnection()
         if (is.null(conn_db)) {
@@ -5798,7 +6111,7 @@ CohortManifest <- R6::R6Class(
         checksum_table <- getCohortTableNames(cohortTable = cohort_table)$cohortChecksumTable
         dbms           <- settings$getDbms()
 
-        for (del_id in ids_to_delete) {
+        for (del_id in deleted_ids) {
           tryCatch({
             del_sql <- SqlRender::translate(
               SqlRender::render(
@@ -5832,11 +6145,27 @@ CohortManifest <- R6::R6Class(
       # Refresh in-memory manifest
       private$load_manifest_from_db()
 
-      cli::cli_alert_success(paste0(
-        "Marked cohort {id}: {label}", cascade_msg,
-        " as deleted (file removed from disk{extra_msg})"
-      ))
-      invisible(NULL)
+      if (length(failed_ids) > 0) {
+        cli::cli_alert_danger(
+          "{length(failed_ids)} of {length(ids_to_delete)} cohort(s) could not be marked as deleted: {paste(failed_ids, collapse = ', ')}."
+        )
+      }
+
+      # The target-named message is only true when the target itself flipped. With
+      # cascade = TRUE a dependent can fail while the target succeeds, or the
+      # reverse, so the partial case reports what actually happened instead.
+      if (id %in% deleted_ids && length(failed_ids) == 0) {
+        cli::cli_alert_success(paste0(
+          "Marked cohort {id}: {label}", cascade_msg,
+          " as deleted (file removed from disk{extra_msg})"
+        ))
+      } else if (length(deleted_ids) > 0) {
+        cli::cli_alert_success(
+          "Marked {length(deleted_ids)} cohort(s) as deleted: {paste(deleted_ids, collapse = ', ')}."
+        )
+      }
+
+      return(invisible(deleted_ids))
     },
 
     #' @description Clean up missing cohorts from manifest
@@ -5985,7 +6314,7 @@ CohortManifest <- R6::R6Class(
 
       derived_dir <- make_derived_folder(private$.manifestDir)
       sql_path <- write_derived_template(derived_dir, label, "createOPriorT.sql",
-        output_path = private$derived_output_path(existing_id),
+        output_path = private$destination_for(label, "derived", existing_id)$path,
         outcome_cohort_id = outcomeCohortId,
         outcome_cohort_name = outcomeCohortName,
         target_cohort_id = targetCohortId,
@@ -6001,7 +6330,7 @@ CohortManifest <- R6::R6Class(
         label = label,
         category = category,
         tags = tags,
-        file_path = private$to_manifest_path(sql_path),
+        file_path = manifest_path_relative(path = sql_path, project_root = private$.projectRoot),
         cohort_type = "oprior",
         depends_on = as.integer(c(outcomeCohortId, targetCohortId)),
         dependency_rule = dependency_rule
@@ -6155,7 +6484,7 @@ CohortManifest <- R6::R6Class(
 
       derived_dir <- make_derived_folder(private$.manifestDir)
       sql_path <- write_derived_template(derived_dir, label, "createTPriorO.sql",
-        output_path = private$derived_output_path(existing_id),
+        output_path = private$destination_for(label, "derived", existing_id)$path,
         target_cohort_id = targetCohortId,
         target_cohort_name = targetCohortName,
         outcome_cohort_id = outcomeCohortId,
@@ -6171,7 +6500,7 @@ CohortManifest <- R6::R6Class(
         label = label,
         category = category,
         tags = tags,
-        file_path = private$to_manifest_path(sql_path),
+        file_path = manifest_path_relative(path = sql_path, project_root = private$.projectRoot),
         cohort_type = "tprior",
         depends_on = as.integer(c(targetCohortId, outcomeCohortId)),
         dependency_rule = dependency_rule
@@ -6308,7 +6637,7 @@ CohortManifest <- R6::R6Class(
         derived_dir = derived_dir,
         label = label,
         template_name = "createCensorCohort.sql",
-        output_path = private$derived_output_path(existing_id),
+        output_path = private$destination_for(label, "derived", existing_id)$path,
         target_cohort_id = targetCohortId,
         target_cohort_name = targetCohortName,
         censor_cohort_id = censorCohortId,
@@ -6320,7 +6649,7 @@ CohortManifest <- R6::R6Class(
         label = label,
         category = category,
         tags = tags,
-        file_path = private$to_manifest_path(sql_path),
+        file_path = manifest_path_relative(path = sql_path, project_root = private$.projectRoot),
         cohort_type = "censor",
         depends_on = as.integer(c(targetCohortId, censorCohortId)),
         dependency_rule = dependency_rule
@@ -6329,6 +6658,57 @@ CohortManifest <- R6::R6Class(
       cli::cli_alert_success("Built censor cohort {cohort_id}: {label}")
       invisible(cohort_id)
     },
+    #' @description Delete definition files that have no manifest row
+    #'
+    #' @details
+    #' The mirror of \code{cleanupMissing()}: that repairs rows with no file,
+    #' this removes files with no row.
+    #'
+    #' \code{syncManifest()} reports unregistered files but does not delete
+    #' them, because a file with no row is inert -- nothing hashes, generates or
+    #' exports it -- so the 1 row = 1 file invariant does not need enforcing by
+    #' destruction. Deletion is therefore something you call, not something a
+    #' load does on your behalf.
+    #'
+    #' Only the top level of \code{json/}, \code{sql/} and \code{derived/} is
+    #' considered. Registered definitions are always written flat into those
+    #' folders, so anything nested is builder support material and out of scope.
+    #'
+    #' @param confirm Logical. If FALSE (default) the files to be deleted are
+    #'   listed and confirmation is requested. Pass TRUE to skip the prompt in
+    #'   automation.
+    #'
+    #' @return Invisible character vector of the paths removed.
+    cleanupOrphans = function(confirm = FALSE) {
+      checkmate::assert_flag(confirm)
+
+      orphaned_files <- private$find_orphan_files()
+
+      if (length(orphaned_files) == 0) {
+        cli::cli_alert_success("No unregistered files to clean up")
+        return(invisible(character(0)))
+      }
+
+      if (!confirm) {
+        cli::cli_alert_warning(
+          "This will permanently delete {length(orphaned_files)} unregistered file(s):"
+        )
+        for (f in orphaned_files) {
+          cli::cli_bullets(c("!" = "{fs::path_rel(f, start = private$.projectRoot)}"))
+        }
+        response <- readline("Type 'yes' to confirm: ")
+        if (!grepl("^yes$", trimws(tolower(response)))) {
+          cli::cli_alert_info("Cancelled -- nothing was deleted")
+          return(invisible(character(0)))
+        }
+      }
+
+      removal <- private$remove_orphan_files(orphaned_files)
+
+      cli::cli_alert_success("Removed {length(removal$paths)} unregistered file(s)")
+      return(invisible(removal$paths))
+    },
+
     #' @description clean up missing files from manifest
     #' @param keep_trace Logical. soft delete with trace
     #' @return Invisibly returns NULL. Displays summary of cleanup actions.

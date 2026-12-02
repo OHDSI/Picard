@@ -1,5 +1,6 @@
 #' @title Set Ulysses Contributor
 #' @importFrom rlang "%||%"
+#' @importFrom rlang .data
 #' @importFrom stats setNames
 #' @importFrom utils tail
 #' @param name the name of the contributor as a character string

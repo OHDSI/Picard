@@ -6,7 +6,7 @@
 # prepended verbatim (after rendering) as a QC comment block - not itself rendered.
 render_and_write_derived_sql <- function(derived_dir, label, sql_content, ..., header = NULL,
                                          output_path = NULL) {
-    safe_label <- gsub("[^a-zA-Z0-9_-]", "_", label)
+    safe_label <- manifest_label_to_filename(label)
     sql_path <- fs::path(derived_dir, paste0(safe_label, ".sql"))
 
     if (!is.null(output_path)) {
@@ -18,7 +18,8 @@ render_and_write_derived_sql <- function(derived_dir, label, sql_content, ..., h
       rendered_sql <- paste(c(header, "", rendered_sql), collapse = "\n")
     }
     fs::dir_create(fs::path_dir(sql_path), recurse = TRUE)
-    writeLines(rendered_sql, sql_path)
+    
+    readr::write_lines(rendered_sql, sql_path)
     return(sql_path)
 }
 
@@ -82,6 +83,8 @@ make_derived_folder <- function(cohorts_dir) {
 # Creates an adjacency list representation of dependencies.
 # Returns a list where each cohort ID maps to a vector of cohorts it depends on.
 build_dependency_graph = function(dbPath) {
+    assert_manifest_db(dbPath, table = "cohort_manifest")
+
     conn <- DBI::dbConnect(RSQLite::SQLite(), dbPath)
     on.exit(DBI::dbDisconnect(conn))
 
@@ -251,6 +254,8 @@ topological_sort = function(graph) {
 # Compute dependency hash for a dependent cohort
 # Combines parent cohort hashes with the dependency rule parameters.
 compute_dependency_hash = function(dbPath, cohort, parent_hashes) {
+    assert_manifest_db(dbPath, table = "cohort_manifest")
+
     conn <- DBI::dbConnect(RSQLite::SQLite(), dbPath)
     on.exit(DBI::dbDisconnect(conn))
 
@@ -295,8 +300,8 @@ compute_dependency_hash = function(dbPath, cohort, parent_hashes) {
     "|",
     cohort$getSqlHash()
     )
-    md5Hash <- rlang::hash(combined)
-    return(md5Hash)
+    dependency_hash <- manifest_content_hash(combined, domain = "dependency")
+    return(dependency_hash)
 }
 
 # Function to see if checksum table is empty
@@ -375,6 +380,13 @@ evaluate_cohort_skip_status <- function(
   if (length(parent_ids) > 0) {
     current_dependency_hash <- compute_dependency_hash(dbPath, cohort, cohort_hashes)
 
+    # No pre-sha256 compatibility check here, unlike the leaf branch below. A
+    # dependency hash is computed over its parents' hashes and its own rendered
+    # SQL hash, so reproducing a stored legacy value would mean rebuilding the
+    # whole parent hash tree in the old format alongside the new one. Derived
+    # cohorts are SQL over already-generated cohort tables rather than CDM
+    # scans, so the one-time rebuild is cheap; the expensive circe and sql
+    # cohorts are spared by the leaf branch.
     if (!is_checksum_empty && !is.null(stored_hash)) {
       if (!is.na(stored_hash) && stored_hash == current_dependency_hash) {
         dependency_status <- "Unchanged"
@@ -386,11 +398,36 @@ evaluate_cohort_skip_status <- function(
         dependency_status <- "New" 
     }
   } else {
-    current_hash <- cohort$getSqlHash()
-    if (!is.null(stored_hash) && !is.na(stored_hash) && stored_hash == current_hash) {
+    # A checksum written before the sha256 transition is compared in its own
+    # format, so an unchanged cohort is not regenerated against the DBMS merely
+    # because picard changed how it hashes. This is the one comparison in the
+    # package whose stored values live outside the study repo -- in each CDM
+    # work schema -- where there is no metadata row to stamp, so the stored
+    # value's own format is the only available signal.
+    if (!is.null(stored_hash) && manifest_sql_hash_matches(stored_hash, cohort$getSql())) {
       should_skip <- TRUE
     }
   }
+
+  # Was this cohort's SQL re-rendered rather than re-edited?
+  #
+  # Three facts are already in hand, and together they identify a renderer
+  # change without storing anything new: a checksum exists for this database
+  # (so the cohort has been generated here before), it no longer matches, and
+  # the manifest row is `active` rather than `stale` -- meaning no file edit
+  # ever reached it, because an edit would have moved the `hash` column and
+  # cascaded staleness through syncManifest().
+  #
+  # Leaf cohorts only. A derived cohort's checksum also moves when a parent
+  # does, which `dependency_status` already explains.
+  #
+  # This inference is only trustworthy because the sha256 transition compares a
+  # pre-transition checksum in its own format (see manifest_hash.R). Before
+  # that, picard's own format change produced exactly this signature.
+  renderer_suspected <- !should_skip &&
+    length(parent_ids) == 0 &&
+    !is.null(stored_hash) &&
+    !isTRUE(is_stale)
 
   skip_status <- list(
     should_skip = should_skip, 
@@ -398,7 +435,8 @@ evaluate_cohort_skip_status <- function(
     stored_hash = stored_hash, 
     is_stale = is_stale,
     parent_ids = parent_ids, 
-    depends_on_str = depends_on_str
+    depends_on_str = depends_on_str,
+    renderer_suspected = renderer_suspected
   )
   return(skip_status)
 }

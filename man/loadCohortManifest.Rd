@@ -8,6 +8,7 @@ loadCohortManifest(
   cohortsFolderPath = here::here("inputs/cohorts"),
   executionSettings = NULL,
   autoSync = TRUE,
+  orphanAction = c("warn", "remove"),
   verbose = TRUE
 )
 }
@@ -24,6 +25,13 @@ for cohort generation. Optional; can be added later using \verb{$setExecutionSet
 files on disk after loading (see \verb{$syncManifest()}). This only affects
 file/row reconciliation — it is \strong{not} related to path resolution, and
 setting it to FALSE is not a workaround for a manifest that fails to load.}
+
+\item{orphanAction}{Character. What to do about definition files that have no
+manifest row. \code{"warn"} (default) reports them and leaves them alone;
+\code{"remove"} deletes them. A file with no row is inert — nothing hashes,
+generates or exports it — so loading a manifest no longer destroys
+unregistered work. To delete them deliberately, call
+\verb{$cleanupOrphans()} rather than reloading with \code{"remove"}.}
 
 \item{verbose}{Logical. If TRUE, prints informative messages. Defaults to TRUE.}
 }
@@ -50,13 +58,16 @@ Cohort file paths are stored \strong{relative to the study repository root} (e.g
 so a manifest loads identically on any machine and from any working
 directory — you do not need to \code{setwd()} into the study repo first.
 
-Manifests created before this convention may hold working-directory-relative,
-manifest-folder-relative, or absolute paths. Those still resolve through a
-compatibility fallback, but you can rewrite them to the current convention
-once with \code{\link[=normalizeCohortManifestPaths]{normalizeCohortManifestPaths()}}. Ordinary loads never modify the
-SQLite file.
+Manifests created before this convention held working-directory-relative,
+manifest-folder-relative, or absolute paths. Opening one rewrites those to
+the repo-root-relative form once, as part of the schema migration to v1, and
+reports how many it changed. Nothing else about the row moves: the \code{hash}
+column is over file contents and \code{getManifestHash()} excludes \code{file_path}, so
+normalizing a path neither marks a cohort stale nor reruns a task. A row whose
+file cannot be found under any convention is left alone and reported by
+\code{syncManifest()} as missing.
 }
 }
 \seealso{
-\code{\link[=normalizeCohortManifestPaths]{normalizeCohortManifestPaths()}}, \code{\link[=findStudyProjectRoot]{findStudyProjectRoot()}}
+\code{\link[=findStudyProjectRoot]{findStudyProjectRoot()}}
 }

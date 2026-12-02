@@ -197,7 +197,7 @@ testthat::test_that("syncManifest with no changes does not rewrite the sqlite fi
 
   before <- unname(tools::md5sum(db_path))
 
-  out <- manifest$syncManifest(strict_mode = FALSE)
+  out <- manifest$syncManifest(orphanAction = "warn")
 
   testthat::expect_true(all(out$action == "unchanged"))
   testthat::expect_equal(unname(tools::md5sum(db_path)), before)

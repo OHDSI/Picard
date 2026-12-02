@@ -115,6 +115,6 @@ library(picard)
 # ================================================================================
 #
 # Register concept sets through the manifest (load csv, $addAtlasConceptSet(),
-# $addConceptSetFile(), ...). JSON files placed directly in
-# inputs/conceptSets/json/ without registration are removed as orphans the next
-# time loadConceptSetManifest() is called.
+# $addConceptSetFile(), ...). JSON placed directly in inputs/conceptSets/json/
+# without registration is reported on every load but never used by the study --
+# and never deleted. Call $cleanupOrphans() to remove unregistered files.
