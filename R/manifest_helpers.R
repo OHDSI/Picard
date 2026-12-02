@@ -192,6 +192,38 @@ assert_manifest_db <- function(dbPath,
   invisible(TRUE)
 }
 
+# The statuses that count as *registered* for a manifest table: the rows that
+# own their label and file path, and that the manifest treats as live members of
+# the study.
+#
+# This is the one real behavioural difference between the two manifests, so it
+# lives in exactly one place rather than being passed in at every call site.
+# Cohorts include 'stale' rows -- a stale cohort's definition is still current,
+# only its DBMS generation is outdated, so it is pending regeneration rather
+# than gone, and it keeps its label and path until deleted. Concept sets have no
+# stale tier (nothing is generated into the CDM for them, so there is nothing to
+# go stale against; a changed concept set is picked up by shouldRerunTask() via
+# the manifest hash), so for them registered means 'active' alone.
+#
+# Every helper that needs the distinction derives it from its `table` argument.
+# Adding a status here changes the scope of the unique indexes, the uniqueness
+# validators, destination resolution AND the v0 -> v1 path migration at once --
+# check `manifest_migration_registry` in manifest_legacy.R before doing so.
+#
+# @param table Character(1). The manifest table name.
+# @return Character. The statuses that count as registered for that table.
+manifest_registered_statuses <- function(table) {
+  checkmate::assert_choice(table, c("cohort_manifest", "concept_set_manifest"))
+
+  statuses <- switch(
+    table,
+    cohort_manifest = c("active", "stale"),
+    concept_set_manifest = "active"
+  )
+
+  return(statuses)
+}
+
 # Create, or correct, the unique partial index that keeps a manifest column
 # unique among its registered rows.
 #
@@ -223,14 +255,12 @@ assert_manifest_db <- function(dbPath,
 # @param table Character(1). The manifest table name.
 # @param indexName Character(1). The index to create or correct.
 # @param column Character(1). The column the index covers.
-# @param statuses Character. The statuses that count as registered.
 # @return Invisibly `TRUE` when the wanted index is in place, `FALSE` when it
 #   could not be created.
-manifest_ensure_index <- function(conn, table, indexName, column, statuses) {
-  checkmate::assert_string(table, min.chars = 1)
+manifest_ensure_index <- function(conn, table, indexName, column) {
   checkmate::assert_string(indexName, min.chars = 1)
   checkmate::assert_string(column, min.chars = 1)
-  checkmate::assert_character(statuses, min.len = 1, any.missing = FALSE)
+  statuses <- manifest_registered_statuses(table)
 
   quoted <- glue::glue_collapse(glue::glue("'{statuses}'"), sep = ", ")
   wanted <- as.character(glue::glue(
@@ -277,6 +307,253 @@ manifest_ensure_index <- function(conn, table, indexName, column, statuses) {
   return(invisible(created))
 }
 
+# Report files sitting in a manifest's definition folders with no row behind
+# them, naming all the remedies. Which one applies depends on what the file
+# actually is, and only the analyst knows that: it may be a definition they
+# meant to register, builder support material that belongs in a subfolder, or
+# genuine leftover.
+#
+# Shared by both manifests. `kind` selects the wording that genuinely differs --
+# which folders are searched, and the add*() method that registers one.
+#
+# @param orphaned_files Character. Absolute paths with no manifest row.
+# @param kind Character(1). Which manifest is reporting.
+# @param project_root Character(1). Study repository root, used to show each
+#   path relative to it rather than as an absolute temp-dir-looking path.
+# @return Invisibly, `orphaned_files`.
+report_orphan_files <- function(orphaned_files,
+                                kind = c("cohort", "concept_set"),
+                                project_root) {
+  kind <- match.arg(kind)
+  checkmate::assert_character(orphaned_files, any.missing = FALSE)
+  checkmate::assert_string(project_root, min.chars = 1)
+
+  # The headline carries cli markup, which cli only processes in a literal format
+  # string -- interpolating it from a variable prints it verbatim -- so each
+  # branch emits its own. Everything below here is shared.
+  if (identical(kind, "cohort")) {
+    cli::cli_alert_warning(
+      "{length(orphaned_files)} unregistered file(s) in the manifest's definition folders:"
+    )
+    remedies <- c(
+      "i" = "These are not part of the study -- nothing hashes, generates or exports them.",
+      "i" = "To include one, register it with {.code addSqlCohort()} / {.code addCirceCohort()}.",
+      "i" = "If it is builder support material, move it into a subfolder (e.g. {.path sql/src/}).",
+      "i" = "To delete them all, call {.code $cleanupOrphans()}."
+    )
+  } else {
+    cli::cli_alert_warning(
+      "{length(orphaned_files)} unregistered file(s) in {.path inputs/conceptSets/json/}:"
+    )
+    remedies <- c(
+      "i" = "These are not part of the study -- nothing hashes or exports them.",
+      "i" = "To include one, register it with {.code addConceptSetFile()}.",
+      "i" = "If it is builder support material, move it into a subfolder.",
+      "i" = "To delete them all, call {.code $cleanupOrphans()}."
+    )
+  }
+
+  for (f in utils::head(orphaned_files, 5)) {
+    cli::cli_bullets(c("!" = "{fs::path_rel(f, start = project_root)}"))
+  }
+
+  if (length(orphaned_files) > 5) {
+    cli::cli_bullets(c("!" = "... and {length(orphaned_files) - 5} more"))
+  }
+
+  cli::cli_bullets(remedies)
+
+  return(invisible(orphaned_files))
+}
+
+
+# Abort because a label is already registered to another entry.
+#
+# The one place this message is written. It was duplicated across both classes'
+# uniqueness validators, their metadata-update paths and their upsert gates --
+# seven copies -- which is how the two classes drifted into reporting the same
+# mistake differently. `hint` carries the extra line a caller can offer when it
+# knows a way forward, as the derived builders do.
+#
+# @param table Character(1). The manifest table name.
+# @param label Character(1). The label that is taken.
+# @param existing_id Integer(1). The entry that holds it.
+# @param hint Character(1) or NULL. An optional follow-on line.
+# @return Never returns; always throws.
+manifest_label_in_use_abort <- function(table, label, existing_id, hint = NULL) {
+  labels <- manifest_table_labels(table)
+  checkmate::assert_string(label, min.chars = 1)
+  checkmate::assert_integerish(existing_id, len = 1, any.missing = FALSE)
+  checkmate::assert_string(hint, min.chars = 1, null.ok = TRUE)
+
+  noun <- labels$noun
+  message <- "Label '{label}' is already in use by {noun} {existing_id}"
+
+  if (is.null(hint)) {
+    cli::cli_abort(message)
+  }
+
+  cli::cli_abort(c(message, i = hint))
+}
+
+# Shape a tabulated manifest for the interactive viewer. Shared by both
+# classes' viewManifest().
+#
+# `man` must arrive with `tags` as the stored JSON string (tags_format =
+# "json"), because all three view shapes are derived from it here.
+#
+# "nested" flattens the tags to readable `key: value` pairs rather than handing
+# over a list column. That is not a reinterpretation of the word for its own
+# sake: DT::datatable() accepts a list column but carries the nested tibble
+# straight into the payload, where it does not render as anything a reader can
+# use. A viewer has to flatten, so "nested" means "the tags, legible" here and
+# "one row per tag" in tabulateManifest(), which is the shape a caller can
+# actually compute on.
+#
+# @param man Tibble from manifest_tabulate(..., tags_format = "json").
+# @param tags_format Character(1). One of "nested", "json", "wide".
+# @param tag_delimiter Character(1). Separator for the flattened "nested" form.
+# @return A tibble of the columns worth showing, tags shaped to `tags_format`.
+manifest_view_table <- function(man,
+                                tags_format = c("nested", "json", "wide"),
+                                tag_delimiter = " | ") {
+  tags_format <- match.arg(tags_format)
+  checkmate::assert_data_frame(man)
+  checkmate::assert_string(tag_delimiter)
+
+  shown <- man |>
+    dplyr::select(dplyr::any_of(c("id", "label", "category", "tags", "status", "file_path")))
+
+  if (identical(tags_format, "json")) {
+    return(shown)
+  }
+
+  if (identical(tags_format, "nested")) {
+    flattened <- shown |>
+      dplyr::mutate(
+        tags = purrr::map_chr(
+          .data$tags,
+          function(tags_json) {
+            return(jsonToStingTags(tags_json, tag_delimiter = tag_delimiter))
+          }
+        )
+      )
+    return(flattened)
+  }
+
+  wide <- manifest_format_tags(shown, tags_format = "wide")
+  return(wide)
+}
+
+# Resolve a manifest entry -- a row from a query method or tabulateManifest() --
+# to the id it carries.
+#
+# The entry-tibble route is the better API: passing a queried row carries the
+# label and category with it, so a method can report "union of Diabetes and
+# Hypertension" rather than "union of 3 and 7", and a typo'd id cannot silently
+# name a different entry. These validate the tibble and give an error that says
+# which argument was wrong and how to get a good value, rather than failing
+# later on a missing row.
+#
+# Shared by both manifests: an entry is an entry. Only the suggested query
+# method differs, and that comes from manifest_table_labels().
+#
+# @param entry A 1-row data.frame/tibble with an `id` column, or NULL.
+# @param arg_name Character(1). The caller's argument name, for the message.
+# @param table Character(1). The manifest table, for the hint wording.
+# @return Integer(1), or NULL when `entry` is NULL.
+manifest_resolve_entry_id <- function(entry, arg_name, table) {
+  if (is.null(entry)) {
+    return(NULL)
+  }
+
+  labels <- manifest_table_labels(table)
+
+  if (!is.data.frame(entry)) {
+    cli::cli_abort(c(
+      "{.arg {arg_name}} must be a data.frame/tibble with an {.field id} column.",
+      i = "Use query methods like {.code {labels$query_one}} and pass the returned row."
+    ))
+  }
+
+  if (!("id" %in% names(entry))) {
+    cli::cli_abort(c(
+      "{.arg {arg_name}} is missing required column {.field id}.",
+      i = "Expected a manifest entry with columns like id, label, category."
+    ))
+  }
+
+  if (nrow(entry) == 0) {
+    cli::cli_abort(c(
+      "{.arg {arg_name}} has 0 rows.",
+      i = "Provide exactly 1 manifest entry row."
+    ))
+  }
+
+  if (nrow(entry) > 1) {
+    cli::cli_abort(c(
+      "{.arg {arg_name}} has {nrow(entry)} row{?s}.",
+      i = "Provide exactly 1 row; this argument names a single {labels$noun}."
+    ))
+  }
+
+  id <- entry$id[[1]]
+  if (length(id) != 1 || is.na(id)) {
+    cli::cli_abort(
+      "{.arg {arg_name}} must contain one non-missing {labels$noun} ID in column {.field id}."
+    )
+  }
+
+  checkmate::assert_integerish(id, len = 1, any.missing = FALSE)
+  return(as.integer(id))
+}
+
+# Resolve several manifest entries to their ids. See
+# manifest_resolve_entry_id(); `min_len` is how many rows the caller needs, so a
+# union of one is rejected where a subset of one is fine.
+#
+# @param entries A data.frame/tibble with an `id` column, or NULL.
+# @param arg_name Character(1). The caller's argument name, for the message.
+# @param table Character(1). The manifest table, for the hint wording.
+# @param min_len Integer(1). Minimum rows required.
+# @return Integer vector, or NULL when `entries` is NULL.
+manifest_resolve_entry_ids <- function(entries, arg_name, table, min_len = 1L) {
+  if (is.null(entries)) {
+    return(NULL)
+  }
+
+  labels <- manifest_table_labels(table)
+
+  if (!is.data.frame(entries)) {
+    cli::cli_abort(c(
+      "{.arg {arg_name}} must be a data.frame/tibble with an {.field id} column.",
+      i = "Use query methods like {.code {labels$query_many}} or {.code tabulateManifest()}."
+    ))
+  }
+
+  if (!("id" %in% names(entries))) {
+    cli::cli_abort(c(
+      "{.arg {arg_name}} is missing required column {.field id}.",
+      i = "Expected a manifest entry table including {.field id}."
+    ))
+  }
+
+  if (nrow(entries) < min_len) {
+    cli::cli_abort(c(
+      "{.arg {arg_name}} has {nrow(entries)} row{?s}; expected at least {min_len}.",
+      i = "Provide more manifest entries."
+    ))
+  }
+
+  ids <- entries$id
+  if (any(is.na(ids))) {
+    cli::cli_abort("{.arg {arg_name}} contains missing values in {.field id}.")
+  }
+
+  checkmate::assert_integerish(ids, min.len = min_len, any.missing = FALSE, unique = TRUE)
+  return(as.integer(ids))
+}
+
 # Look up the registered row holding a given value in one of the two columns a
 # manifest keeps unique: `label` or `file_path`.
 #
@@ -307,7 +584,6 @@ manifest_ensure_index <- function(conn, table, indexName, column, statuses) {
 # @param dbPath Character. Path to the manifest sqlite. Ignored when `conn` is
 #   supplied.
 # @param table Character(1). The manifest table name.
-# @param statuses Character. The statuses that count as registered.
 # @param item Character(1). Which unique column to match on.
 # @param value The value to look for. Coerced to character, so an `fs_path`
 #   binds as the text actually stored.
@@ -317,13 +593,13 @@ manifest_ensure_index <- function(conn, table, indexName, column, statuses) {
 #   registered row holds this value.
 find_registered_id_by <- function(dbPath,
                                   table,
-                                  statuses,
                                   item = c("label", "file_path"),
                                   value,
+                                  excludeId = NA_integer_,
                                   conn = NULL) {
   item <- match.arg(item)
-  checkmate::assert_string(table, min.chars = 1, pattern = "^[a-z_]+$")
-  checkmate::assert_character(statuses, min.len = 1, any.missing = FALSE, pattern = "^[a-z_]+$")
+  statuses <- manifest_registered_statuses(table)
+  checkmate::assert_integerish(excludeId, len = 1)
 
   value <- as.character(value)
   checkmate::assert_string(value, min.chars = 1)
@@ -335,13 +611,23 @@ find_registered_id_by <- function(dbPath,
   }
 
   quoted <- glue::glue_collapse(glue::glue("'{statuses}'"), sep = ", ")
+
+  # The exclusion is what lets a rename check "is this label taken by anyone
+  # *else*" with the same query that an add uses to check "is it taken at all".
+  self_clause <- ""
+  params <- list(value)
+  if (!is.na(excludeId)) {
+    self_clause <- "AND id != ? "
+    params <- list(value, as.integer(excludeId))
+  }
+
   sql <- glue::glue(
     "SELECT id FROM {table} ",
-    "WHERE {item} = ? AND status IN ({quoted}) ",
+    "WHERE {item} = ? {self_clause}AND status IN ({quoted}) ",
     "ORDER BY id LIMIT 1"
   )
 
-  found <- DBI::dbGetQuery(conn, sql, list(value))
+  found <- DBI::dbGetQuery(conn, sql, params)
 
   if (nrow(found) == 0) {
     return(NA_integer_)
@@ -350,6 +636,316 @@ find_registered_id_by <- function(dbPath,
   id <- as.integer(found$id[[1]])
   return(id)
 }
+
+# Reshape a manifest tibble's `tags` column into one of three forms. Split out
+# because it is the half of tabulateManifest() that is identical between the two
+# manifests -- tags are stored the same way in both tables.
+#
+# "json" leaves the stored string alone. "nested" gives one tag_name/tag_value
+# row per tag. "wide" spreads the tags into one column per key.
+#
+# The "nested" branch maps each value individually rather than unlist()-ing the
+# parsed list, which matters: a tag stored as JSON `null` parses to a NULL list
+# element, and unlist() drops it, so tag_value came out shorter than tag_name
+# and the tibble() call failed with "columns must have compatible sizes". Mapping
+# preserves position and turns the hole into NA.
+#
+# @param man Tibble with a `tags` column of stored JSON strings.
+# @param tags_format Character(1). One of "nested", "json", "wide".
+# @return `man` with `tags` reshaped.
+manifest_format_tags <- function(man, tags_format = c("nested", "json", "wide")) {
+  tags_format <- match.arg(tags_format)
+  checkmate::assert_data_frame(man)
+  checkmate::assert_names(names(man), must.include = "tags")
+
+  if (identical(tags_format, "json")) {
+    return(man)
+  }
+
+  if (identical(tags_format, "nested")) {
+    nested <- man |>
+      dplyr::mutate(
+        tags = purrr::map(.data$tags, function(tags_json) {
+          parsed_tags <- safe_parse_tags(tags_json)
+          ll <- tibble::tibble(
+            tag_name = names(parsed_tags) %||% character(0),
+            tag_value = purrr::map_chr(parsed_tags, function(value) {
+              if (is.null(value)) {
+                return(NA_character_)
+              }
+              return(as.character(value))
+            })
+          )
+          return(ll)
+        })
+      )
+    return(nested)
+  }
+
+  wide <- man |>
+    dplyr::mutate(tags_list = purrr::map(.data$tags, safe_parse_tags)) |>
+    tidyr::unnest_wider("tags_list", names_sep = "_") |>
+    dplyr::select(-"tags")
+  return(wide)
+}
+
+# Read a manifest table into a tibble, filtered by lifecycle state, with the
+# tags column reshaped by manifest_format_tags().
+#
+# Shared by both manifests' tabulateManifest(), which is also what backs
+# viewManifest(). What differs between them is derived here rather than passed
+# in: the table's registered statuses (manifest_registered_statuses(), so
+# `filter = "active"` covers stale cohorts but not concept sets, which have no
+# stale tier) and the column list (cohorts carry source_type, cohort_type and
+# depends_on; concept sets have no dependency graph and no source routes).
+#
+# `filter` is validated against the full set here, but each class offers only
+# the filters that mean something for it -- `"stale"` is absent from
+# ConceptSetManifest$tabulateManifest()'s signature, which is the intentional
+# deviation, not an oversight.
+#
+# @param dbPath Character. Path to the manifest sqlite.
+# @param table Character(1). The manifest table name.
+# @param filter Character(1). "active", "deleted", "stale" or "all".
+# @param tags_format Character(1). One of "nested", "json", "wide".
+# @return A tibble of manifest rows, ordered by id.
+manifest_tabulate <- function(dbPath,
+                              table,
+                              filter = "active",
+                              tags_format = c("nested", "json", "wide")) {
+  tags_format <- match.arg(tags_format)
+  checkmate::assert_choice(filter, c("active", "deleted", "stale", "all"))
+
+  registered <- manifest_registered_statuses(table)
+  quoted <- glue::glue_collapse(glue::glue("'{registered}'"), sep = ", ")
+
+  where_clause <- switch(
+    filter,
+    active  = as.character(glue::glue("WHERE status IN ({quoted})")),
+    deleted = "WHERE status IN ('deleted', 'purged')",
+    stale   = "WHERE status = 'stale'",
+    all     = ""
+  )
+
+  columns <- switch(
+    table,
+    cohort_manifest = c(
+      "id", "label", "category", "tags", "file_path", "hash",
+      "source_type", "cohort_type", "status", "depends_on",
+      "created_at", "deleted_at"
+    ),
+    concept_set_manifest = c(
+      "id", "label", "category", "tags", "file_path", "hash",
+      "status", "created_at", "deleted_at"
+    )
+  )
+
+  assert_manifest_db(dbPath, table = table)
+  conn <- DBI::dbConnect(RSQLite::SQLite(), dbPath)
+  on.exit(DBI::dbDisconnect(conn))
+
+  sql <- glue::glue(
+    "SELECT {glue::glue_collapse(columns, sep = ', ')} ",
+    "FROM {table} {where_clause} ORDER BY id"
+  )
+
+  rows <- DBI::dbGetQuery(conn, sql) |>
+    tibble::as_tibble()
+
+  man <- manifest_format_tags(rows, tags_format = tags_format)
+  return(man)
+}
+
+# The user-facing words for a manifest table, so the two classes' reports read
+# naturally without each owning its own copy of the wording.
+#
+# @param table Character(1). The manifest table name.
+# @return List with `noun`, `plural`, `class`, and the `query_one` /
+#   `query_many` method names quoted in entry-resolution hints.
+manifest_table_labels <- function(table) {
+  checkmate::assert_choice(table, c("cohort_manifest", "concept_set_manifest"))
+
+  ll <- switch(
+    table,
+    cohort_manifest = list(
+      noun = "cohort", plural = "cohorts", class = "CohortManifest",
+      query_one = "queryCohortsByLabel()", query_many = "queryCohortsByTag()"
+    ),
+    concept_set_manifest = list(
+      noun = "concept set", plural = "concept sets", class = "ConceptSetManifest",
+      query_one = "queryConceptSetsByLabel()", query_many = "queryConceptSetsByTag()"
+    )
+  )
+
+  return(ll)
+}
+
+# Print a summary table of every registered entry, for auditing the manifest's
+# structure. Shared by both classes' statusReport().
+#
+# The columns follow the table: cohorts carry the source route and the
+# dependency graph, concept sets have neither, so the report shows what there is
+# rather than padding out empty columns. `depends_on` is stored as JSON and is
+# rendered for reading, which is why this returns a tibble whose `depends_on` is
+# a display string rather than the raw column.
+#
+# @param dbPath Character. Path to the manifest sqlite.
+# @param table Character(1). The manifest table name.
+# @return Invisibly, the tibble that was printed. On an empty manifest, a
+#   zero-row tibble of the same shape -- callers index its columns, so the shape
+#   has to hold whether or not there are rows.
+manifest_status_report <- function(dbPath, table) {
+  labels <- manifest_table_labels(table)
+  registered <- manifest_registered_statuses(table)
+  quoted <- glue::glue_collapse(glue::glue("'{registered}'"), sep = ", ")
+
+  columns <- switch(
+    table,
+    cohort_manifest = c("id", "label", "category", "source_type", "depends_on", "status"),
+    concept_set_manifest = c("id", "label", "category", "status")
+  )
+
+  assert_manifest_db(dbPath, table = table)
+  conn <- DBI::dbConnect(RSQLite::SQLite(), dbPath)
+  on.exit(DBI::dbDisconnect(conn))
+
+  sql <- glue::glue(
+    "SELECT {glue::glue_collapse(columns, sep = ', ')} FROM {table} ",
+    "WHERE status IN ({quoted}) ORDER BY id"
+  )
+  report <- DBI::dbGetQuery(conn, sql)
+
+  if (nrow(report) == 0) {
+    cli::cli_alert_info("No active {labels$plural} in manifest")
+    empty_tbl <- tibble::as_tibble(
+      stats::setNames(
+        rep(list(character(0)), length(columns)),
+        columns
+      )
+    )
+    empty_tbl$id <- integer(0)
+    return(invisible(empty_tbl))
+  }
+
+  if ("depends_on" %in% names(report)) {
+    report$depends_on <- vapply(
+      report$depends_on,
+      function(x) {
+        if (is.na(x) || !nzchar(x)) {
+          return("—")
+        }
+        shown <- tryCatch(
+          paste(jsonlite::fromJSON(x), collapse = ", "),
+          error = function(e) x
+        )
+        return(shown)
+      },
+      character(1),
+      USE.NAMES = FALSE
+    )
+  }
+
+  report_tbl <- tibble::as_tibble(report)
+
+  cli::cli_h1("{labels$class} Status Report")
+  print(report_tbl)
+
+  return(invisible(report_tbl))
+}
+
+# A short human summary of a manifest: where it lives, how many entries it holds
+# by state, and the first few of them. Shared by both classes' print().
+#
+# The stale tier is reported only when the table has one -- derived from
+# manifest_registered_statuses(), so adding a status there surfaces here without
+# a second edit. Same for the source route, which only cohorts carry.
+#
+# Writes with cli's cat_*() family rather than cli_bullets()/cli_h1(). Those go
+# to the message stream (stderr); a print() method has to write to stdout, or
+# `capture.output(print(x))` -- the normal way to test or redirect a print
+# method -- comes back empty. cat_rule()/cat_bullet()/cat_line() are cli's
+# stdout counterparts, so this is still cli styling, on the right stream.
+#
+# @param dbPath Character. Path to the manifest sqlite.
+# @param table Character(1). The manifest table name.
+# @param limit Integer(1). How many entries to list before truncating.
+# @return Invisibly, NULL. Called for the console output; the caller is an R6
+#   `print()` method, which returns `self` so printing stays chainable.
+manifest_print_summary <- function(dbPath, table, limit = 10L) {
+  checkmate::assert_int(limit, lower = 1)
+  labels <- manifest_table_labels(table)
+  registered <- manifest_registered_statuses(table)
+  quoted <- glue::glue_collapse(glue::glue("'{registered}'"), sep = ", ")
+  has_stale <- "stale" %in% registered
+
+  assert_manifest_db(dbPath, table = table)
+  conn <- DBI::dbConnect(RSQLite::SQLite(), dbPath)
+  on.exit(DBI::dbDisconnect(conn))
+
+  count_where <- function(predicate) {
+    n <- DBI::dbGetQuery(
+      conn,
+      glue::glue("SELECT COUNT(*) AS n FROM {table} WHERE {predicate}")
+    )$n
+    return(as.integer(n))
+  }
+
+  active_count <- count_where(glue::glue("status IN ({quoted})"))
+  deleted_count <- count_where("status = 'deleted'")
+  total_count <- active_count + deleted_count
+
+  cli::cat_rule(labels$class)
+  cli::cat_line(glue::glue("  Database: {dbPath}"))
+  cli::cat_line(glue::glue("  Total {labels$plural}: {total_count}"))
+  cli::cat_line(glue::glue("  Active: {active_count}"))
+
+  if (has_stale) {
+    stale_count <- count_where("status = 'stale'")
+    cli::cat_line(glue::glue("    Stale (awaiting regeneration): {stale_count}"))
+  }
+
+  cli::cat_line(glue::glue("  Deleted: {deleted_count}"))
+
+  if (active_count == 0) {
+    return(invisible(NULL))
+  }
+
+  columns <- c("id", "label", "category", "status")
+  if (identical(table, "cohort_manifest")) {
+    columns <- c(columns, "source_type")
+  }
+
+  entries <- DBI::dbGetQuery(
+    conn,
+    glue::glue(
+      "SELECT {glue::glue_collapse(columns, sep = ', ')} FROM {table} ",
+      "WHERE status IN ({quoted}) ORDER BY id LIMIT {limit}"
+    )
+  )
+
+  cli::cat_line("")
+  cli::cat_line(glue::glue("  Active {labels$plural}:"))
+  for (i in seq_len(nrow(entries))) {
+    detail <- entries$category[i]
+    if ("source_type" %in% names(entries)) {
+      detail <- glue::glue("{entries$category[i]} / {entries$source_type[i]}")
+    }
+    stale_flag <- ""
+    if (identical(entries$status[i], "stale")) {
+      stale_flag <- " [stale]"
+    }
+    cli::cat_line(
+      glue::glue("    [{entries$id[i]}] {entries$label[i]} ({detail}){stale_flag}")
+    )
+  }
+
+  if (active_count > limit) {
+    cli::cat_line(glue::glue("    ... and {active_count - limit} more"))
+  }
+
+  return(invisible(NULL))
+}
+
 
 # Turn an analyst-facing label into the filename stem for a definition file
 # registered under that label. snake_case is the package-wide convention for
@@ -395,7 +991,6 @@ manifest_label_to_filename <- function(label) {
 #
 # @param dbPath Character(1). Path to the manifest SQLite file.
 # @param table Character(1). Manifest table name.
-# @param statuses Character. Row statuses that count as registered.
 # @param label Character(1). The label being registered.
 # @param dir Character(1). Directory the file belongs in (e.g. `<root>/inputs/cohorts/sql`).
 # @param ext Character(1). File extension, without the dot.
@@ -408,7 +1003,6 @@ manifest_label_to_filename <- function(label) {
 #   `"write"`.
 manifest_resolve_destination <- function(dbPath,
                                          table,
-                                         statuses,
                                          label,
                                          dir,
                                          ext,
@@ -416,8 +1010,7 @@ manifest_resolve_destination <- function(dbPath,
                                          existingId = NA_integer_,
                                          sourcePath = NULL) {
   checkmate::assert_string(dbPath, min.chars = 1)
-  checkmate::assert_string(table, min.chars = 1)
-  checkmate::assert_character(statuses, min.len = 1, any.missing = FALSE)
+  statuses <- manifest_registered_statuses(table)
   checkmate::assert_string(label, min.chars = 1)
   checkmate::assert_string(dir, min.chars = 1)
   checkmate::assert_string(ext, min.chars = 1)
@@ -1313,13 +1906,19 @@ plotCohortGraph <- function(manifest) {
 #'
 #' Creates a blank `conceptSetManifest.sqlite` database with the new schema.
 #'
-#' @param path Character. Path to the conceptSets folder. Defaults to `"inputs/conceptSets"`.
+#' @param path Character. Path to the conceptSets folder, or anywhere inside the
+#'   study repository. Defaults to `"inputs/conceptSets"`. The repository root is
+#'   discovered with [findStudyProjectRoot()] and the manifest is always created
+#'   at `<root>/inputs/conceptSets/conceptSetManifest.sqlite`.
 #'
 #' @return A `ConceptSetManifest` R6 object (empty, ready for `$add*()` calls).
 #'
+#' @seealso [findStudyProjectRoot()]
 #' @export
 initConceptSetManifest <- function(path = "inputs/conceptSets") {
-  dbPath <- fs::path(path, "conceptSetManifest.sqlite")
+  project_root <- findStudyProjectRoot(path)
+  concept_sets_folder <- fs::path(project_root, "inputs", "conceptSets")
+  dbPath <- fs::path(concept_sets_folder, "conceptSetManifest.sqlite")
 
   if (file.exists(dbPath)) {
     cli::cli_alert_warning("Manifest already exists at {fs::path_rel(dbPath)}.")
@@ -1328,11 +1927,11 @@ initConceptSetManifest <- function(path = "inputs/conceptSets") {
     return(invisible(NULL))
   }
 
-  if (!dir.exists(path)) {
-    dir.create(path, recursive = TRUE, showWarnings = FALSE)
+  if (!dir.exists(concept_sets_folder)) {
+    dir.create(concept_sets_folder, recursive = TRUE, showWarnings = FALSE)
   }
 
-  csm <- ConceptSetManifest$new(dbPath = dbPath)
+  csm <- ConceptSetManifest$new(dbPath = dbPath, projectRoot = project_root)
   cli::cli_alert_success("Initialized empty concept set manifest at {fs::path_rel(dbPath)}")
   cli::cli_alert_info("Add concept sets with $addConceptSetFile(), $addAtlasConceptSet(), or $importAtlasConceptSets()")
 
@@ -1346,14 +1945,23 @@ initConceptSetManifest <- function(path = "inputs/conceptSets") {
 #' By default, automatically syncs the manifest to ensure 1:1 correspondence
 #' between SQLite and the file system.
 #'
-#' @param conceptSetsFolderPath Character. Path to the conceptSets folder.
-#'   Defaults to `here::here("inputs/conceptSets")`.
+#' @param conceptSetsFolderPath Character. Path to the conceptSets folder, or
+#'   anywhere inside the study repository. Defaults to
+#'   `here::here("inputs/conceptSets")`. The repository root is discovered with
+#'   [findStudyProjectRoot()] and the manifest is always read from
+#'   `<root>/inputs/conceptSets/conceptSetManifest.sqlite`.
 #' @param executionSettings ExecutionSettings object. Optional.
 #' @param autoSync Logical. If TRUE (default), syncs the manifest to reconcile
 #'   files on disk with the SQLite database (removes orphaned files, flags
 #'   missing). This affects file/row reconciliation only — it is not related to
 #'   path resolution, and FALSE is not a workaround for a manifest that fails
 #'   to load.
+#' @param orphanAction Character. What to do about definition files that have no
+#'   manifest row. `"warn"` (default) reports them and leaves them alone;
+#'   `"remove"` deletes them. A file with no row is inert — nothing hashes or
+#'   exports it — so loading a manifest does not destroy unregistered work. To
+#'   delete them deliberately, call `$cleanupOrphans()` rather than reloading
+#'   with `"remove"`.
 #' @param verbose Logical. If TRUE (default), prints informative messages.
 #'
 #' @return ConceptSetManifest object.
@@ -1379,6 +1987,8 @@ loadConceptSetManifest <- function(conceptSetsFolderPath = here::here("inputs/co
   checkmate::assert_logical(autoSync, len = 1)
   checkmate::assert_logical(verbose, len = 1)
 
+  project_root <- findStudyProjectRoot(conceptSetsFolderPath)
+  conceptSetsFolderPath <- fs::path(project_root, "inputs", "conceptSets")
   dbPath <- fs::path(conceptSetsFolderPath, "conceptSetManifest.sqlite")
 
   if (!file.exists(dbPath)) {
@@ -1389,7 +1999,7 @@ loadConceptSetManifest <- function(conceptSetsFolderPath = here::here("inputs/co
     ))
   }
 
-  manifest <- ConceptSetManifest$new(dbPath = dbPath)
+  manifest <- ConceptSetManifest$new(dbPath = dbPath, projectRoot = project_root)
 
   if (!is.null(executionSettings)) {
     manifest$setExecutionSettings(executionSettings)
@@ -2083,7 +2693,7 @@ manifest_input_files <- function(dir, ext) {
 #' @return Integer vector of transitive dependent IDs in BFS (parent-first)
 #'   order, excluding the seeds themselves.
 #' @keywords internal
-findTransitiveDependents <- function(dbPath, cohort_ids, conn = NULL) {
+find_transitive_dependents <- function(dbPath, cohort_ids, conn = NULL) {
   # open connection to sqlite if active connection not supplied
   if (is.null(conn)) {
     assert_manifest_db(dbPath, table = "cohort_manifest")
@@ -2153,7 +2763,7 @@ findTransitiveDependents <- function(dbPath, cohort_ids, conn = NULL) {
 #' @param conn an optional active connection to avoid duplicate manifest connections
 #' @return Invisibly returns the integer vector of IDs marked stale.
 #' @keywords internal
-cascadeStaleDownstream <- function(dbPath, cohort_ids, conn = NULL) {
+cascade_stale_downstream <- function(dbPath, cohort_ids, conn = NULL) {
   # open connection to sqlite if active connection not supplied
   if (is.null(conn)) {
     assert_manifest_db(dbPath, table = "cohort_manifest")
@@ -2161,7 +2771,7 @@ cascadeStaleDownstream <- function(dbPath, cohort_ids, conn = NULL) {
     on.exit(DBI::dbDisconnect(conn))
   }
 
-  visited <- findTransitiveDependents(dbPath, cohort_ids, conn = conn)
+  visited <- find_transitive_dependents(dbPath, cohort_ids, conn = conn)
 
   if (length(visited) == 0) {
     return(invisible(integer(0)))

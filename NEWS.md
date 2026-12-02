@@ -185,6 +185,72 @@
 
 ## Bug Fixes
 
+- Internal helpers `cascadeStaleDownstream()` and `findTransitiveDependents()` are
+  renamed `cascade_stale_downstream()` and `find_transitive_dependents()`, and
+  `CohortManifest`'s private wrappers of the same names are gone — their call sites
+  use the helpers directly. Neither was exported, so no study code can be calling
+  them; snake_case is the package's convention for internal helpers.
+- **`initConceptSetManifest()` and `loadConceptSetManifest()` work from anywhere
+  inside the study repo, not only from its root (#161).** Both now discover the
+  repository root with `findStudyProjectRoot()`, rebuild the folder path from it
+  and hand it to the manifest — the shape `initCohortManifest()` /
+  `loadCohortManifest()` already had. Previously the folder path was taken as
+  given, so the two sides resolved differently from a subdirectory.
+- **`CohortManifest$statusReport()` no longer errors on an empty manifest
+  (#161).** Its empty branch built a tibble but never returned it, so execution
+  fell through to the `depends_on` parse and assigned a list into a column of a
+  zero-row frame. It now returns the documented six-column shape, so a caller
+  gets the same columns whether or not the manifest holds cohorts.
+- The `CohortManifest`/`ConceptSetManifest` lockstep convention is now enforced
+  by a test rather than left to review (#161). `test-manifest-parity.R` diffs the
+  two classes' member sets against `manifest_parity_allowlist()`, an explicit
+  record of the differences that are intentional — the cohort derived tier, DBMS
+  generation and source routes; concept-set vocabulary tooling, composition and
+  file registration. A member added to one class with no counterpart and no
+  allowlist entry fails; so does an allowlist entry for something that no longer
+  deviates. `CLAUDE.md` points at it as the source of truth for what may differ.
+- **`combineConceptSets()` accepts `conceptSetEntries`** — manifest rows from a
+  query method — alongside `conceptSetIds` (#161). The entry route is preferred
+  and matches the cohort builders: the rows carry their labels, so a mistyped id
+  cannot silently select a different concept set. Passing `conceptSetIds` still
+  works but now warns, suppressible with
+  `options(picard.suppressIdRouteWarning = TRUE)`, as in the builders.
+- **`viewManifest()` takes the same arguments and uses the same renderer on both
+  manifests (#161).** Both are now
+  `viewManifest(filter, tags_format, tagDelimiter)` rendering through
+  `DT::datatable()`; the concept-set version previously took `tags_format` only
+  and opened `utils::View()`, and the cohort version took `tagDelimiter` only.
+  Both now show a `status` column. In the viewer `tags_format = "nested"` means
+  tags flattened to readable `key: value` pairs — a browser table cannot render
+  the nested tibble `tabulateManifest()` returns.
+- `ConceptSetManifest` gains the entry-tibble resolvers `CohortManifest` had, so
+  both validate a passed manifest row the same way and name their own query
+  methods in the error.
+- The "label is already in use" abort is written in one place for both
+  manifests (#161). It had seven copies — each class's uniqueness validator, its
+  metadata-update path, and the upsert gates — so the two classes could report
+  the same mistake differently. The uniqueness check also gained an `excludeId`,
+  so a rename asks "is this label taken by anyone *else*" through the same query
+  an add uses to ask "is it taken at all"; the update paths no longer carry their
+  own SQL for it.
+- **`ConceptSetManifest` gains `statusReport()`, `print()` and `reloadFromDb()`
+  (#161).** All three are type-agnostic and existed on `CohortManifest` only. The
+  concept-set report carries `id`, `label`, `category` and `status` — there is no
+  source route or dependency graph to show — and `print()` reports no stale tier,
+  since nothing is generated into the CDM for a concept set.
+- `CohortManifest$print()` is unchanged in content but now writes through `cli`'s
+  `cat_*()` functions rather than `cat()`. Output still goes to stdout, so
+  `capture.output(print(x))` keeps working.
+- **`ConceptSetManifest$tabulateManifest(tags_format = "nested")` no longer
+  errors when a tag is stored as JSON `null` (#161).** It built `tag_value` with
+  `unlist()`, which drops a `NULL` element, so `tag_value` came back shorter than
+  `tag_name` and the call failed with "columns must have compatible sizes". Both
+  manifests now reshape tags through one shared helper, which maps each value
+  individually and turns a null into `NA`. The cohort side already behaved this
+  way.
+- **`ConceptSetManifest$tabulateManifest()` now returns a `status` column**,
+  matching the cohort manifest (#161). `filter = "deleted"` previously returned
+  rows with no way to tell their state apart.
 - **A concept set whose file path is already registered is rejected with a
   message naming the entry that owns it (#161).** `ConceptSetManifest` had no
   R-level file-path check, so the duplicate reached the partial unique index and

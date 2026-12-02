@@ -1252,3 +1252,303 @@ testthat::test_that("a deleted entry no longer owns its label or file path", {
   testthat::expect_true(is.na(private$find_registered_id(item = "label", value = "Transient")))
   testthat::expect_true(is.na(private$find_registered_id(item = "file_path", value = owned)))
 })
+
+# Testing: tabulateManifest keeps tag names when a stored JSON value is null.
+# The lockstep counterpart of the cohort test in test-CohortManifest-review.R.
+# Before the two classes shared manifest_format_tags(), the concept-set side
+# built tag_value with unlist(), which drops a NULL element -- so tag_value came
+# out shorter than tag_name and the tibble() call failed outright with "columns
+# must have compatible sizes". The cohort side had always mapped each value
+# individually; having no concept-set test is why the difference survived.
+testthat::test_that("tabulateManifest preserves concept set tags with null values", {
+  setup <- csm_test_new_manifest("tabulate-null-tags")
+  csm_test_add_file(setup, label = "Metformin")
+
+  setup$manifest$updateConceptSetTags(
+    1L,
+    list(class = "biguanide", ingredient = NA_character_)
+  )
+
+  out <- suppressMessages(setup$manifest$tabulateManifest(filter = "active"))
+  tags <- out$tags[[which(out$id == 1L)]]
+
+  testthat::expect_equal(tags$tag_name, c("class", "ingredient"))
+  testthat::expect_equal(tags$tag_value[[1]], "biguanide")
+  testthat::expect_true(is.na(tags$tag_value[[2]]))
+})
+
+# Testing: both manifests tabulate through one shared helper, so the tags
+# reshaping is identical and only the columns and the registered statuses differ.
+testthat::test_that("tabulateManifest is shared, differing only in columns and statuses", {
+  csm_setup <- csm_test_new_manifest("tabulate-parity")
+  csm_test_add_file(csm_setup, label = "Metformin")
+  csm_setup$manifest$updateConceptSetTags(1L, list(route = "oral"))
+
+  cm_setup <- cm_test_seed_manifest_for_queries("tabulate-parity")
+
+  # The cohort-only columns are the derived tier and the source routes, which
+  # concept sets legitimately do not have. `status` is on both.
+  cs_cols <- names(csm_setup$manifest$tabulateManifest(tags_format = "json"))
+  cm_cols <- names(cm_setup$manifest$tabulateManifest(tags_format = "json"))
+
+  testthat::expect_setequal(
+    setdiff(cm_cols, cs_cols),
+    c("source_type", "cohort_type", "depends_on")
+  )
+  testthat::expect_equal(setdiff(cs_cols, cm_cols), character(0))
+  testthat::expect_true("status" %in% cs_cols)
+
+  # Identical tags reshaping on both sides
+  for (manifest in list(csm_setup$manifest, cm_setup$manifest)) {
+    nested <- suppressMessages(manifest$tabulateManifest(tags_format = "nested"))
+    testthat::expect_true(is.list(nested$tags))
+    testthat::expect_named(nested$tags[[1]], c("tag_name", "tag_value"))
+
+    json <- suppressMessages(manifest$tabulateManifest(tags_format = "json"))
+    testthat::expect_true(is.character(json$tags))
+
+    wide <- suppressMessages(manifest$tabulateManifest(tags_format = "wide"))
+    testthat::expect_false("tags" %in% names(wide))
+    testthat::expect_true(any(grepl("^tags_list_", names(wide))))
+  }
+
+  # `filter = "active"` follows each table's registered statuses: 'stale' is a
+  # cohort filter only, and ConceptSetManifest does not offer it.
+  testthat::expect_error(
+    suppressMessages(csm_setup$manifest$tabulateManifest(filter = "stale")),
+    regexp = "should be one of"
+  )
+  testthat::expect_equal(
+    nrow(suppressMessages(cm_setup$manifest$tabulateManifest(filter = "stale"))),
+    0L
+  )
+})
+
+# Testing: the three type-agnostic reporting methods now exist on both classes
+# (#161 item 7) and route through one shared implementation, so a concept set
+# manifest reports in the same shape a cohort manifest does.
+testthat::test_that("statusReport, print and reloadFromDb exist and work on ConceptSetManifest", {
+  setup <- csm_test_new_manifest("item7-reporting")
+  manifest <- setup$manifest
+
+  # Empty manifest: the report must still hand back the documented shape, since
+  # callers index its columns. This is what CohortManifest$statusReport() used to
+  # get wrong by falling through its empty branch.
+  empty <- suppressMessages(manifest$statusReport())
+  testthat::expect_s3_class(empty, "tbl_df")
+  testthat::expect_equal(nrow(empty), 0L)
+  testthat::expect_named(empty, c("id", "label", "category", "status"))
+  testthat::expect_true(is.integer(empty$id))
+
+  csm_test_add_file(setup, label = "Metformin")
+  csm_test_add_file(setup, label = "Insulin")
+
+  filled <- suppressMessages(manifest$statusReport())
+  testthat::expect_equal(nrow(filled), 2L)
+  testthat::expect_named(filled, c("id", "label", "category", "status"))
+  testthat::expect_true(all(filled$status == "active"))
+  # The cohort-only columns must NOT appear: concept sets have no source route
+  # and no dependency graph.
+  testthat::expect_false(any(c("source_type", "depends_on") %in% names(filled)))
+
+  # print() returns self invisibly, so printing stays chainable
+  printed <- suppressMessages(manifest$print())
+  testthat::expect_identical(printed, manifest)
+  testthat::expect_false(withVisible(suppressMessages(manifest$print()))$visible)
+
+  # reloadFromDb() rebuilds the in-memory list and returns self invisibly
+  reloaded <- suppressMessages(manifest$reloadFromDb())
+  testthat::expect_identical(reloaded, manifest)
+  testthat::expect_equal(length(manifest$getManifest()), 2L)
+})
+
+# Testing: statusReport() reports each table's registered statuses. A deleted
+# concept set drops out; a stale cohort stays in and is labelled.
+testthat::test_that("statusReport covers each manifest's registered statuses", {
+  setup <- csm_test_new_manifest("item7-statuses")
+  csm_test_add_file(setup, label = "Keep")
+  csm_test_add_file(setup, label = "Drop")
+  suppressMessages(setup$manifest$deleteConceptSet(2L, confirm = TRUE))
+
+  report <- suppressMessages(setup$manifest$statusReport())
+  testthat::expect_equal(report$label, "Keep")
+
+  # The cohort side's registered set includes 'stale', so a stale row is still
+  # reported -- the intentional deviation, exercised rather than assumed.
+  cm_setup <- cm_test_seed_manifest_for_queries("item7-statuses")
+  conn <- DBI::dbConnect(RSQLite::SQLite(), cm_setup$manifest$getDbPath())
+  DBI::dbExecute(conn, "UPDATE cohort_manifest SET status = 'stale' WHERE id = 2")
+  DBI::dbDisconnect(conn)
+
+  cm_report <- suppressMessages(cm_setup$manifest$statusReport())
+  testthat::expect_true("stale" %in% cm_report$status)
+  testthat::expect_true(all(c("source_type", "depends_on") %in% names(cm_report)))
+  # depends_on is rendered for reading, not left as raw JSON
+  testthat::expect_true(is.character(cm_report$depends_on))
+})
+
+# Testing: print() writes to stdout, not the message stream. cli's cli_h1() /
+# cli_bullets() emit to stderr, which is right for messaging and wrong for a
+# print method -- it makes `capture.output(print(x))` come back empty, which is
+# how print methods get tested and redirected. manifest_print_summary() uses
+# cli's cat_*() family for that reason; this pins it for both classes.
+testthat::test_that("print writes to stdout for both manifests", {
+  setup <- csm_test_new_manifest("print-stdout")
+  csm_test_add_file(setup, label = "Metformin")
+
+  cs_out <- utils::capture.output(print(setup$manifest))
+  testthat::expect_true(any(grepl("ConceptSetManifest", cs_out)))
+  testthat::expect_true(any(grepl("Total concept sets: 1", cs_out, fixed = TRUE)))
+  testthat::expect_true(any(grepl("Metformin", cs_out)))
+  # no stale tier for concept sets
+  testthat::expect_false(any(grepl("Stale", cs_out)))
+
+  cm_setup <- cm_test_seed_manifest_for_queries("print-stdout")
+  cm_out <- utils::capture.output(print(cm_setup$manifest))
+  testthat::expect_true(any(grepl("CohortManifest", cm_out)))
+  testthat::expect_true(any(grepl("Stale (awaiting regeneration)", cm_out, fixed = TRUE)))
+})
+
+# Testing: #161 item 3. The "label in use" abort had seven copies across the two
+# classes -- the uniqueness validators, both metadata-update paths and three
+# upsert gates -- which is how the two drifted into reporting the same mistake
+# differently. They now share one message and one query. The query gained an
+# `excludeId` so a rename can ask "taken by anyone *else*" with the same code an
+# add uses to ask "taken at all"; without it the update path needed its own SQL.
+testthat::test_that("label uniqueness is reported identically across every route", {
+  setup <- csm_test_new_manifest("label-unique-routes")
+  manifest <- setup$manifest
+  csm_test_add_file(setup, label = "Metformin")
+  csm_test_add_file(setup, label = "Insulin")
+
+  grab <- function(expr) {
+    msg <- tryCatch({
+      force(expr)
+      NA_character_
+    }, error = function(e) gsub("\\s+", " ", conditionMessage(e)))
+    return(msg)
+  }
+
+  # add route and rename route must produce the same sentence
+  on_add <- grab(suppressMessages(csm_test_add_file(setup, label = "Metformin")))
+  on_rename <- grab(suppressMessages(manifest$updateConceptSetLabel(2L, "Metformin")))
+
+  testthat::expect_match(on_add, "Label 'Metformin' is already in use by concept set 1", fixed = TRUE)
+  testthat::expect_identical(on_add, on_rename)
+
+  # excludeId: an entry may keep its own label
+  testthat::expect_no_error(
+    suppressMessages(manifest$updateConceptSetLabel(2L, "Insulin"))
+  )
+  # and may take a free one
+  testthat::expect_no_error(
+    suppressMessages(manifest$updateConceptSetLabel(2L, "Glargine"))
+  )
+  testthat::expect_equal(
+    suppressMessages(manifest$statusReport())$label,
+    c("Metformin", "Glargine")
+  )
+
+  # a soft-deleted entry releases its label
+  suppressMessages(manifest$deleteConceptSet(1L, confirm = TRUE))
+  testthat::expect_no_error(suppressMessages(csm_test_add_file(setup, label = "Metformin")))
+})
+
+# Testing: the cohort side reports the same way, and its stale rows still own
+# their label -- the exclusion query has to respect each table's registered
+# statuses, not just 'active'.
+testthat::test_that("a stale cohort still owns its label against a rename", {
+  setup <- cm_test_seed_manifest_for_queries("label-unique-stale")
+  manifest <- setup$manifest
+
+  conn <- DBI::dbConnect(RSQLite::SQLite(), manifest$getDbPath())
+  DBI::dbExecute(conn, "UPDATE cohort_manifest SET status = 'stale' WHERE id = 1")
+  DBI::dbDisconnect(conn)
+
+  held <- cm_test_get_manifest_row(manifest, "Chronic Kidney Disease")$label[[1]]
+
+  testthat::expect_error(
+    suppressMessages(manifest$updateCohortLabel(2L, held)),
+    regexp = "already in use by cohort 1"
+  )
+
+  # same wording as the concept-set side, with only the noun swapped
+  msg <- tryCatch(
+    suppressMessages(manifest$updateCohortLabel(2L, held)),
+    error = function(e) gsub("\\s+", " ", conditionMessage(e))
+  )
+  testthat::expect_match(
+    msg,
+    "Label 'Chronic Kidney Disease' is already in use by cohort 1",
+    fixed = TRUE
+  )
+})
+
+# Testing: #161 item 8. The entry-tibble resolvers were cohort-only. They are
+# the better input route -- a queried row carries its label, so a method can
+# name what it operated on and a mistyped id cannot silently select a different
+# entry -- so both classes now have them, over one shared implementation.
+testthat::test_that("entry resolvers work on ConceptSetManifest and name its own query methods", {
+  setup <- csm_test_new_manifest("entry-resolvers")
+  manifest <- setup$manifest
+  csm_test_add_file(setup, label = "Metformin")
+  csm_test_add_file(setup, label = "Insulin")
+
+  private <- manifest$.__enclos_env__$private
+  entries <- suppressMessages(manifest$tabulateManifest(tags_format = "json"))
+
+  testthat::expect_equal(private$resolve_multi_entry_ids(entries, "e", 2L), c(1L, 2L))
+  testthat::expect_equal(private$resolve_single_entry_id(entries[1, ], "e"), 1L)
+  testthat::expect_null(private$resolve_single_entry_id(NULL, "e"))
+  testthat::expect_null(private$resolve_multi_entry_ids(NULL, "e"))
+
+  # a non-tibble, a missing id column, and the wrong row count each name the arg
+  testthat::expect_error(private$resolve_single_entry_id(1L, "conceptSetEntries"), "conceptSetEntries")
+  testthat::expect_error(private$resolve_single_entry_id(data.frame(label = "x"), "e"), "missing required column")
+  testthat::expect_error(private$resolve_single_entry_id(entries, "e"), "has 2 rows")
+  testthat::expect_error(private$resolve_multi_entry_ids(entries[1, ], "e", 2L), "expected at least 2")
+
+  # the hint points at the concept-set query methods, not the cohort ones
+  msg <- tryCatch(
+    private$resolve_multi_entry_ids(1L, "conceptSetEntries"),
+    error = function(e) gsub("\\s+", " ", conditionMessage(e))
+  )
+  testthat::expect_match(msg, "queryConceptSetsByTag", fixed = TRUE)
+  testthat::expect_no_match(msg, "queryCohortsByTag", fixed = TRUE)
+
+  # combineConceptSets() now offers the entry route alongside the id route
+  testthat::expect_true("conceptSetEntries" %in% names(formals(manifest$combineConceptSets)))
+})
+
+# Testing: #161 item 9. viewManifest() took different parameters and used a
+# different renderer on each class. Both now take (filter, tags_format,
+# tagDelimiter) and render with DT::datatable().
+testthat::test_that("viewManifest has one signature and one renderer on both classes", {
+  setup <- csm_test_new_manifest("view-parity")
+  manifest <- setup$manifest
+  csm_test_add_file(setup, label = "Metformin")
+  manifest$updateConceptSetTags(1L, list(class = "biguanide", route = "oral"))
+
+  cm_setup <- cm_test_seed_manifest_for_queries("view-parity")
+
+  for (m in list(manifest, cm_setup$manifest)) {
+    args <- names(formals(m$viewManifest))
+    testthat::expect_equal(args, c("filter", "tags_format", "tagDelimiter"))
+
+    # "nested" is flattened for display: DT cannot render a list column, so the
+    # viewer shows readable pairs while tabulateManifest() keeps the tibble.
+    nested <- suppressMessages(m$viewManifest(tags_format = "nested"))
+    testthat::expect_true(is.character(nested$tags))
+    testthat::expect_true("status" %in% names(nested))
+
+    json <- suppressMessages(m$viewManifest(tags_format = "json"))
+    testthat::expect_true(is.character(json$tags))
+
+    wide <- suppressMessages(m$viewManifest(tags_format = "wide"))
+    testthat::expect_false("tags" %in% names(wide))
+  }
+
+  # the delimiter applies to the flattened form
+  shown <- suppressMessages(manifest$viewManifest(tags_format = "nested", tagDelimiter = " ; "))
+  testthat::expect_match(shown$tags[[1]], "class: biguanide ; route: oral", fixed = TRUE)
+})

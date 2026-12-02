@@ -329,15 +329,16 @@ run. Use \code{filter = "stale"} to see just those, or read the
 \if{html}{\out{<a id="method-CohortManifest-viewManifest"></a>}}
 \if{latex}{\out{\hypertarget{method-CohortManifest-viewManifest}{}}}
 \subsection{\code{CohortManifest$viewManifest()}}{
-  View the cohort manifest in RStudio viewer
+  View the cohort manifest in an interactive table
 
-Opens an interactive RStudio viewer showing key cohort metadata:
-id, label, category, tags, status, and file_path. This is a convenience
-function for exploring manifest contents without console clutter.
+Opens a \code{DT::datatable()} showing key cohort metadata: id, label,
+category, tags, status, and file_path. A convenience for exploring the
+manifest without console clutter.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{CohortManifest$viewManifest(
   filter = c("active", "deleted", "stale", "all"),
+  tags_format = c("nested", "json", "wide"),
   tagDelimiter = " | "
 )}
     \if{html}{\out{</div>}}
@@ -349,7 +350,16 @@ function for exploring manifest contents without console clutter.
 Defaults to "active", which shows every registered cohort — including
 ones marked \code{'stale'} (pending regeneration). See
 \code{tabulateManifest()} for the full filter semantics.}
-      \item{\code{tagDelimiter}}{a character used to seperate tags in the view. Default is |}
+      \item{\code{tags_format}}{Character. One of "nested", "json", or "wide".
+\itemize{
+\item "nested" (default): tags flattened to readable \code{key: value}
+pairs. A browser table cannot render the nested tibble that
+\code{tabulateManifest()} returns, so the viewer flattens it.
+\item "json": tags as the raw stored JSON string
+\item "wide": tags expanded into one column per tag key
+}}
+      \item{\code{tagDelimiter}}{Character. Separator between tag pairs when
+\code{tags_format = "nested"}. Default \code{" | "}.}
     }
     \if{html}{\out{</div>}}
   }

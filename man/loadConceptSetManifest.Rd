@@ -13,8 +13,11 @@ loadConceptSetManifest(
 )
 }
 \arguments{
-\item{conceptSetsFolderPath}{Character. Path to the conceptSets folder.
-Defaults to \code{here::here("inputs/conceptSets")}.}
+\item{conceptSetsFolderPath}{Character. Path to the conceptSets folder, or
+anywhere inside the study repository. Defaults to
+\code{here::here("inputs/conceptSets")}. The repository root is discovered with
+\code{\link[=findStudyProjectRoot]{findStudyProjectRoot()}} and the manifest is always read from
+\verb{<root>/inputs/conceptSets/conceptSetManifest.sqlite}.}
 
 \item{executionSettings}{ExecutionSettings object. Optional.}
 
@@ -23,6 +26,13 @@ files on disk with the SQLite database (removes orphaned files, flags
 missing). This affects file/row reconciliation only — it is not related to
 path resolution, and FALSE is not a workaround for a manifest that fails
 to load.}
+
+\item{orphanAction}{Character. What to do about definition files that have no
+manifest row. \code{"warn"} (default) reports them and leaves them alone;
+\code{"remove"} deletes them. A file with no row is inert — nothing hashes or
+exports it — so loading a manifest does not destroy unregistered work. To
+delete them deliberately, call \verb{$cleanupOrphans()} rather than reloading
+with \code{"remove"}.}
 
 \item{verbose}{Logical. If TRUE (default), prints informative messages.}
 }

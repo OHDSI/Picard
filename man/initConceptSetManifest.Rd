@@ -7,11 +7,17 @@
 initConceptSetManifest(path = "inputs/conceptSets")
 }
 \arguments{
-\item{path}{Character. Path to the conceptSets folder. Defaults to \code{"inputs/conceptSets"}.}
+\item{path}{Character. Path to the conceptSets folder, or anywhere inside the
+study repository. Defaults to \code{"inputs/conceptSets"}. The repository root is
+discovered with \code{\link[=findStudyProjectRoot]{findStudyProjectRoot()}} and the manifest is always created
+at \verb{<root>/inputs/conceptSets/conceptSetManifest.sqlite}.}
 }
 \value{
 A \code{ConceptSetManifest} R6 object (empty, ready for \verb{$add*()} calls).
 }
 \description{
 Creates a blank \code{conceptSetManifest.sqlite} database with the new schema.
+}
+\seealso{
+\code{\link[=findStudyProjectRoot]{findStudyProjectRoot()}}
 }

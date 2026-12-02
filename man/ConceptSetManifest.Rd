@@ -172,6 +172,9 @@ by finding the reverse mapping relationship. For each concept set:
     \item \href{#method-ConceptSetManifest-getManifestHash}{\code{ConceptSetManifest$getManifestHash()}}
     \item \href{#method-ConceptSetManifest-tabulateManifest}{\code{ConceptSetManifest$tabulateManifest()}}
     \item \href{#method-ConceptSetManifest-viewManifest}{\code{ConceptSetManifest$viewManifest()}}
+    \item \href{#method-ConceptSetManifest-statusReport}{\code{ConceptSetManifest$statusReport()}}
+    \item \href{#method-ConceptSetManifest-print}{\code{ConceptSetManifest$print()}}
+    \item \href{#method-ConceptSetManifest-reloadFromDb}{\code{ConceptSetManifest$reloadFromDb()}}
     \item \href{#method-ConceptSetManifest-getDbPath}{\code{ConceptSetManifest$getDbPath()}}
     \item \href{#method-ConceptSetManifest-getProjectRoot}{\code{ConceptSetManifest$getProjectRoot()}}
     \item \href{#method-ConceptSetManifest-getExecutionSettings}{\code{ConceptSetManifest$getExecutionSettings()}}
@@ -356,16 +359,17 @@ Defaults to "active".}
 \if{html}{\out{<a id="method-ConceptSetManifest-viewManifest"></a>}}
 \if{latex}{\out{\hypertarget{method-ConceptSetManifest-viewManifest}{}}}
 \subsection{\code{ConceptSetManifest$viewManifest()}}{
-  View the concept set manifest in RStudio viewer
+  View the concept set manifest in an interactive table
 
-Opens an interactive RStudio viewer showing key concept set metadata:
-id, label, category, tags, and file_path. This is a convenience function
-for exploring manifest contents without console clutter.
+Opens a \code{DT::datatable()} showing key concept set metadata: id,
+label, category, tags, status, and file_path. A convenience for exploring
+the manifest without console clutter.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{ConceptSetManifest$viewManifest(
   filter = c("active", "deleted", "all"),
-  tags_format = c("nested", "json", "wide")
+  tags_format = c("nested", "json", "wide"),
+  tagDelimiter = " | "
 )}
     \if{html}{\out{</div>}}
   }
@@ -376,15 +380,76 @@ for exploring manifest contents without console clutter.
 Defaults to "active".}
       \item{\code{tags_format}}{Character. One of "nested", "json", or "wide".
 \itemize{
-\item "nested" (default): Tags as structured nested tibble
-\item "json": Tags as raw JSON string
-\item "wide": Tags expanded into individual columns
+\item "nested" (default): tags flattened to readable \code{key: value}
+pairs. A browser table cannot render the nested tibble that
+\code{tabulateManifest()} returns, so the viewer flattens it.
+\item "json": tags as the raw stored JSON string
+\item "wide": tags expanded into one column per tag key
 }}
+      \item{\code{tagDelimiter}}{Character. Separator between tag pairs when
+\code{tags_format = "nested"}. Default \code{" | "}.}
     }
     \if{html}{\out{</div>}}
   }
   \subsection{Returns}{
     Invisibly returns the tibble displayed in the viewer.
+  }
+}
+
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-ConceptSetManifest-statusReport"></a>}}
+\if{latex}{\out{\hypertarget{method-ConceptSetManifest-statusReport}{}}}
+\subsection{\code{ConceptSetManifest$statusReport()}}{
+  Generate a status report for the manifest
+
+Prints a summary table of every registered concept set. The cohort
+manifest's report also carries the source route and the dependency
+graph; concept sets have neither, so this shows what there is rather
+than padding out empty columns.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{ConceptSetManifest$statusReport()}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    Invisible tibble with columns: id, label, category, status.
+  }
+}
+
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-ConceptSetManifest-print"></a>}}
+\if{latex}{\out{\hypertarget{method-ConceptSetManifest-print}{}}}
+\subsection{\code{ConceptSetManifest$print()}}{
+  Print a friendly view of the ConceptSetManifest
+
+Displays key metadata about the manifest and its contents. There is no
+stale tier to report: nothing is generated into the CDM for a concept
+set, so there is nothing for it to go stale against.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{ConceptSetManifest$print()}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    Invisible self.
+Reload the in-memory manifest from the SQLite database
+  }
+}
+
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-ConceptSetManifest-reloadFromDb"></a>}}
+\if{latex}{\out{\hypertarget{method-ConceptSetManifest-reloadFromDb}{}}}
+\subsection{\code{ConceptSetManifest$reloadFromDb()}}{
+  Re-reads all active concept set records from SQLite and rebuilds the
+in-memory list of ConceptSetDef objects. Useful after changes made to the
+database outside this object.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{ConceptSetManifest$reloadFromDb()}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    Invisible self.
 Get the manifest path
   }
 }
@@ -1104,11 +1169,12 @@ exclude+descendants), exports the result as JSON, and registers it in the manife
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{ConceptSetManifest$combineConceptSets(
-  conceptSetIds,
+  conceptSetIds = NULL,
   combinedLabel,
   combinedCategory = "combined",
   combinedTags = list(),
-  stopIfExists = TRUE
+  stopIfExists = TRUE,
+  conceptSetEntries = NULL
 )}
     \if{html}{\out{</div>}}
   }
@@ -1127,6 +1193,11 @@ active concept set with \code{combinedLabel} is already registered. If FALSE,
 updates the existing concept set in place via \code{addCaprConceptSet()}'s
 upsert path — it keeps its ID and file path, and \code{combinedCategory}/
 \code{combinedTags} replace the registered metadata. Default: TRUE (fail-safe).}
+      \item{\code{conceptSetEntries}}{Data frame. Manifest entry rows (from a query
+method or \code{tabulateManifest()}) whose \code{id} column names the concept
+sets to combine. The preferred route: the rows carry their labels, so
+the log says what was combined rather than which ids. Provide this or
+\code{conceptSetIds}, not both.}
     }
     \if{html}{\out{</div>}}
   }
