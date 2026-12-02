@@ -13,8 +13,11 @@ loadConceptSetManifest(
 )
 }
 \arguments{
-\item{conceptSetsFolderPath}{Character. Path to the conceptSets folder.
-Defaults to \code{here::here("inputs/conceptSets")}.}
+\item{conceptSetsFolderPath}{Character. Path to the conceptSets folder, or
+anywhere inside the study repository. Defaults to
+\code{here::here("inputs/conceptSets")}. The repository root is discovered with
+\code{\link[=findStudyProjectRoot]{findStudyProjectRoot()}} and the manifest is always read from
+\verb{<root>/inputs/conceptSets/conceptSetManifest.sqlite}.}
 
 \item{executionSettings}{ExecutionSettings object. Optional.}
 

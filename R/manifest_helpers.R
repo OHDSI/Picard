@@ -1313,13 +1313,19 @@ plotCohortGraph <- function(manifest) {
 #'
 #' Creates a blank `conceptSetManifest.sqlite` database with the new schema.
 #'
-#' @param path Character. Path to the conceptSets folder. Defaults to `"inputs/conceptSets"`.
+#' @param path Character. Path to the conceptSets folder, or anywhere inside the
+#'   study repository. Defaults to `"inputs/conceptSets"`. The repository root is
+#'   discovered with [findStudyProjectRoot()] and the manifest is always created
+#'   at `<root>/inputs/conceptSets/conceptSetManifest.sqlite`.
 #'
 #' @return A `ConceptSetManifest` R6 object (empty, ready for `$add*()` calls).
 #'
+#' @seealso [findStudyProjectRoot()]
 #' @export
 initConceptSetManifest <- function(path = "inputs/conceptSets") {
-  dbPath <- fs::path(path, "conceptSetManifest.sqlite")
+  project_root <- findStudyProjectRoot(path)
+  concept_sets_folder <- fs::path(project_root, "inputs", "conceptSets")
+  dbPath <- fs::path(concept_sets_folder, "conceptSetManifest.sqlite")
 
   if (file.exists(dbPath)) {
     cli::cli_alert_warning("Manifest already exists at {fs::path_rel(dbPath)}.")
@@ -1328,11 +1334,11 @@ initConceptSetManifest <- function(path = "inputs/conceptSets") {
     return(invisible(NULL))
   }
 
-  if (!dir.exists(path)) {
-    dir.create(path, recursive = TRUE, showWarnings = FALSE)
+  if (!dir.exists(concept_sets_folder)) {
+    dir.create(concept_sets_folder, recursive = TRUE, showWarnings = FALSE)
   }
 
-  csm <- ConceptSetManifest$new(dbPath = dbPath)
+  csm <- ConceptSetManifest$new(dbPath = dbPath, projectRoot = project_root)
   cli::cli_alert_success("Initialized empty concept set manifest at {fs::path_rel(dbPath)}")
   cli::cli_alert_info("Add concept sets with $addConceptSetFile(), $addAtlasConceptSet(), or $importAtlasConceptSets()")
 
@@ -1346,8 +1352,11 @@ initConceptSetManifest <- function(path = "inputs/conceptSets") {
 #' By default, automatically syncs the manifest to ensure 1:1 correspondence
 #' between SQLite and the file system.
 #'
-#' @param conceptSetsFolderPath Character. Path to the conceptSets folder.
-#'   Defaults to `here::here("inputs/conceptSets")`.
+#' @param conceptSetsFolderPath Character. Path to the conceptSets folder, or
+#'   anywhere inside the study repository. Defaults to
+#'   `here::here("inputs/conceptSets")`. The repository root is discovered with
+#'   [findStudyProjectRoot()] and the manifest is always read from
+#'   `<root>/inputs/conceptSets/conceptSetManifest.sqlite`.
 #' @param executionSettings ExecutionSettings object. Optional.
 #' @param autoSync Logical. If TRUE (default), syncs the manifest to reconcile
 #'   files on disk with the SQLite database (removes orphaned files, flags
@@ -1379,6 +1388,8 @@ loadConceptSetManifest <- function(conceptSetsFolderPath = here::here("inputs/co
   checkmate::assert_logical(autoSync, len = 1)
   checkmate::assert_logical(verbose, len = 1)
 
+  project_root <- findStudyProjectRoot(conceptSetsFolderPath)
+  conceptSetsFolderPath <- fs::path(project_root, "inputs", "conceptSets")
   dbPath <- fs::path(conceptSetsFolderPath, "conceptSetManifest.sqlite")
 
   if (!file.exists(dbPath)) {
@@ -1389,7 +1400,7 @@ loadConceptSetManifest <- function(conceptSetsFolderPath = here::here("inputs/co
     ))
   }
 
-  manifest <- ConceptSetManifest$new(dbPath = dbPath)
+  manifest <- ConceptSetManifest$new(dbPath = dbPath, projectRoot = project_root)
 
   if (!is.null(executionSettings)) {
     manifest$setExecutionSettings(executionSettings)
@@ -2083,7 +2094,7 @@ manifest_input_files <- function(dir, ext) {
 #' @return Integer vector of transitive dependent IDs in BFS (parent-first)
 #'   order, excluding the seeds themselves.
 #' @keywords internal
-findTransitiveDependents <- function(dbPath, cohort_ids, conn = NULL) {
+find_transitive_dependents <- function(dbPath, cohort_ids, conn = NULL) {
   # open connection to sqlite if active connection not supplied
   if (is.null(conn)) {
     assert_manifest_db(dbPath, table = "cohort_manifest")
@@ -2153,7 +2164,7 @@ findTransitiveDependents <- function(dbPath, cohort_ids, conn = NULL) {
 #' @param conn an optional active connection to avoid duplicate manifest connections
 #' @return Invisibly returns the integer vector of IDs marked stale.
 #' @keywords internal
-cascadeStaleDownstream <- function(dbPath, cohort_ids, conn = NULL) {
+cascade_stale_downstream <- function(dbPath, cohort_ids, conn = NULL) {
   # open connection to sqlite if active connection not supplied
   if (is.null(conn)) {
     assert_manifest_db(dbPath, table = "cohort_manifest")

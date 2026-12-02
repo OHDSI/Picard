@@ -291,7 +291,7 @@ CohortManifest <- R6::R6Class(
 
       # Guard against cycles: the new parents must not include the cohort
       # itself or anything derived from it
-      forbidden <- c(existing_id, findTransitiveDependents(private$.dbPath, existing_id, conn = conn))
+      forbidden <- c(existing_id, find_transitive_dependents(dbPath = private$.dbPath, cohort_ids = existing_id, conn = conn))
       bad_parents <- intersect(as.integer(parent_ids), forbidden)
       if (length(bad_parents) > 0) {
         cli::cli_abort(
@@ -460,7 +460,7 @@ CohortManifest <- R6::R6Class(
 
       # This cohort's own dependents are only out of date if its definition moved
       if (definition_changed) {
-        cascadeStaleDownstream(private$.dbPath, existingId, conn = conn)
+        cascade_stale_downstream(dbPath = private$.dbPath, cohort_ids = existingId, conn = conn)
       }
 
       # Refresh in-memory manifest
@@ -957,7 +957,7 @@ CohortManifest <- R6::R6Class(
             list(as.character(rel_path), new_hash, existing_id)
           )
           # Derived cohorts built on this definition are now out of date
-          private$cascade_stale_downstream(existing_id, conn = conn)
+          cascade_stale_downstream(dbPath = private$.dbPath, cohort_ids = existing_id, conn = conn)
 
           if (metadata_changed) {
             cli::cli_alert_success("Updated cohort {existing_id}: {label} — definition and metadata updated")
@@ -1071,13 +1071,6 @@ CohortManifest <- R6::R6Class(
       return(next_id)
     },
 
-
-    # Cascade 'stale' status to all transitive downstream dependents of the
-    # given cohort IDs. Delegates to the standalone cascadeStaleDownstream().
-    cascade_stale_downstream = function(cohort_ids, conn = NULL) {
-      cascadeStaleDownstream(private$.dbPath, cohort_ids, conn = conn)
-    },
-
     # Update metadata for an existing cohort
     # Modifies label, category, or tags for a cohort entry in the manifest.
     # The file path remains immutable.
@@ -1189,7 +1182,7 @@ CohortManifest <- R6::R6Class(
       rec_label <- rec$label
       result_rows <- list()
 
-      dependents <- findTransitiveDependents(private$.dbPath, rec_id, conn = conn)
+      dependents <- find_transitive_dependents(dbPath = private$.dbPath, cohort_ids = rec_id, conn = conn)
       private$soft_delete_row(rec_id = rec_id, conn = conn)
 
       # A stored path that escapes the repo root was never portable: it was
@@ -1336,7 +1329,7 @@ CohortManifest <- R6::R6Class(
 
         if (identical(action, "hash_updated")) {
           cli::cli_alert_warning("Hash updated: {rec_label} (ID {rec_id})")
-          private$cascade_stale_downstream(rec_id, conn = conn)
+          cascade_stale_downstream(dbPath = private$.dbPath, cohort_ids = rec_id, conn = conn)
         }
       }, error = function(e) {
         cli::cli_alert_danger("Error checking {rec_label}: {e$message}")
@@ -2122,7 +2115,7 @@ CohortManifest <- R6::R6Class(
           )
 
           # Derived cohorts built on this definition are now out of date
-          private$cascade_stale_downstream(existing_id, conn = conn)
+          cascade_stale_downstream(dbPath = private$.dbPath, cohort_ids = existing_id, conn = conn)
 
           # Refresh in-memory manifest
           private$load_manifest_from_db()
@@ -2551,7 +2544,7 @@ CohortManifest <- R6::R6Class(
       )
 
       # Derived cohorts built on this definition are now out of date
-      private$cascade_stale_downstream(cohort_id, conn = conn)
+      cascade_stale_downstream(dbPath = private$.dbPath, cohort_ids = cohort_id, conn = conn)
 
       # Refresh in-memory manifest
       private$load_manifest_from_db()
@@ -4696,7 +4689,7 @@ CohortManifest <- R6::R6Class(
       }
 
       # get sqlite
-            dbPath <- private$.dbPath
+      dbPath <- private$.dbPath
       sqlite_conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(sqlite_conn))
 
@@ -4761,7 +4754,7 @@ CohortManifest <- R6::R6Class(
 
         cli::cli_alert_success("Updated {row_label} (ID {existing_id})")
         # cascade dependency
-        cascadeStaleDownstream(dbPath, existing_id, conn = sqlite_conn)
+        cascade_stale_downstream(dbPath = dbPath, cohort_ids = existing_id, conn = sqlite_conn)
 
       }
 
@@ -4792,9 +4785,20 @@ CohortManifest <- R6::R6Class(
          WHERE status IN ('active', 'stale') ORDER BY id"
       )
 
+      # Return the documented shape, not a bare empty tibble: without the
+      # return() this fell through to the depends_on parse below, which
+      # sapply()s over zero rows and assigns a list into a column.
       if (nrow(report) == 0) {
         cli::cli_alert_info("No active cohorts in manifest")
-        invisible(tibble::tibble())
+        empty_tbl <- tibble::tibble(
+          id = integer(),
+          label = character(),
+          category = character(),
+          source_type = character(),
+          depends_on = character(),
+          status = character()
+        )
+        return(invisible(empty_tbl))
       }
 
       # Parse depends_on JSON for display
@@ -5392,7 +5396,7 @@ CohortManifest <- R6::R6Class(
       # Everything reached from in here must use `conn`. Nothing may open a
       # second connection to the same database: SQLite's write lock makes the
       # nested write fail with "database is locked". That is why
-      # findTransitiveDependents() and cascadeStaleDownstream() take a `conn`,
+      # find_transitive_dependents() and cascade_stale_downstream() take a `conn`,
       # and it is also why nothing in here may call assert_manifest_db() --
       # it opens its own connection to check the table exists.
       sync_failed <- TRUE
@@ -6164,7 +6168,7 @@ CohortManifest <- R6::R6Class(
       label <- cohort_row$label[1]
 
       # Guard: refuse to orphan derived dependents unless cascading
-      dependents <- findTransitiveDependents(private$.dbPath, id, conn = conn)
+      dependents <- find_transitive_dependents(dbPath = private$.dbPath, cohort_ids = id, conn = conn)
       if (length(dependents) > 0) {
         placeholders <- paste(rep("?", length(dependents)), collapse = ", ")
         dep_rows <- DBI::dbGetQuery(

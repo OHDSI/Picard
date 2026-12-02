@@ -185,6 +185,22 @@
 
 ## Bug Fixes
 
+- Internal helper `cascadeStaleDownstream()` is renamed
+  `cascade_stale_downstream()`, and `CohortManifest`'s private wrapper of the same
+  name is gone — its call sites use the helper directly. The function was never
+  exported, so no study code can be calling it; snake_case is the package's
+  convention for internal helpers.
+- **`initConceptSetManifest()` and `loadConceptSetManifest()` work from anywhere
+  inside the study repo, not only from its root (#161).** Both now discover the
+  repository root with `findStudyProjectRoot()`, rebuild the folder path from it
+  and hand it to the manifest — the shape `initCohortManifest()` /
+  `loadCohortManifest()` already had. Previously the folder path was taken as
+  given, so the two sides resolved differently from a subdirectory.
+- **`CohortManifest$statusReport()` no longer errors on an empty manifest
+  (#161).** Its empty branch built a tibble but never returned it, so execution
+  fell through to the `depends_on` parse and assigned a list into a column of a
+  zero-row frame. It now returns the documented six-column shape, so a caller
+  gets the same columns whether or not the manifest holds cohorts.
 - **A concept set whose file path is already registered is rejected with a
   message naming the entry that owns it (#161).** `ConceptSetManifest` had no
   R-level file-path check, so the duplicate reached the partial unique index and

@@ -549,7 +549,7 @@ testthat::test_that("all dbPath-taking manifest helpers are guarded", {
   missing <- as.character(fs::path(dir, "cohortManifest.sqlite"))
 
   testthat::expect_error(findTransitiveDependents(missing, 1L), regexp = "No\\s+manifest\\s+database")
-  testthat::expect_error(cascadeStaleDownstream(missing, 1L), regexp = "No\\s+manifest\\s+database")
+  testthat::expect_error(cascade_stale_downstream(missing, 1L), regexp = "No\\s+manifest\\s+database")
   testthat::expect_error(build_dependency_graph(missing), regexp = "No\\s+manifest\\s+database")
 
   testthat::expect_false(fs::file_exists(missing))
@@ -953,7 +953,7 @@ testthat::test_that("a deleted row is excluded from sync and stops shielding its
 # This is what makes the transaction below possible — both used to open their own
 # connection by path, which under a write transaction fails with
 # "database is locked".
-testthat::test_that("findTransitiveDependents and cascadeStaleDownstream accept a supplied connection", {
+testthat::test_that("findTransitiveDependents and cascade_stale_downstream accept a supplied connection", {
   setup <- cm_test_seed_manifest_for_builders("tx-helpers-conn")
   manifest <- setup$manifest
 
@@ -977,7 +977,7 @@ testthat::test_that("findTransitiveDependents and cascadeStaleDownstream accept 
   # the caller still owns the connection — the helper must not have closed it
   testthat::expect_true(DBI::dbIsValid(conn))
 
-  staled <- cascadeStaleDownstream(manifest$getDbPath(), parentId, conn = conn)
+  staled <- cascade_stale_downstream(manifest$getDbPath(), parentId, conn = conn)
   testthat::expect_setequal(staled, deps)
   testthat::expect_true(DBI::dbIsValid(conn))
 })
@@ -1003,7 +1003,7 @@ testthat::test_that("the cascade helpers still work without a supplied connectio
   deps <- findTransitiveDependents(manifest$getDbPath(), parentId)
   testthat::expect_true(length(deps) > 0)
 
-  staled <- cascadeStaleDownstream(manifest$getDbPath(), parentId)
+  staled <- cascade_stale_downstream(manifest$getDbPath(), parentId)
   testthat::expect_setequal(staled, deps)
 
   after <- manifest$tabulateManifest(filter = "all")
