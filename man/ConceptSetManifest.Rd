@@ -172,6 +172,9 @@ by finding the reverse mapping relationship. For each concept set:
     \item \href{#method-ConceptSetManifest-getManifestHash}{\code{ConceptSetManifest$getManifestHash()}}
     \item \href{#method-ConceptSetManifest-tabulateManifest}{\code{ConceptSetManifest$tabulateManifest()}}
     \item \href{#method-ConceptSetManifest-viewManifest}{\code{ConceptSetManifest$viewManifest()}}
+    \item \href{#method-ConceptSetManifest-statusReport}{\code{ConceptSetManifest$statusReport()}}
+    \item \href{#method-ConceptSetManifest-print}{\code{ConceptSetManifest$print()}}
+    \item \href{#method-ConceptSetManifest-reloadFromDb}{\code{ConceptSetManifest$reloadFromDb()}}
     \item \href{#method-ConceptSetManifest-getDbPath}{\code{ConceptSetManifest$getDbPath()}}
     \item \href{#method-ConceptSetManifest-getProjectRoot}{\code{ConceptSetManifest$getProjectRoot()}}
     \item \href{#method-ConceptSetManifest-getExecutionSettings}{\code{ConceptSetManifest$getExecutionSettings()}}
@@ -385,6 +388,63 @@ Defaults to "active".}
   }
   \subsection{Returns}{
     Invisibly returns the tibble displayed in the viewer.
+  }
+}
+
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-ConceptSetManifest-statusReport"></a>}}
+\if{latex}{\out{\hypertarget{method-ConceptSetManifest-statusReport}{}}}
+\subsection{\code{ConceptSetManifest$statusReport()}}{
+  Generate a status report for the manifest
+
+Prints a summary table of every registered concept set. The cohort
+manifest's report also carries the source route and the dependency
+graph; concept sets have neither, so this shows what there is rather
+than padding out empty columns.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{ConceptSetManifest$statusReport()}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    Invisible tibble with columns: id, label, category, status.
+  }
+}
+
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-ConceptSetManifest-print"></a>}}
+\if{latex}{\out{\hypertarget{method-ConceptSetManifest-print}{}}}
+\subsection{\code{ConceptSetManifest$print()}}{
+  Print a friendly view of the ConceptSetManifest
+
+Displays key metadata about the manifest and its contents. There is no
+stale tier to report: nothing is generated into the CDM for a concept
+set, so there is nothing for it to go stale against.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{ConceptSetManifest$print()}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    Invisible self.
+Reload the in-memory manifest from the SQLite database
+  }
+}
+
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-ConceptSetManifest-reloadFromDb"></a>}}
+\if{latex}{\out{\hypertarget{method-ConceptSetManifest-reloadFromDb}{}}}
+\subsection{\code{ConceptSetManifest$reloadFromDb()}}{
+  Re-reads all active concept set records from SQLite and rebuilds the
+in-memory list of ConceptSetDef objects. Useful after changes made to the
+database outside this object.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{ConceptSetManifest$reloadFromDb()}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    Invisible self.
 Get the manifest path
   }
 }

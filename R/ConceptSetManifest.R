@@ -227,12 +227,13 @@ ConceptSetManifest <- R6::R6Class(
     # The mechanics live in find_registered_id_by(), which derives the
     # registered statuses from the table name, so CohortManifest carries the
     # same method with only its own table substituted.
-    find_registered_id = function(item, value) {
+    find_registered_id = function(item, value, excludeId = NA_integer_) {
       existing_id <- find_registered_id_by(
         dbPath = private$.dbPath,
         table = "concept_set_manifest",
         item = item,
-        value = value
+        value = value,
+        excludeId = excludeId
       )
 
       return(existing_id)
@@ -241,10 +242,21 @@ ConceptSetManifest <- R6::R6Class(
     # Abort if this label is already registered. Lockstep with
     # CohortManifest$validate_label_unique(): both own the "label in use"
     # message so the two classes fail the same way on the same mistake.
-    validate_label_unique = function(label) {
-      existing_id <- private$find_registered_id(item = "label", value = label)
+    # `excludeId` is for a rename: it asks whether the label is taken by anyone
+    # *other than* the entry being renamed, which is otherwise the same check.
+    validate_label_unique = function(label, excludeId = NA_integer_) {
+      existing_id <- private$find_registered_id(
+        item = "label",
+        value = label,
+        excludeId = excludeId
+      )
+
       if (!is.na(existing_id)) {
-        cli::cli_abort("Label '{label}' is already in use by concept set {existing_id}")
+        manifest_label_in_use_abort(
+          table = "concept_set_manifest",
+          label = label,
+          existing_id = existing_id
+        )
       }
 
       return(invisible(NULL))
@@ -460,15 +472,7 @@ ConceptSetManifest <- R6::R6Class(
 
       if (!is.null(label)) {
         checkmate::assert_string(label, min.chars = 1)
-        # Check label uniqueness (excluding self)
-        existing <- DBI::dbGetQuery(
-          conn,
-          "SELECT id FROM concept_set_manifest WHERE label = ? AND id != ? AND status = 'active'",
-          list(label, conceptSetId)
-        )
-        if (nrow(existing) > 0) {
-          cli::cli_abort("Label '{label}' is already in use by concept set {existing$id[1]}")
-        }
+        private$validate_label_unique(label, excludeId = conceptSetId)
         updates[["label"]] <- label
       }
 
@@ -810,6 +814,53 @@ ConceptSetManifest <- R6::R6Class(
       invisible(man)
     },
 
+    #' @description Generate a status report for the manifest
+    #'
+    #' Prints a summary table of every registered concept set. The cohort
+    #' manifest's report also carries the source route and the dependency
+    #' graph; concept sets have neither, so this shows what there is rather
+    #' than padding out empty columns.
+    #'
+    #' @return Invisible tibble with columns: id, label, category, status.
+    statusReport = function() {
+      report <- manifest_status_report(
+        dbPath = private$.dbPath,
+        table = "concept_set_manifest"
+      )
+
+      return(invisible(report))
+    },
+
+    #' @description Print a friendly view of the ConceptSetManifest
+    #'
+    #' Displays key metadata about the manifest and its contents. There is no
+    #' stale tier to report: nothing is generated into the CDM for a concept
+    #' set, so there is nothing for it to go stale against.
+    #'
+    #' @return Invisible self.
+    print = function() {
+      manifest_print_summary(
+        dbPath = private$.dbPath,
+        table = "concept_set_manifest"
+      )
+
+      return(invisible(self))
+    },
+
+    #' Reload the in-memory manifest from the SQLite database
+    #'
+    #' @description
+    #' Re-reads all active concept set records from SQLite and rebuilds the
+    #' in-memory list of ConceptSetDef objects. Useful after changes made to the
+    #' database outside this object.
+    #'
+    #' @return Invisible self.
+    reloadFromDb = function() {
+      private$load_manifest_from_db()
+
+      return(invisible(self))
+    },
+
     #' Get the manifest path
     #'
     #' @return Character. The path to the SQLite database.
@@ -1010,7 +1061,11 @@ ConceptSetManifest <- R6::R6Class(
 
       if (!is.na(existing_id)) {
         if (stopIfExists) {
-          cli::cli_abort("Label '{label}' is already in use by concept set {existing_id}")
+          manifest_label_in_use_abort(
+            table = "concept_set_manifest",
+            label = label,
+            existing_id = existing_id
+          )
         }
 
         # Upsert path: refresh the registered concept set from ATLAS in place
@@ -1196,7 +1251,11 @@ ConceptSetManifest <- R6::R6Class(
       existing_id <- private$find_registered_id(item = "label", value = label)
       if (!is.na(existing_id)) {
         if (stopIfExists) {
-          cli::cli_abort("Label '{label}' is already in use by concept set {existing_id}")
+          manifest_label_in_use_abort(
+            table = "concept_set_manifest",
+            label = label,
+            existing_id = existing_id
+          )
         }
 
         conn <- private$safe_connect()

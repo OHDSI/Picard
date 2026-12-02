@@ -367,6 +367,35 @@ report_orphan_files <- function(orphaned_files,
 }
 
 
+# Abort because a label is already registered to another entry.
+#
+# The one place this message is written. It was duplicated across both classes'
+# uniqueness validators, their metadata-update paths and their upsert gates --
+# seven copies -- which is how the two classes drifted into reporting the same
+# mistake differently. `hint` carries the extra line a caller can offer when it
+# knows a way forward, as the derived builders do.
+#
+# @param table Character(1). The manifest table name.
+# @param label Character(1). The label that is taken.
+# @param existing_id Integer(1). The entry that holds it.
+# @param hint Character(1) or NULL. An optional follow-on line.
+# @return Never returns; always throws.
+manifest_label_in_use_abort <- function(table, label, existing_id, hint = NULL) {
+  labels <- manifest_table_labels(table)
+  checkmate::assert_string(label, min.chars = 1)
+  checkmate::assert_integerish(existing_id, len = 1, any.missing = FALSE)
+  checkmate::assert_string(hint, min.chars = 1, null.ok = TRUE)
+
+  noun <- labels$noun
+  message <- "Label '{label}' is already in use by {noun} {existing_id}"
+
+  if (is.null(hint)) {
+    cli::cli_abort(message)
+  }
+
+  cli::cli_abort(c(message, i = hint))
+}
+
 # Look up the registered row holding a given value in one of the two columns a
 # manifest keeps unique: `label` or `file_path`.
 #
@@ -408,9 +437,11 @@ find_registered_id_by <- function(dbPath,
                                   table,
                                   item = c("label", "file_path"),
                                   value,
+                                  excludeId = NA_integer_,
                                   conn = NULL) {
   item <- match.arg(item)
   statuses <- manifest_registered_statuses(table)
+  checkmate::assert_integerish(excludeId, len = 1)
 
   value <- as.character(value)
   checkmate::assert_string(value, min.chars = 1)
@@ -422,13 +453,23 @@ find_registered_id_by <- function(dbPath,
   }
 
   quoted <- glue::glue_collapse(glue::glue("'{statuses}'"), sep = ", ")
+
+  # The exclusion is what lets a rename check "is this label taken by anyone
+  # *else*" with the same query that an add uses to check "is it taken at all".
+  self_clause <- ""
+  params <- list(value)
+  if (!is.na(excludeId)) {
+    self_clause <- "AND id != ? "
+    params <- list(value, as.integer(excludeId))
+  }
+
   sql <- glue::glue(
     "SELECT id FROM {table} ",
-    "WHERE {item} = ? AND status IN ({quoted}) ",
+    "WHERE {item} = ? {self_clause}AND status IN ({quoted}) ",
     "ORDER BY id LIMIT 1"
   )
 
-  found <- DBI::dbGetQuery(conn, sql, list(value))
+  found <- DBI::dbGetQuery(conn, sql, params)
 
   if (nrow(found) == 0) {
     return(NA_integer_)
@@ -556,6 +597,194 @@ manifest_tabulate <- function(dbPath,
   man <- manifest_format_tags(rows, tags_format = tags_format)
   return(man)
 }
+
+# The user-facing words for a manifest table, so the two classes' reports read
+# naturally without each owning its own copy of the wording.
+#
+# @param table Character(1). The manifest table name.
+# @return List with `noun`, `plural` and `class`.
+manifest_table_labels <- function(table) {
+  checkmate::assert_choice(table, c("cohort_manifest", "concept_set_manifest"))
+
+  ll <- switch(
+    table,
+    cohort_manifest = list(
+      noun = "cohort", plural = "cohorts", class = "CohortManifest"
+    ),
+    concept_set_manifest = list(
+      noun = "concept set", plural = "concept sets", class = "ConceptSetManifest"
+    )
+  )
+
+  return(ll)
+}
+
+# Print a summary table of every registered entry, for auditing the manifest's
+# structure. Shared by both classes' statusReport().
+#
+# The columns follow the table: cohorts carry the source route and the
+# dependency graph, concept sets have neither, so the report shows what there is
+# rather than padding out empty columns. `depends_on` is stored as JSON and is
+# rendered for reading, which is why this returns a tibble whose `depends_on` is
+# a display string rather than the raw column.
+#
+# @param dbPath Character. Path to the manifest sqlite.
+# @param table Character(1). The manifest table name.
+# @return Invisibly, the tibble that was printed. On an empty manifest, a
+#   zero-row tibble of the same shape -- callers index its columns, so the shape
+#   has to hold whether or not there are rows.
+manifest_status_report <- function(dbPath, table) {
+  labels <- manifest_table_labels(table)
+  registered <- manifest_registered_statuses(table)
+  quoted <- glue::glue_collapse(glue::glue("'{registered}'"), sep = ", ")
+
+  columns <- switch(
+    table,
+    cohort_manifest = c("id", "label", "category", "source_type", "depends_on", "status"),
+    concept_set_manifest = c("id", "label", "category", "status")
+  )
+
+  assert_manifest_db(dbPath, table = table)
+  conn <- DBI::dbConnect(RSQLite::SQLite(), dbPath)
+  on.exit(DBI::dbDisconnect(conn))
+
+  sql <- glue::glue(
+    "SELECT {glue::glue_collapse(columns, sep = ', ')} FROM {table} ",
+    "WHERE status IN ({quoted}) ORDER BY id"
+  )
+  report <- DBI::dbGetQuery(conn, sql)
+
+  if (nrow(report) == 0) {
+    cli::cli_alert_info("No active {labels$plural} in manifest")
+    empty_tbl <- tibble::as_tibble(
+      stats::setNames(
+        rep(list(character(0)), length(columns)),
+        columns
+      )
+    )
+    empty_tbl$id <- integer(0)
+    return(invisible(empty_tbl))
+  }
+
+  if ("depends_on" %in% names(report)) {
+    report$depends_on <- vapply(
+      report$depends_on,
+      function(x) {
+        if (is.na(x) || !nzchar(x)) {
+          return("—")
+        }
+        shown <- tryCatch(
+          paste(jsonlite::fromJSON(x), collapse = ", "),
+          error = function(e) x
+        )
+        return(shown)
+      },
+      character(1),
+      USE.NAMES = FALSE
+    )
+  }
+
+  report_tbl <- tibble::as_tibble(report)
+
+  cli::cli_h1("{labels$class} Status Report")
+  print(report_tbl)
+
+  return(invisible(report_tbl))
+}
+
+# A short human summary of a manifest: where it lives, how many entries it holds
+# by state, and the first few of them. Shared by both classes' print().
+#
+# The stale tier is reported only when the table has one -- derived from
+# manifest_registered_statuses(), so adding a status there surfaces here without
+# a second edit. Same for the source route, which only cohorts carry.
+#
+# Writes with cli's cat_*() family rather than cli_bullets()/cli_h1(). Those go
+# to the message stream (stderr); a print() method has to write to stdout, or
+# `capture.output(print(x))` -- the normal way to test or redirect a print
+# method -- comes back empty. cat_rule()/cat_bullet()/cat_line() are cli's
+# stdout counterparts, so this is still cli styling, on the right stream.
+#
+# @param dbPath Character. Path to the manifest sqlite.
+# @param table Character(1). The manifest table name.
+# @param limit Integer(1). How many entries to list before truncating.
+# @return Invisibly, NULL. Called for the console output; the caller is an R6
+#   `print()` method, which returns `self` so printing stays chainable.
+manifest_print_summary <- function(dbPath, table, limit = 10L) {
+  checkmate::assert_int(limit, lower = 1)
+  labels <- manifest_table_labels(table)
+  registered <- manifest_registered_statuses(table)
+  quoted <- glue::glue_collapse(glue::glue("'{registered}'"), sep = ", ")
+  has_stale <- "stale" %in% registered
+
+  assert_manifest_db(dbPath, table = table)
+  conn <- DBI::dbConnect(RSQLite::SQLite(), dbPath)
+  on.exit(DBI::dbDisconnect(conn))
+
+  count_where <- function(predicate) {
+    n <- DBI::dbGetQuery(
+      conn,
+      glue::glue("SELECT COUNT(*) AS n FROM {table} WHERE {predicate}")
+    )$n
+    return(as.integer(n))
+  }
+
+  active_count <- count_where(glue::glue("status IN ({quoted})"))
+  deleted_count <- count_where("status = 'deleted'")
+  total_count <- active_count + deleted_count
+
+  cli::cat_rule(labels$class)
+  cli::cat_line(glue::glue("  Database: {dbPath}"))
+  cli::cat_line(glue::glue("  Total {labels$plural}: {total_count}"))
+  cli::cat_line(glue::glue("  Active: {active_count}"))
+
+  if (has_stale) {
+    stale_count <- count_where("status = 'stale'")
+    cli::cat_line(glue::glue("    Stale (awaiting regeneration): {stale_count}"))
+  }
+
+  cli::cat_line(glue::glue("  Deleted: {deleted_count}"))
+
+  if (active_count == 0) {
+    return(invisible(NULL))
+  }
+
+  columns <- c("id", "label", "category", "status")
+  if (identical(table, "cohort_manifest")) {
+    columns <- c(columns, "source_type")
+  }
+
+  entries <- DBI::dbGetQuery(
+    conn,
+    glue::glue(
+      "SELECT {glue::glue_collapse(columns, sep = ', ')} FROM {table} ",
+      "WHERE status IN ({quoted}) ORDER BY id LIMIT {limit}"
+    )
+  )
+
+  cli::cat_line("")
+  cli::cat_line(glue::glue("  Active {labels$plural}:"))
+  for (i in seq_len(nrow(entries))) {
+    detail <- entries$category[i]
+    if ("source_type" %in% names(entries)) {
+      detail <- glue::glue("{entries$category[i]} / {entries$source_type[i]}")
+    }
+    stale_flag <- ""
+    if (identical(entries$status[i], "stale")) {
+      stale_flag <- " [stale]"
+    }
+    cli::cat_line(
+      glue::glue("    [{entries$id[i]}] {entries$label[i]} ({detail}){stale_flag}")
+    )
+  }
+
+  if (active_count > limit) {
+    cli::cat_line(glue::glue("    ... and {active_count - limit} more"))
+  }
+
+  return(invisible(NULL))
+}
+
 
 # Turn an analyst-facing label into the filename stem for a definition file
 # registered under that label. snake_case is the package-wide convention for

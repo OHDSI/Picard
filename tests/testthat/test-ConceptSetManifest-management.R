@@ -1323,3 +1323,163 @@ testthat::test_that("tabulateManifest is shared, differing only in columns and s
     0L
   )
 })
+
+# Testing: the three type-agnostic reporting methods now exist on both classes
+# (#161 item 7) and route through one shared implementation, so a concept set
+# manifest reports in the same shape a cohort manifest does.
+testthat::test_that("statusReport, print and reloadFromDb exist and work on ConceptSetManifest", {
+  setup <- csm_test_new_manifest("item7-reporting")
+  manifest <- setup$manifest
+
+  # Empty manifest: the report must still hand back the documented shape, since
+  # callers index its columns. This is what CohortManifest$statusReport() used to
+  # get wrong by falling through its empty branch.
+  empty <- suppressMessages(manifest$statusReport())
+  testthat::expect_s3_class(empty, "tbl_df")
+  testthat::expect_equal(nrow(empty), 0L)
+  testthat::expect_named(empty, c("id", "label", "category", "status"))
+  testthat::expect_true(is.integer(empty$id))
+
+  csm_test_add_file(setup, label = "Metformin")
+  csm_test_add_file(setup, label = "Insulin")
+
+  filled <- suppressMessages(manifest$statusReport())
+  testthat::expect_equal(nrow(filled), 2L)
+  testthat::expect_named(filled, c("id", "label", "category", "status"))
+  testthat::expect_true(all(filled$status == "active"))
+  # The cohort-only columns must NOT appear: concept sets have no source route
+  # and no dependency graph.
+  testthat::expect_false(any(c("source_type", "depends_on") %in% names(filled)))
+
+  # print() returns self invisibly, so printing stays chainable
+  printed <- suppressMessages(manifest$print())
+  testthat::expect_identical(printed, manifest)
+  testthat::expect_false(withVisible(suppressMessages(manifest$print()))$visible)
+
+  # reloadFromDb() rebuilds the in-memory list and returns self invisibly
+  reloaded <- suppressMessages(manifest$reloadFromDb())
+  testthat::expect_identical(reloaded, manifest)
+  testthat::expect_equal(length(manifest$getManifest()), 2L)
+})
+
+# Testing: statusReport() reports each table's registered statuses. A deleted
+# concept set drops out; a stale cohort stays in and is labelled.
+testthat::test_that("statusReport covers each manifest's registered statuses", {
+  setup <- csm_test_new_manifest("item7-statuses")
+  csm_test_add_file(setup, label = "Keep")
+  csm_test_add_file(setup, label = "Drop")
+  suppressMessages(setup$manifest$deleteConceptSet(2L, confirm = TRUE))
+
+  report <- suppressMessages(setup$manifest$statusReport())
+  testthat::expect_equal(report$label, "Keep")
+
+  # The cohort side's registered set includes 'stale', so a stale row is still
+  # reported -- the intentional deviation, exercised rather than assumed.
+  cm_setup <- cm_test_seed_manifest_for_queries("item7-statuses")
+  conn <- DBI::dbConnect(RSQLite::SQLite(), cm_setup$manifest$getDbPath())
+  DBI::dbExecute(conn, "UPDATE cohort_manifest SET status = 'stale' WHERE id = 2")
+  DBI::dbDisconnect(conn)
+
+  cm_report <- suppressMessages(cm_setup$manifest$statusReport())
+  testthat::expect_true("stale" %in% cm_report$status)
+  testthat::expect_true(all(c("source_type", "depends_on") %in% names(cm_report)))
+  # depends_on is rendered for reading, not left as raw JSON
+  testthat::expect_true(is.character(cm_report$depends_on))
+})
+
+# Testing: print() writes to stdout, not the message stream. cli's cli_h1() /
+# cli_bullets() emit to stderr, which is right for messaging and wrong for a
+# print method -- it makes `capture.output(print(x))` come back empty, which is
+# how print methods get tested and redirected. manifest_print_summary() uses
+# cli's cat_*() family for that reason; this pins it for both classes.
+testthat::test_that("print writes to stdout for both manifests", {
+  setup <- csm_test_new_manifest("print-stdout")
+  csm_test_add_file(setup, label = "Metformin")
+
+  cs_out <- utils::capture.output(print(setup$manifest))
+  testthat::expect_true(any(grepl("ConceptSetManifest", cs_out)))
+  testthat::expect_true(any(grepl("Total concept sets: 1", cs_out, fixed = TRUE)))
+  testthat::expect_true(any(grepl("Metformin", cs_out)))
+  # no stale tier for concept sets
+  testthat::expect_false(any(grepl("Stale", cs_out)))
+
+  cm_setup <- cm_test_seed_manifest_for_queries("print-stdout")
+  cm_out <- utils::capture.output(print(cm_setup$manifest))
+  testthat::expect_true(any(grepl("CohortManifest", cm_out)))
+  testthat::expect_true(any(grepl("Stale (awaiting regeneration)", cm_out, fixed = TRUE)))
+})
+
+# Testing: #161 item 3. The "label in use" abort had seven copies across the two
+# classes -- the uniqueness validators, both metadata-update paths and three
+# upsert gates -- which is how the two drifted into reporting the same mistake
+# differently. They now share one message and one query. The query gained an
+# `excludeId` so a rename can ask "taken by anyone *else*" with the same code an
+# add uses to ask "taken at all"; without it the update path needed its own SQL.
+testthat::test_that("label uniqueness is reported identically across every route", {
+  setup <- csm_test_new_manifest("label-unique-routes")
+  manifest <- setup$manifest
+  csm_test_add_file(setup, label = "Metformin")
+  csm_test_add_file(setup, label = "Insulin")
+
+  grab <- function(expr) {
+    msg <- tryCatch({
+      force(expr)
+      NA_character_
+    }, error = function(e) gsub("\\s+", " ", conditionMessage(e)))
+    return(msg)
+  }
+
+  # add route and rename route must produce the same sentence
+  on_add <- grab(suppressMessages(csm_test_add_file(setup, label = "Metformin")))
+  on_rename <- grab(suppressMessages(manifest$updateConceptSetLabel(2L, "Metformin")))
+
+  testthat::expect_match(on_add, "Label 'Metformin' is already in use by concept set 1", fixed = TRUE)
+  testthat::expect_identical(on_add, on_rename)
+
+  # excludeId: an entry may keep its own label
+  testthat::expect_no_error(
+    suppressMessages(manifest$updateConceptSetLabel(2L, "Insulin"))
+  )
+  # and may take a free one
+  testthat::expect_no_error(
+    suppressMessages(manifest$updateConceptSetLabel(2L, "Glargine"))
+  )
+  testthat::expect_equal(
+    suppressMessages(manifest$statusReport())$label,
+    c("Metformin", "Glargine")
+  )
+
+  # a soft-deleted entry releases its label
+  suppressMessages(manifest$deleteConceptSet(1L, confirm = TRUE))
+  testthat::expect_no_error(suppressMessages(csm_test_add_file(setup, label = "Metformin")))
+})
+
+# Testing: the cohort side reports the same way, and its stale rows still own
+# their label -- the exclusion query has to respect each table's registered
+# statuses, not just 'active'.
+testthat::test_that("a stale cohort still owns its label against a rename", {
+  setup <- cm_test_seed_manifest_for_queries("label-unique-stale")
+  manifest <- setup$manifest
+
+  conn <- DBI::dbConnect(RSQLite::SQLite(), manifest$getDbPath())
+  DBI::dbExecute(conn, "UPDATE cohort_manifest SET status = 'stale' WHERE id = 1")
+  DBI::dbDisconnect(conn)
+
+  held <- cm_test_get_manifest_row(manifest, "Chronic Kidney Disease")$label[[1]]
+
+  testthat::expect_error(
+    suppressMessages(manifest$updateCohortLabel(2L, held)),
+    regexp = "already in use by cohort 1"
+  )
+
+  # same wording as the concept-set side, with only the noun swapped
+  msg <- tryCatch(
+    suppressMessages(manifest$updateCohortLabel(2L, held)),
+    error = function(e) gsub("\\s+", " ", conditionMessage(e))
+  )
+  testthat::expect_match(
+    msg,
+    "Label 'Chronic Kidney Disease' is already in use by cohort 1",
+    fixed = TRUE
+  )
+})

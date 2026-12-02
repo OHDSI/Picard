@@ -163,10 +163,21 @@ CohortManifest <- R6::R6Class(
     # ========== PRIVATE HELPERS FOR ADD METHODS ==========
 
     # Validate that a label is unique among registered entries
-    validate_label_unique = function(label) {
-      existing_id <- private$find_registered_id(item = "label", value = label)
+    # `excludeId` is for a rename: it asks whether the label is taken by anyone
+    # *other than* the entry being renamed, which is otherwise the same check.
+    validate_label_unique = function(label, excludeId = NA_integer_) {
+      existing_id <- private$find_registered_id(
+        item = "label",
+        value = label,
+        excludeId = excludeId
+      )
+
       if (!is.na(existing_id)) {
-        cli::cli_abort("Label '{label}' is already in use by cohort {existing_id}")
+        manifest_label_in_use_abort(
+          table = "cohort_manifest",
+          label = label,
+          existing_id = existing_id
+        )
       }
 
       return(invisible(NULL))
@@ -180,12 +191,13 @@ CohortManifest <- R6::R6Class(
     # The mechanics live in find_registered_id_by(), which derives the
     # registered statuses from the table name, so ConceptSetManifest carries the
     # same method with only its own table substituted.
-    find_registered_id = function(item, value) {
+    find_registered_id = function(item, value, excludeId = NA_integer_) {
       existing_id <- find_registered_id_by(
         dbPath = private$.dbPath,
         table = "cohort_manifest",
         item = item,
-        value = value
+        value = value,
+        excludeId = excludeId
       )
 
       return(existing_id)
@@ -248,10 +260,12 @@ CohortManifest <- R6::R6Class(
       existing_id <- as.integer(existing$id[1])
 
       if (stopIfExists) {
-        cli::cli_abort(c(
-          "Label '{label}' is already in use by cohort {existing_id}.",
-          i = "Re-run with {.code stopIfExists = FALSE} to update the derived cohort in place."
-        ))
+        manifest_label_in_use_abort(
+          table = "cohort_manifest",
+          label = label,
+          existing_id = existing_id,
+          hint = "Re-run with {.code stopIfExists = FALSE} to update the derived cohort in place."
+        )
       }
 
       if (existing$cohort_type[1] %in% c("circe", "custom")) {
@@ -1048,15 +1062,7 @@ CohortManifest <- R6::R6Class(
 
       if (!is.null(label)) {
         checkmate::assert_string(label, min.chars = 1)
-        # Check label uniqueness (excluding self)
-        existing <- DBI::dbGetQuery(
-          conn,
-          "SELECT id FROM cohort_manifest WHERE label = ? AND id != ? AND status IN ('active', 'stale')",
-          list(label, cohortId)
-        )
-        if (nrow(existing) > 0) {
-          cli::cli_abort("Label '{label}' is already in use by cohort {existing$id[1]}")
-        }
+        private$validate_label_unique(label, excludeId = cohortId)
         updates[["label"]] <- label
       }
 
@@ -1799,7 +1805,8 @@ CohortManifest <- R6::R6Class(
     #' @return Invisible self.
     reloadFromDb = function() {
       private$load_manifest_from_db()
-      invisible(self)
+
+      return(invisible(self))
     },
 
     #' Get the manifest path
@@ -4682,95 +4689,24 @@ CohortManifest <- R6::R6Class(
     #'
     #' @return Invisible tibble with columns: id, label, category, source_type, depends_on, status.
     statusReport = function() {
-      conn <- private$safe_connect()
-      on.exit(DBI::dbDisconnect(conn))
-
-      report <- DBI::dbGetQuery(
-        conn,
-        "SELECT id, label, category, source_type, depends_on, status FROM cohort_manifest
-         WHERE status IN ('active', 'stale') ORDER BY id"
+      report <- manifest_status_report(
+        dbPath = private$.dbPath,
+        table = "cohort_manifest"
       )
 
-      # Return the documented shape, not a bare empty tibble: without the
-      # return() this fell through to the depends_on parse below, which
-      # sapply()s over zero rows and assigns a list into a column.
-      if (nrow(report) == 0) {
-        cli::cli_alert_info("No active cohorts in manifest")
-        empty_tbl <- tibble::tibble(
-          id = integer(),
-          label = character(),
-          category = character(),
-          source_type = character(),
-          depends_on = character(),
-          status = character()
-        )
-        return(invisible(empty_tbl))
-      }
-
-      # Parse depends_on JSON for display
-      report$depends_on <- sapply(report$depends_on, function(x) {
-        if (is.na(x) || x == "") {
-          "—"
-        } else {
-          tryCatch(
-            paste(jsonlite::fromJSON(x), collapse = ", "),
-            error = function(e) x
-          )
-        }
-      })
-
-      report_tbl <- tibble::as_tibble(report)
-
-      cli::cli_h1("Cohort Manifest Status Report")
-      print(report_tbl)
-
-      invisible(report_tbl)
+      return(invisible(report))
     },
 
     #' @description Print a friendly view of the CohortManifest
     #'
     #' Displays key metadata about the manifest and its contents.
     print = function() {
-      conn <- private$safe_connect()
-      on.exit(DBI::dbDisconnect(conn))
+      manifest_print_summary(
+        dbPath = private$.dbPath,
+        table = "cohort_manifest"
+      )
 
-      # 'stale' cohorts are registered members of the study awaiting
-      # regeneration, so they count as active and are surfaced separately
-      active_count <- DBI::dbGetQuery(
-        conn,
-        "SELECT COUNT(*) as n FROM cohort_manifest WHERE status IN ('active', 'stale')"
-      )$n
-      stale_count <- DBI::dbGetQuery(conn, "SELECT COUNT(*) as n FROM cohort_manifest WHERE status = 'stale'")$n
-      deleted_count <- DBI::dbGetQuery(conn, "SELECT COUNT(*) as n FROM cohort_manifest WHERE status = 'deleted'")$n
-      total_count <- active_count + deleted_count
-
-      cat("CohortManifest\n")
-      cat("  Database:", private$.dbPath, "\n")
-      cat("  Total cohorts: ", total_count, "\n", sep = "")
-      cat("  Active: ", active_count, "\n", sep = "")
-      cat("    Stale (awaiting regeneration): ", stale_count, "\n", sep = "")
-      cat("  Deleted: ", deleted_count, "\n", sep = "")
-
-      if (active_count > 0) {
-        cat("\n  Active cohorts:\n")
-        active <- DBI::dbGetQuery(
-          conn,
-          "SELECT id, label, category, source_type, status FROM cohort_manifest
-           WHERE status IN ('active', 'stale') ORDER BY id LIMIT 10"
-        )
-        for (i in seq_len(nrow(active))) {
-          stale_flag <- if (identical(active$status[i], "stale")) " [stale]" else ""
-          cat(sprintf(
-            "    [%d] %s (%s / %s)%s\n",
-            active$id[i], active$label[i], active$category[i], active$source_type[i], stale_flag
-          ))
-        }
-        if (active_count > 10) {
-          cat("    ... and", active_count - 10, "more\n")
-        }
-      }
-
-      invisible(self)
+      return(invisible(self))
     },
 
     #' Check cohort tables in the database

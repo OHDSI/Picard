@@ -201,6 +201,21 @@
   fell through to the `depends_on` parse and assigned a list into a column of a
   zero-row frame. It now returns the documented six-column shape, so a caller
   gets the same columns whether or not the manifest holds cohorts.
+- The "label is already in use" abort is written in one place for both
+  manifests (#161). It had seven copies — each class's uniqueness validator, its
+  metadata-update path, and the upsert gates — so the two classes could report
+  the same mistake differently. The uniqueness check also gained an `excludeId`,
+  so a rename asks "is this label taken by anyone *else*" through the same query
+  an add uses to ask "is it taken at all"; the update paths no longer carry their
+  own SQL for it.
+- **`ConceptSetManifest` gains `statusReport()`, `print()` and `reloadFromDb()`
+  (#161).** All three are type-agnostic and existed on `CohortManifest` only. The
+  concept-set report carries `id`, `label`, `category` and `status` — there is no
+  source route or dependency graph to show — and `print()` reports no stale tier,
+  since nothing is generated into the CDM for a concept set.
+- `CohortManifest$print()` is unchanged in content but now writes through `cli`'s
+  `cat_*()` functions rather than `cat()`. Output still goes to stdout, so
+  `capture.output(print(x))` keeps working.
 - **`ConceptSetManifest$tabulateManifest(tags_format = "nested")` no longer
   errors when a tag is stored as JSON `null` (#161).** It built `tag_value` with
   `unlist()`, which drops a `NULL` element, so `tag_value` came back shorter than
