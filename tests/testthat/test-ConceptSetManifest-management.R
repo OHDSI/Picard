@@ -1552,3 +1552,102 @@ testthat::test_that("viewManifest has one signature and one renderer on both cla
   shown <- suppressMessages(manifest$viewManifest(tags_format = "nested", tagDelimiter = " ; "))
   testthat::expect_match(shown$tags[[1]], "class: biguanide ; route: oral", fixed = TRUE)
 })
+
+# --- #177: the delete path -------------------------------------------------
+
+# Purpose: Make a manifest's sqlite file unwritable so the next UPDATE fails for
+# real, rather than stubbing the method. Permissions are restored when the
+# calling test exits, so a failing expectation cannot leave an unwritable file
+# behind in tempdir().
+csm_test_with_readonly_db <- function(manifest, env = parent.frame()) {
+  db <- manifest$getDbPath()
+  before <- fs::file_info(db)$permissions
+  fs::file_chmod(db, "a-w")
+  withr::defer(fs::file_chmod(db, before), envir = env)
+
+  return(invisible(db))
+}
+
+# Testing: a delete leaves no reader disagreeing with the database (#177).
+# deleteConceptSet() used to soft-delete the row and unlink the file without
+# refreshing private$.manifest, so the memory-backed readers kept reporting the
+# entry -- and getConceptSetById() handed back a live def whose file was gone.
+# The object answered the same question two ways depending on which reader was
+# asked, with no public way to repair it until #161 added reloadFromDb().
+testthat::test_that("deleting a concept set leaves no reader disagreeing with the database", {
+  setup <- csm_test_new_manifest("csm-delete-refresh")
+  manifest <- setup$manifest
+  csm_test_add_file(setup, label = "Keep")
+  csm_test_add_file(setup, label = "Drop")
+
+  # The registered path, not the helper's source path: addConceptSetFile() stages
+  # a copy named from the label (M2), so the two differ by case here.
+  registered <- csm_test_resolve_path(
+    manifest, csm_test_get_manifest_row(manifest, "Drop")$file_path[[1]]
+  )
+  testthat::expect_true(fs::file_exists(registered))
+
+  deleted <- suppressMessages(manifest$deleteConceptSet(2L, confirm = TRUE))
+
+  testthat::expect_equal(deleted, 2L)
+  testthat::expect_false(fs::file_exists(registered))
+
+  # memory-backed readers
+  testthat::expect_equal(manifest$nConceptSets(), 1L)
+  testthat::expect_length(manifest$getManifest(), 1L)
+  testthat::expect_null(suppressMessages(manifest$getConceptSetById(2L)))
+
+  # sqlite-backed readers, and the same object reopened: all three agree
+  testthat::expect_equal(suppressMessages(manifest$statusReport())$label, "Keep")
+  reopened <- suppressMessages(ConceptSetManifest$new(dbPath = manifest$getDbPath()))
+  testthat::expect_equal(length(manifest$getManifest()), length(reopened$getManifest()))
+})
+
+# Testing: a failed status UPDATE is reported as a failure, and leaves the entry
+# whole (#177). Two defects met here. The tryCatch handler only alerted, so
+# execution fell through to cli_alert_success -- the handler's
+# return(invisible(NULL)) returns from the handler closure, not from the method.
+# And the file was unlinked *before* the UPDATE, so a failure left the file gone
+# and the row still 'active': a registered entry pointing at nothing. The row is
+# now written first, because a file with no row is inert (M11) while a row with
+# no file breaks the next load.
+testthat::test_that("a failed concept-set delete reports failure and leaves the entry registered", {
+  setup <- csm_test_new_manifest("csm-delete-failure")
+  manifest <- setup$manifest
+  csm_test_add_file(setup, label = "Survivor")
+  registered <- csm_test_resolve_path(
+    manifest, csm_test_get_manifest_row(manifest, "Survivor")$file_path[[1]]
+  )
+
+  csm_test_with_readonly_db(manifest)
+
+  testthat::expect_message(
+    deleted <- manifest$deleteConceptSet(1L, confirm = TRUE),
+    "was not marked as deleted"
+  )
+
+  testthat::expect_length(deleted, 0L)
+  testthat::expect_true(fs::file_exists(registered))
+  testthat::expect_equal(csm_test_all_rows(manifest)$status, "active")
+  testthat::expect_equal(manifest$nConceptSets(), 1L)
+})
+
+# Testing: an id that is not in the manifest changes nothing (#177). The
+# not-found branch was a bare invisible(NULL) with no return(), so execution
+# carried on with label and file_path as NA, ran the UPDATE against no row, and
+# reported success.
+testthat::test_that("deleting an unknown concept set changes nothing", {
+  setup <- csm_test_new_manifest("csm-delete-unknown")
+  manifest <- setup$manifest
+  csm_test_add_file(setup, label = "Untouched")
+  before <- csm_test_all_rows(manifest)
+
+  testthat::expect_message(
+    deleted <- manifest$deleteConceptSet(99L, confirm = TRUE),
+    "not found in manifest"
+  )
+
+  testthat::expect_length(deleted, 0L)
+  testthat::expect_equal(csm_test_all_rows(manifest), before)
+  testthat::expect_equal(manifest$nConceptSets(), 1L)
+})

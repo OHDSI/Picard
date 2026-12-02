@@ -1,7 +1,8 @@
 # Picard — Manifest Classes: Decisions and Findings
 
-**Reviewed:** 2026-11-17 · **Revised:** 2026-12-01 (hash layer closed; #165 done)
-**Against:** `ml_manifest_work` @ `ef12d41`
+**Reviewed:** 2026-11-17 · **Revised:** 2026-12-02 (lockstep closed, #161 done; delete
+path closed, #177 done)
+**Against:** `ml_manifest_work` @ `9e03111`, plus `ml_manifest_work_delete_177`
 **Code read:** `R/CohortManifest.R`, `R/ConceptSetManifest.R`, `R/CohortDef.R`,
 `R/ConceptSetDef.R`, `R/manifest_helpers.R`, `R/manifest_hash.R`,
 `R/manifest_legacy.R`, `R/cohort_builders.R`, `R/WebApi.R`
@@ -23,10 +24,11 @@ Three parts.
   three-layer model (§1), the two classes (§2, §3), path handling (§4), hashing (§5),
   input builders and the #163 decision (§6, §6.1), and Katy's review input (§7).
 - **Part III — completed.** The record of work already landed, kept for the reasoning
-  rather than the status: #173 (§6.2), #167 (§6.3), #121 (§6.4), #166 (§6.5), the
-  hash layer and schema baseline (§5.2, #157 + #165), renderer provenance and #179
-  (§5.3), the withdrawn H7 and H5 findings and the demoted H6 (§5.1), and the original
-  F1–F8 / H1–H8 disposition.
+  rather than the status: the delete path (§3.2, #177), the lockstep alignment (§3.1,
+  #161), #173 (§6.2), #167 (§6.3),
+  #121 (§6.4), #166 (§6.5), the hash layer and schema baseline (§5.2, #157 + #165),
+  renderer provenance and #179 (§5.3), the withdrawn H7 and H5 findings and the demoted
+  H6 (§5.1), and the original F1–F8 / H1–H8 disposition.
 
 Section numbers are stable — they are cited throughout and in commit messages, so
 completed sections keep their original numbers even though they now sit at the back.
@@ -49,13 +51,29 @@ provenance. Everything that was waiting on them is now unblocked. §5.2, §5.3.
 was checked off early — the vignettes still carried the "MD5" claim and two false
 behavioural claims until §5.3. The one piece that remains is filed as **#179** (post-v1).
 
+**Lockstep is closed.** #161 is done and merged (PR #180, `9e03111`) — the two classes are
+aligned, the shared mechanics moved to `manifest_helpers.R`, and `test-manifest-parity.R`
+now fails the build when a member is added to one class without a counterpart or an
+allowlist entry. §3.1.
+
+**#177 is done** on `ml_manifest_work_delete_177` — the delete ordering reversed, the two
+false-success paths closed, the concept-set refresh added, and the refresh-after-write rule
+it inherited from #161 written into CLAUDE.md. Two further defects were found while fixing
+it and are in the same pass. §3.2.
+
+**Nothing in the milestone is code-ready any more.** Everything that remains — **#144**,
+**#163**, **#160** — is waiting on a decision. #160's code blocker went with #161, but it
+is the prerequisite for **splitting the derived builders into a second R package**, so it
+cannot start before that split is agreed; it sits in *Decision-gated* alongside #144 and
+#163.
+
 | | |
 |---|---|
-| **Next real work** | **#161**, then **#160**. Nothing in that chain needs a decision from anybody. #159 is done (§5.5) |
+| **Next real work** | **None without a decision first.** #177 (§3.2), #161 (§3.1) and #159 (§5.5) are all done. The three issues left in the milestone each need an answer before code: #144's four questions, #163's workflow, #160's package split |
 | **Strategic blocker** | **#163** — how input builder scripts are sourced. Three open questions, Katy objecting on one. Do not implement around it — §6.1 |
 | **Blocking the execution track** | **#144** — exec D11's builder-loop collapse and D13.8b both wait on it. Three of four questions still open |
 | **Open review input** | Katy objects to exec D11's verify mode (#163); #176 is further input on #163(a). §7 |
-| **Newly landed** | **Renderer provenance** — the surviving half of H2 is done: a CirceR/SqlRender fingerprint recorded per run, attribution in both the rerun decision and the generation summary. §5.3 |
+| **Newly landed** | **#161** — the two manifests aligned, shared mechanics extracted to `manifest_helpers.R`, lockstep enforced by `test-manifest-parity.R`. Three live bugs fixed along the way, incl. concept-set indexes that could never be rescoped. §3.1. Before it: **renderer provenance** — the surviving half of H2, a CirceR/SqlRender fingerprint per run with attribution in both the rerun decision and the generation summary. §5.3 |
 | **Newly filed, post-v1** | **#179** — the cohort checksum covers CirceR rendering but **not** SqlRender translation, so a SqlRender upgrade silently *skips* regeneration and leaves tables built by the old translator. The inverse of H2 and worse. §5.3 |
 
 ---
@@ -64,18 +82,32 @@ behavioural claims until §5.3. The one piece that remains is filed as **#179** 
 
 ### Now — needs nothing from anybody
 
-| # | What | Blocked by |
-|---|---|---|
-| **#161** | align the two classes, parity test with an intentional-deviation allowlist | nothing — #159 is done. ⚠️ **Two things for its list.** (1) *Allow:* the per-item definition hash — the cohort side hashes rendered SQL, the concept-set side canonicalized JSON, and that asymmetry is required rather than drift. Refiled twice already (as H5, and as H7 before it); without the allowlist entry a third audit will refile it. §5.1. (2) *Fix:* `ConceptSetManifest` has **no `file_path` uniqueness validator at all** — the cohort side validates at R level, the concept-set side relies solely on the partial index. Found while reviewing #159. That is a real gap, not a deviation to allow |
-| **#177** | `deleteConceptSet()` leaves `.manifest` stale with no way to reload; both deletes report success after a failed UPDATE | #161 for two of three parts. **The third is independent and safe**: the file is deleted *before* the status UPDATE, so a failure leaves the file gone and the row active |
-| **#160** | cohort-type registry | #161. ⚠️ Carries a data-loss trap — see *Open decisions*. Last for a reason: #157, #159 and #161 all rewrite the code it sits on, and its unknown-type handling reuses the "manifest must always open" guarantee #157 establishes, so doing it alongside means refactoring the same code twice |
+**Empty.** #177 was the last of these and is done (§3.2). Everything left in the milestone
+is waiting on a decision rather than on code.
 
 ### Decision-gated, not dependency-gated
 
-**#144** and **#163**. Both sit late because of open questions, not missing code. One
-inversion worth knowing: **#144 answers #163's question (c)** — collapsing the per-block
-builder loop — so landing #144 makes #163 a smaller decision. The dependency runs
-#144 → #163, not the reverse.
+**#144**, **#163** and **#160**. All three sit late because of open questions, not missing
+code.
+
+**#144 → #163.** One inversion worth knowing: **#144 answers #163's question (c)** —
+collapsing the per-block builder loop — so landing #144 makes #163 a smaller decision. The
+dependency runs #144 → #163, not the reverse.
+
+**#160 is a packaging decision, not a refactor.** Its code blockers are gone — #157, #159
+and #161 all rewrote the ground it sits on, and that is finished. But the registry is not
+wanted for its own sake: the issue opens *"Prerequisite for moving the derived cohort
+builders into a separate add-on package."* The registry exists so that **`picard.derived`**
+— nine builder methods and ten `inst/sql/` templates, on its own release cadence and its
+own cross-platform test suite — can register types picard core has never heard of. Doing
+#160 without that split commits picard to an extension API with no extension, and the shape
+of the API follows from the split's terms (free functions rather than an R6 subclass is
+already forced, because `loadCohortManifest()` constructs `CohortManifest` directly, so a
+subclass would make the dependency circular). So the question to answer first is not *how
+does the registry work* but **does picard become two packages, and who owns the second
+one** — scope, release cadence, and who carries the dbms-platform SQL risk (#155 is the
+live example of that risk). Until that is settled, #160 is premature, and it carries a
+data-loss trap on top — see *Open decisions*.
 
 ### Not v1-sequenced
 
@@ -97,13 +129,20 @@ of every cohort in every study, so it needs #157's disclosure treatment. §5.3.
               │
  Gate  ──  CLOSED  (#157 + #165 — schema baseline, migration runner, hash layer)
               │
- Next  ───────┼── #144  (settle the open questions; unblocks exec D11 + D13.8b)
-              └── #159  (done, §5.5)
-                    │
- Then  ──────────────┴── #161 ── #160
-                         #177
+ Lockstep ─ CLOSED  (#159 done §5.5 ── #161 done §3.1)
+              │
+ Code  ───────┴── #177   DONE §3.2  (one of its five scope items had already
+                                     landed in #161; two more defects found
+                                     while fixing it)
+
+ Decisions ─┬── #144 ── #163        (#144 answers #163(c))
+            └── #160                (gated on the picard.derived package split,
+                                     not on code — then #145 follows its registry)
 ```
 
+**The dependency chain is empty, and so is the code-ready queue.** Everything left needs a
+decision: #144 and #163 on the input-builder workflow, #160 on whether picard splits into
+two packages. #145 is a new capability that follows #160's registry rather than v1 work.
 Independent of the graph entirely: nothing left — #168 is done (§5.4) and the renderer
 item is now #179.
 
@@ -115,12 +154,14 @@ These block code. Everything in *The work remaining* above is independent of the
 
 | | Needs |
 |---|---|
+| ~~**#177** — refresh after write~~ | **Settled and recorded** in CLAUDE.md (§3.2): a method that changes a manifest row leaves `.manifest` in agreement with the db, by refreshing or by maintaining the list inline, with the three exemptions named. Kept here for the measurement behind it. **Inherited from #161, which closed without recording it.** #161's parity test diffs *member names*, so it cannot see a method that writes and forgets to refresh — the omission is symmetric across both classes. Re-measured as of `9e03111` by walking every method that executes an `INSERT`/`UPDATE`/`DELETE` against a manifest table: **`deleteConceptSet()` is the only public writer left that does not refresh.** The other three categories are all exempt for a reason, which is what makes the rule writable. `syncManifest()` — the one the issue names — is **not** an omission: it mutates `.manifest` inline as it walks and resyncs from the db only on rollback (`CohortManifest.R:5202`, `ConceptSetManifest.R:3175`), and its row writes go through `soft_delete_row()` / `refresh_*_hash()`, which are private and called only from there. `cleanCohortTable()` flips `deleted` → `purged`, a transition between two states that are already absent from `.manifest`. `executeCohortGeneration()` changes DBMS state, not rows. So the rule to write down is narrower than #177 assumed: **every method that changes a manifest *row* leaves `.manifest` in agreement with the db — inline or by reload.** §6.3 |
 | **#163** — verify mode | **Katy objects** (§7). Exec D11 made it default-on in the release lane; she wants to edit builders and re-run in one pass |
 | **#163** — script organization | #46 closed *into* #163: is the builder set a fixed six, or analyst-organized? Changes the shape of the code, not a default. **#176 is requirements input on this from the person who uses the templates** — §6.1 |
 | **#144** — three questions | ~~scalar vs. array~~ answered: a list (Katy, §7). Still open: whether concept sets get both fields; whether a `databaseId` change is definition or metadata; `displayName` uniqueness |
 | **#144** — `databaseId` meaning | picard already uses the name for two things (`databaseName` value vs. config-block name). Recommend **config block name**, which needs `configBlock` plumbed onto `ExecutionSettings` |
 | **#144 vs #153** | `databaseId` should ultimately be a foreign key into #153's Database class. Either accept that #144 ships a field #153 reshapes, or pull #153 forward |
 | **#179** — how to act on the fingerprint | Four options in the issue, none chosen. The honest obstacle: the obvious fix (hash post-translate SQL) drags `getManifestHash()` into being dialect-dependent, since it folds in `getSqlHash()`. The two options that avoid that both want the checksum table to be migratable and owned — which is **#153**, so settle that first. Post-v1 |
+| ⚠️ **#160** — does picard become two packages? | **The decision the issue is a prerequisite for, and it is not a code question.** #160's registry exists so `picard.derived` can register cohort types core has never heard of — nine builders and ten `inst/sql/` templates moving out, on their own release cadence. Needs: is the split agreed; who owns and releases the second package; who carries the dbms-platform SQL risk (#155 is the live example); and does the add-on surface stay free functions (already forced — `loadCohortManifest()` constructs `CohortManifest` directly, so an R6 subclass in a dependent package is circular). Doing #160 first commits picard to an extension API with no extension behind it, and the API's shape follows from the split's terms |
 | ⚠️ **#160** — unknown types | Must a manifest open when it references a `cohort_type` whose package is absent? **Not only about opening.** Items 4–10 of the layout table move to an extension package, and all seven render into `derived/`, which core still globs because `custom_derived` lives there. An absent extension drops them from the row side while the disk side keeps listing their folder, so their files become orphans — reported under `orphanAction = "warn"`, **deleted** under `"remove"`. Verified by simulation. **Rule: an undeclared `cohort_type` must put its folder out of scope, never make its files orphans.** §6.5 |
 
 ---
@@ -319,27 +360,29 @@ routes and the `stale` status tier are cohort-only because concept sets have no 
 graph and no DBMS artifact. Vocabulary tooling and `combineConceptSets()` are concept-set
 only.
 
-**Unintentional drift:**
+**Unintentional drift** — every `→ #161` row below is **closed**; see §3.1 for what each
+became:
 
 | | |
 |---|---|
-| `migrate_schema()` exists only on `ConceptSetManifest` (`:218`) | → #157 |
-| no R-level `file_path` uniqueness check on the concept-set side | → #161 |
-| label uniqueness **inline-duplicated 4×** vs. one `validate_label_unique()` | → #161 |
-| `load_manifest_from_db()` has no `ORDER BY` in `CohortManifest` (`:148`); the concept-set one has `ORDER BY id` (`:71`) | → #161 |
-| concept-set indexes are plain `IF NOT EXISTS`, so can never be widened | → #161 |
-| naming: `resolve_path`/`resolve_file_path`, `insert_cohort`/`insert_concept_set`, `find_registered_*`/`find_active_*` | → #161 |
-| `print`, `statusReport`, `reloadFromDb`, entry-tibble resolvers are cohort-only | → #161 |
-| **`deleteConceptSet()` never refreshes `.manifest`** — a literal `TODO` at `ConceptSetManifest.R:1951`. `deleteCohort()` refreshes (`CohortManifest.R:6054`). The write-side half of the missing `reloadFromDb` above, and the more serious half: with no public reload there is no workaround either | → **#177**, gated on #161's refresh rule. §6.3 |
-| both deletes print `cli_alert_success` after a *failed* status UPDATE — the `tryCatch` handler only alerts, so execution falls through. `ConceptSetManifest.R:1949`'s `return(invisible(NULL))` is inside the handler and returns from it, not from the method (F5's family, missed because the review only grepped the two `load_manifest_from_db()` cases) | → #161 |
-| `viewManifest()` signatures diverge materially (`tagDelimiter` vs `tags_format`) | → #161 |
-| `insert_concept_set()` relativizes *inside* the insert (`:151`); `insert_cohort()` expects the caller to have done it | → #161 |
+| `migrate_schema()` exists only on `ConceptSetManifest` (`:218`) | → #157, **done** (§5.2) |
+| no R-level `file_path` uniqueness check on the concept-set side | → #161, **done** |
+| label uniqueness **inline-duplicated 4×** vs. one `validate_label_unique()` | → #161, **done** — seven copies, not four |
+| `load_manifest_from_db()` has no `ORDER BY` in `CohortManifest` (`:148`); the concept-set one has `ORDER BY id` (`:71`) | → #161, **done** |
+| concept-set indexes are plain `IF NOT EXISTS`, so can never be widened | → #161, **done** |
+| naming: `resolve_path`/`resolve_file_path`, `insert_cohort`/`insert_concept_set`, `find_registered_*`/`find_active_*` | → #161, **done** |
+| `print`, `statusReport`, `reloadFromDb`, entry-tibble resolvers are cohort-only | → #161, **done** |
+| **`deleteConceptSet()` never refreshes `.manifest`** — a literal `TODO` in the source. `deleteCohort()` refreshed. The write-side half of the missing `reloadFromDb` above | → **#177**, **done** (§3.2). #161 had already shipped `ConceptSetManifest$reloadFromDb()`, so only the write side remained |
+| both deletes print `cli_alert_success` after a *failed* status UPDATE — the `tryCatch` handler only alerts, so execution falls through. The concept-set handler's `return(invisible(NULL))` is inside the handler and returns from it, not from the method (F5's family, missed because the review only grepped the two `load_manifest_from_db()` cases) | → **#177**, **done** (§3.2). Symmetric across both classes, so #161's parity test could never have caught it — and the file was deleted *before* the UPDATE, which is the half with a persistent consequence |
+| `viewManifest()` signatures diverge materially (`tagDelimiter` vs `tags_format`) | → #161, **done** — and the renderers diverged too, not just the arguments |
+| `insert_concept_set()` relativizes *inside* the insert (`:151`); `insert_cohort()` expects the caller to have done it | → #161, **done** |
 | ~~`addConceptSetFile()` never checked label uniqueness~~ — `addCirceCohort()` always called `validate_label_unique()` before staging; the concept-set side had no check, so a duplicate label surfaced as #158's *filename* collision instead | **fixed** (`b601bb5`) — §6.4 |
-| the label lookup sits in different places: `ConceptSetManifest` looks it up unconditionally then branches on `stopIfExists`; `CohortManifest` looks it up only inside `if (!stopIfExists)` and relies on `validate_label_unique()` afterwards. Same outcomes, different control flow in the function #121 just touched | → #161 |
+| the label lookup sits in different places: `ConceptSetManifest` looks it up unconditionally then branches on `stopIfExists`; `CohortManifest` looks it up only inside `if (!stopIfExists)` and relies on `validate_label_unique()` afterwards. Same outcomes, different control flow in the function #121 just touched | → #161, **done** — both now route through one shared lookup |
 | `loadConceptSetManifest()` not root-aware | → #159, **done** (§5.5) |
 
 **Make lockstep enforceable:** a test diffing the two member sets against an explicit
-allowlist of intentional deviations. The allowlist becomes the decision record.
+allowlist of intentional deviations. The allowlist becomes the decision record. **Done —
+§3.1.**
 
 ---
 
@@ -634,6 +677,194 @@ so that "reproducibility is handled" is not mistaken for "reproducibility is shi
 # PART III — COMPLETED
 
 Kept for the reasoning, not the status. Every issue below is closed.
+
+## 3.2 The delete path — #177 (**done**, branch `ml_manifest_work_delete_177`)
+
+Four defects in two functions, plus the rule the first of them broke. The issue had five
+scope items; one (`ConceptSetManifest$reloadFromDb()`) had already landed in #161, and one
+defect was found while fixing the others and is not in the issue.
+
+### The ordering was the substantive fix, not the refresh
+
+Both deletes removed the file **before** the status UPDATE, and reported success whatever
+the UPDATE did. So the failure left the one state that persists past the session: **the
+file gone and the row still registered.** That is an entry claiming an input that is not
+there, which is what breaks on the next load — while the inverse, a file with no row, is
+**inert** by M11: never hashed, generated or exported, reported by `syncManifest()` and
+removed only when `cleanupOrphans()` is called. The orders are not symmetric, so the fix
+is not a matter of taste: write the row first, and a failure leaves the manifest exactly
+as it was.
+
+This is why the third bullet of #177's scope — *"reconsider the file-delete-before-UPDATE
+ordering"* — turned out to be the item worth doing first, rather than the refresh it was
+filed under.
+
+### The four defects
+
+| | |
+|---|---|
+| **false success** | The `tryCatch` handler around the UPDATE only alerted, so execution fell through to `cli_alert_success()`. The concept-set handler's `return(invisible(NULL))` returns from the *handler closure*. Now the handler's value is **read** — `rows_updated`, with the handler returning `0L` — and the method returns early on `< 1`. A `return()` inside a handler is fine; a `return()` whose value nothing consumes is the bug |
+| **stale `.manifest`** | `deleteConceptSet()` never refreshed, so `nConceptSets()` / `getManifest()` / `getConceptSetById()` kept reporting the entry while the SQLite-backed readers reported it gone. The refresh now sits between the UPDATE and the file delete — the row has left the registered set, so the object must stop reporting it before anything touches disk |
+| **not-found fell through** | *Not in the issue.* `deleteConceptSet()`'s not-found branch was a bare `invisible(NULL)` with no `return()`, so an unknown id carried on with `label`/`file_path` as `NA`, ran the UPDATE against no row, and printed success. Same family as F5 and as the `statusReport()` bug §3.1 fixed — the third instance of "a `return()` that is not there" in these two classes |
+| **DBMS drop ignored failure** | *Not in the issue.* `deleteCohort(dropFromDBMS = TRUE)` iterated the full requested id set, so a cohort whose row failed to flip still had its CDM rows and checksum deleted — the manifest then claims a generated cohort the CDM no longer holds. It now iterates only the ids that actually flipped |
+
+### Two things that changed in passing, both load-bearing
+
+- **`unlink()` → `fs::file_delete()`.** `unlink()` reports failure with a return code and
+  raises nothing, so the `tryCatch` wrapped around it — and its "Could not delete file"
+  warning — **could never fire**. The warning existed and was unreachable. CLAUDE.md
+  already asks for `fs::` here; in this case base R was also silently wrong.
+- **Both deletes now return the ids they marked**, invisibly: a vector deepest-dependent
+  first for `deleteCohort()`, the single id for `deleteConceptSet()`, `integer(0)` when
+  nothing was deleted. They returned `invisible(NULL)`, and the concept-set method
+  *documented* a `TRUE`/`FALSE` it never returned. With `cascade = TRUE` the answer is a
+  set, not a flag, so this is the useful-invisible-return rule rather than tidying.
+
+`deleteCohort()`'s closing message also stopped naming the target unconditionally: with
+`cascade = TRUE` a dependent can fail while the target succeeds, so the partial case
+reports the count and the ids instead.
+
+### The refresh-after-write rule, as recorded
+
+The decision #177 inherited from #161. Written into CLAUDE.md next to the lockstep rule:
+
+> **Every method that changes a manifest row leaves `private$.manifest` in agreement with
+> the database** — by refreshing at the end, or by maintaining the in-memory list inline
+> as it goes.
+
+The exemptions are named rather than left to judgement: `executeCohortGeneration()`
+changes DBMS state, not rows; `cleanCohortTable()` moves rows between two states already
+absent from memory (`deleted` → `purged`); `syncManifest()` maintains the list inline and
+resyncs from the db only when its transaction rolls back. The audit the scope item asked
+for found `deleteConceptSet()` to be the **only** real omission — so the rule is a
+description of the code as it now stands, not an aspiration. And it is stated in CLAUDE.md
+rather than enforced by a test on purpose: the parity test diffs member names, and a
+missing refresh is typically symmetric across both classes, so it is structurally outside
+what that test can see.
+
+### Tests
+
+Five, in the two `-management.R` files, following the existing split by concern:
+
+- a delete leaves no reader disagreeing with the database — the memory-backed readers, the
+  SQLite-backed ones, and the same manifest reopened, all three compared
+- a failed UPDATE reports failure and leaves the entry registered **with its file on
+  disk** — the regression test for the ordering, on both classes
+- an unknown id changes nothing
+- `deleteCohort()` returns the cascade set, deepest dependent first
+
+The failure is produced by making the sqlite file unwritable (`fs::file_chmod(db, "a-w")`,
+restored by `withr::defer()`), so the UPDATE fails for real rather than being stubbed.
+Following §6.4's lesson, the cascade test is built from circe fixtures rather than
+`cm_test_seed_parent_with_union()`, which needs Capr — the existing cascade test next to it
+is Capr-gated and therefore runs nowhere without Capr.
+
+The issue's closing note — that
+`test-ConceptSetManifest-management.R` works around the stale-memory defect by reopening
+the manifest — no longer applied: #161's rewrite of that file had already removed the
+workaround, and its delete tests read through `find_registered_id()`, which is
+SQLite-backed.
+
+---
+
+## 3.1 Lockstep alignment — #161 (**done**, PR #180)
+
+Closed by PR #180, merged as `9e03111`. Nine commits on
+`ml_manifest_work_alignment_161`, +2228/−710 across 18 files. The shape of the diff is the
+point: `R/manifest_helpers.R` +784/−15 as duplicated class logic moved into it,
+`R/CohortManifest.R` +180/−459 as it stopped carrying its own copies. The net line count
+of the two classes fell while the shared layer grew — which is what distinguishes this from
+having written the missing concept-set methods by hand.
+
+### What the parity test can and cannot see — read this before trusting it
+
+`test-manifest-parity.R` diffs **member names**, normalized so `addCohortTag` and
+`addConceptSetTag` read as one member (`manifest_parity_normalize()`), against
+`manifest_parity_allowlist()`. Two directions both fail: a member on one class with no
+counterpart and no allowlist entry, and an allowlist entry for something that no longer
+deviates — so the allowlist cannot rot into a list of excuses.
+
+**It is a structural check, not a behavioural one.** Three consequences worth stating,
+because each has already caused a wrong assumption:
+
+1. **Same-named methods with different bodies are invisible to it.** That is why the
+   per-item definition-hash asymmetry — the cohort side hashing rendered SQL, the
+   concept-set side canonicalized JSON — **did not become an allowlist entry**, contrary
+   to what *The work remaining* expected. It is not a member-set deviation. It is recorded
+   where it actually lives instead: the domain-tagging rationale in `R/manifest_hash.R`
+   (`:31`, `:47`, `:89`) plus §5.1 here, which is the fourth time the asymmetry has been
+   written down and the first time it sits next to the code that implements it.
+2. **A symmetric defect is invisible to it.** Both classes reporting success after a
+   failed UPDATE passes parity cleanly — it is present on both sides. §6.3, → #177.
+3. **A missing refresh is invisible to it.** Same reason. This is the decision #177
+   inherited; see *Open decisions*.
+
+The allowlist's six groups, as merged: `cohort_derived_tier` (16 members),
+`cohort_dbms_generation` (8), `cohort_source_routes` (4),
+`concept_set_file_registration` (1), `concept_set_composition` (2),
+`concept_set_vocabulary_tooling` (4).
+
+### What was fixed, by kind
+
+**Real defects, not just alignment** — the part worth remembering, because "align the two
+classes" sounds cosmetic and three of these were live bugs:
+
+| | |
+|---|---|
+| `ConceptSetManifest` indexes could never be rescoped | `CREATE UNIQUE INDEX IF NOT EXISTS` is a no-op against an existing index of that name **whatever predicate it carries**, so a manifest kept whatever scoping it was created with and could never be widened or corrected. Both classes now build their `label` and `file_path` indexes through one shared mechanism that rewrites an index whose definition has drifted and backfills a missing one — and touches nothing when the definitions match, so a load does not dirty the sqlite |
+| no R-level `file_path` check on the concept-set side | The item §5.5 flagged to carry over. A duplicate path reached the partial index and surfaced as a raw `UNIQUE constraint failed` **after** the file had been staged, naming nothing. Now `validate_filepath_unique()` alongside `validate_label_unique()`, the pair the cohort side had |
+| `CohortManifest$statusReport()` errored on an empty manifest | Its empty branch built a tibble and never returned it — the same "a `return()` that is not there" family as F5. Execution fell through to the `depends_on` parse and assigned a list into a column of a zero-row frame |
+| `ConceptSetManifest$tabulateManifest(tags_format = "nested")` errored on a JSON `null` tag | Built `tag_value` with `unlist()`, which drops a `NULL`, so the value column came back shorter than the name column. The cohort side already mapped per-value; both now share one reshaper |
+| `initConceptSetManifest()` / `loadConceptSetManifest()` only worked from the repo root | F2's fallback, filed against #159 and landed here: both now discover the root with `findStudyProjectRoot()` and rebuild the folder path from it, the shape the cohort pair already had |
+
+**Alignment proper.** `ConceptSetManifest` gained `statusReport()`, `print()`,
+`reloadFromDb()` and the entry-tibble resolvers; `tabulateManifest()` gained a `status`
+column; `viewManifest()` became one signature and one renderer (`DT::datatable()`) on both
+sides, where the concept-set version had been opening `utils::View()`;
+`combineConceptSets()` gained the `conceptSetEntries` route with the same deprecation
+warning shape the cohort builders use. The "label is already in use" abort had **seven**
+copies — the drift table said four — and is now written once, with an `excludeId` so a
+rename and an add ask the same question through the same query.
+
+**Convention.** `cascadeStaleDownstream()` / `findTransitiveDependents()` renamed to
+snake_case and their forwarding private wrappers deleted; `CohortManifest$print()` moved
+from `cat()` to `cli`'s `cat_*()`.
+
+### The rule that came out of it, and is now in CLAUDE.md
+
+Shared mechanics live in `R/manifest_helpers.R` as free functions over
+`(dbPath | conn, table, ...)`, not as duplicated methods — `manifest_tabulate()`,
+`manifest_status_report()`, `manifest_print_summary()`, `find_registered_id_by()`,
+`manifest_ensure_index()`, `manifest_resolve_entry_id()`. Two sub-rules keep that from
+re-introducing the drift it was meant to remove:
+
+- **Derive per-table differences inside the helper; do not pass them in.**
+  `manifest_registered_statuses(table)` is the single source for which statuses count as
+  registered (`c("active", "stale")` for cohorts, `"active"` alone for concept sets, which
+  have no stale tier) and `manifest_table_labels(table)` for the user-facing wording. A
+  `statuses` argument puts that rule in two places, which is how it diverges.
+- **Do not wrap a helper in a private method that only forwards to it.** A wrapper earns
+  its place only when it binds arguments across many call sites (`find_registered_id`, 11)
+  or branches (`find_atlas_registration_row`).
+
+Also recorded there, from the renames: proving a rename in these classes is complete takes
+`codetools::findGlobals()` over the namespace plus checking every `private$<name>` against
+`R6ClassGenerator$private_methods`. Several renames have shipped with a call site left
+behind, and `devtools::document()` creates new `man/*.Rd` but never deletes the orphans.
+
+### Test coverage added
+
+`test-manifest-parity.R` (221 lines, new) and ~400 lines in
+`test-ConceptSetManifest-management.R` for the newly-shared surface. Plus four tests in
+`test-manifest-legacy.R` (+135) pinning the index-rewrite path, including the two cases
+that make it safe to run on every load: *rescoping is skipped when the indexes already
+match* (so a load does not rewrite the sqlite) and *a pre-existing duplicate keeps the
+narrower index rather than losing it* (so widening degrades to a warning instead of
+dropping the constraint). Following §6.4's lesson, the new concept-set tests use
+`csm_test_atlas_fixture_jsons_no_capr()` rather than the Capr fixture, so they run on a
+machine without Capr.
+
+---
 
 ## 0.0.9 — the closed milestone
 
@@ -946,26 +1177,42 @@ reopening the manifest on the same sqlite file, with a comment pointing here.
 
 ### What has to be settled before fixing it
 
-Not a one-liner, because two of the three parts are decisions:
+*Re-sized against `9e03111` after #161 merged. Two of the three parts below changed.*
+**All of it is now done — see §3.2 for what shipped;** this section is kept for the
+sizing, which is what made the ordering fix rather than the refresh the first move.
 
 1. **Add `private$load_manifest_from_db()` to `deleteConceptSet()`.** Mechanical, no
    decision, and safe on its own — it is the one part that could land immediately.
-2. **Add a public `reloadFromDb()` to `ConceptSetManifest`.** New exported surface on the
-   class, so it wants #161's allowlist to exist first; otherwise it is one more
-   method added to one class by hand, which is the process that produced this drift.
-   Signature should copy `CohortManifest$reloadFromDb()` exactly — `invisible(self)`, so it
-   chains.
-3. **Decide whether "refresh after every write" is an invariant or a habit.** This is the
-   real question, and #161's parity test is where it gets answered. Nine of the eleven
-   writing methods across the two classes refresh; `syncManifest()` does not, in *either*
-   class (symmetric, so the parity test will not catch it), and neither do
-   `cleanCohortTable()` or `executeCohortGeneration()` — the last two arguably correctly,
-   since they change DBMS state rather than manifest rows. Until that line is drawn,
-   "add the missing refresh" is guesswork about which omissions are bugs. **Draw it in
-   #161, then fix all of them in one pass.**
+   **Still open** (`ConceptSetManifest.R:2199`, where the bare `TODO` still sits).
+2. ~~**Add a public `reloadFromDb()` to `ConceptSetManifest`.**~~ **Done in #161** —
+   `ConceptSetManifest.R:892`, copied from the cohort signature and returning
+   `invisible(self)` so it chains, with coverage in
+   `test-ConceptSetManifest-management.R:1330`. This was the part gated on the allowlist
+   existing, and it landed with the allowlist rather than after it. #177 starts with one
+   fewer scope item than it was filed with.
+3. **Decide whether "refresh after every write" is an invariant or a habit.** Still the
+   real question, but **it did not get answered in #161 and is now #177's to settle** —
+   the parity test diffs member names, so a symmetric omission is structurally outside
+   what it can see. The re-measurement narrows it a long way, though: `syncManifest()` is
+   **not** an omission (it maintains `.manifest` inline and resyncs only on rollback),
+   `cleanCohortTable()` moves rows between two states already absent from `.manifest`,
+   and `executeCohortGeneration()` writes DBMS state rather than rows — leaving
+   `deleteConceptSet()` as the single real gap. So the pass is small and the rule is
+   writable: **a method that changes a manifest row leaves `.manifest` in agreement with
+   the db, inline or by reload.** Record it in CLAUDE.md next to the lockstep rule #161
+   put there.
 
 The false-success-on-failed-UPDATE row in §3's table is a third, independent fix in the
-same function, and it affects both classes — worth doing in the same pass.
+same function, and it affects both classes — worth doing in the same pass. **Still present
+in both** at `9e03111` (`ConceptSetManifest.R:2196`, `CohortManifest.R:6063`); the cohort
+handler does not even have the misleading `return()`, it simply alerts and falls through.
+
+**One more defect in the same function, not in the issue.** `deleteConceptSet()`'s
+not-found branch (`ConceptSetManifest.R:2147`) is a bare `invisible(NULL)` with no
+`return()` — so deleting an id that does not exist prints "not found", then carries on
+with `label` and `file_path` as `NA`, runs the `UPDATE` against nothing, and reports
+success. Same family as F5 and as the `statusReport()` bug §3.1 fixed, and it is a
+CLAUDE.md explicit-return violation besides. Fold it into #177's pass.
 
 ---
 
@@ -1232,6 +1479,13 @@ leave undeclared types alone converts a missing dependency into data loss.
 **Rule for whoever implements #160:** an undeclared `cohort_type` must make sync
 treat its folder as **out of scope**, never treat its files as orphans. Recorded
 in the comment above `manifest_cohort_layout()`.
+
+Note this trap is a *consequence of the package split*, not of the registry — it only
+fires when an extension that owns declared types is **not installed**, which is a state
+that cannot exist until there is a second package. That is the other reason #160 sits
+behind the split decision rather than ahead of it: the hazard's shape depends on how the
+split apportions the types, and the seven listed above are the current proposal, not a
+settled list.
 
 ### Step 3 — warn by default, deletion becomes a verb
 
@@ -1742,11 +1996,12 @@ before tests. Suite 1198 → **1213**.
 stopped needing it, and the implicit returns in `manifest_path_relative()` and
 `validate_filepath_unique()` were fixed in passing.
 
-### One thing to carry to #161
+### One thing to carry to #161 — **carried, and done**
 
-`ConceptSetManifest` has **no `file_path` uniqueness validator at all** — the cohort side
-validates at R level, the concept-set side relies solely on the partial unique index. Noted
-in *The work remaining*.
+`ConceptSetManifest` had **no `file_path` uniqueness validator at all** — the cohort side
+validated at R level, the concept-set side relied solely on the partial unique index. Fixed
+in #161: `validate_filepath_unique()` now exists on both classes and both resolve a `label`
+or a `file_path` to an id through one shared lookup. §3.1.
 
 ---
 
@@ -1760,7 +2015,7 @@ layer. Disposition:
 | | Status |
 |---|---|
 | **F1** `runPreflightChecks()` bypassed `get_current_branch()` | **fixed** in code |
-| **F2** `loadConceptSetManifest()` not root-aware | → #159 (fallback: #161) |
+| **F2** `loadConceptSetManifest()` not root-aware | → #159 (fallback: #161) — **done** in #161, §3.1 |
 | **F3** `CohortManifest` has no incremental migration | → **#157**, **done** (§5.2) |
 | **F4** SQL string interpolation in `validate_parent_cohorts_exist()` | → #167 → **PR #175**. The review undercounted: **eleven** interpolated queries, not one — §6.3 |
 | **F5** no-op `invisible(NULL)` early returns in both classes | → #167 → **PR #175**. The review found two; there are **four**, and the two it missed are user-visible — §6.3 |

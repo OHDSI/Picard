@@ -2316,7 +2316,9 @@ deepest-first. Default: FALSE (fail-safe).}
     \if{html}{\out{</div>}}
   }
   \subsection{Returns}{
-    Invisible NULL.
+    Invisibly, an integer vector of the ids marked deleted, deepest
+dependent first; empty when nothing was deleted (unknown id, cancelled
+prompt, failed update).
   }
 }
 

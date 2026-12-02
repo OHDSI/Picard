@@ -5943,7 +5943,9 @@ CohortManifest <- R6::R6Class(
     #'   cohort generation). If TRUE, all transitive dependents are deleted too,
     #'   deepest-first. Default: FALSE (fail-safe).
     #'
-    #' @return Invisible NULL.
+    #' @return Invisibly, an integer vector of the ids marked deleted, deepest
+    #'   dependent first; empty when nothing was deleted (unknown id, cancelled
+    #'   prompt, failed update).
     deleteCohort = function(id, confirm = FALSE, dropFromDBMS = FALSE, cascade = FALSE) {
       checkmate::assert_int(id)
       checkmate::assert_flag(confirm)
@@ -5962,7 +5964,7 @@ CohortManifest <- R6::R6Class(
 
       if (nrow(cohort_row) == 0) {
         cli::cli_alert_danger("Cohort {id} not found in manifest")
-        return(invisible(NULL))
+        return(invisible(integer(0)))
       }
 
       label <- cohort_row$label[1]
@@ -6000,10 +6002,9 @@ CohortManifest <- R6::R6Class(
         extra_msg <- ""
       }
 
-      cascade_msg <- if (length(dependents) > 0) {
-        " and {length(dependents)} dependent cohort(s)"
-      } else {
-        ""
+      cascade_msg <- ""
+      if (length(dependents) > 0) {
+        cascade_msg <- " and {length(dependents)} dependent cohort(s)"
       }
 
       # Request confirmation if not already confirmed
@@ -6015,12 +6016,18 @@ CohortManifest <- R6::R6Class(
         response <- readline("Type 'yes' to confirm: ")
         if (!grepl("^yes$", trimws(tolower(response)))) {
           cli::cli_alert_info("Cancelled.")
-          return(invisible(NULL))
+          return(invisible(integer(0)))
         }
       }
 
       # Delete dependents deepest-first, then the target cohort itself
       ids_to_delete <- c(rev(dependents), id)
+
+      # Tracked rather than assumed: a cohort whose UPDATE failed is still
+      # registered, so its file must stay, it must not be dropped from the DBMS,
+      # and the closing message must not call it deleted (#177).
+      deleted_ids <- integer(0)
+      failed_ids  <- integer(0)
 
       for (del_id in ids_to_delete) {
         del_row <- DBI::dbGetQuery(
@@ -6037,10 +6044,44 @@ CohortManifest <- R6::R6Class(
           resolved_path  <- NA_character_
         }
 
-        # Delete file from disk if it exists and path is not empty
-        if (has_path && file.exists(resolved_path)) {
+        # Mark as deleted in SQLite (soft delete with audit trail) BEFORE touching
+        # the file. The two failure modes are not equally bad: a file with no row
+        # is inert (M11) -- never hashed, generated or exported -- while a row
+        # still registered whose file is gone claims an input that is not there,
+        # and breaks on the next load. The original order deleted the file first,
+        # so a failed UPDATE left exactly the broken state (#177).
+        rows_updated <- tryCatch(
+          {
+            DBI::dbExecute(
+              conn,
+              "UPDATE cohort_manifest SET status = 'deleted', deleted_at = CURRENT_TIMESTAMP WHERE id = ?",
+              list(del_id)
+            )
+          },
+          error = function(e) {
+            cli::cli_alert_danger("Failed to mark cohort {del_id} as deleted: {e$message}")
+            # The handler's value is read below. The #177 defect was a handler
+            # that only alerted, so execution fell through to a success message.
+            return(0L)
+          }
+        )
+
+        if (rows_updated < 1) {
+          cli::cli_alert_danger(
+            "Cohort {del_id} ({del_label}) was not marked as deleted; its file has been left on disk."
+          )
+          failed_ids <- c(failed_ids, as.integer(del_id))
+          next
+        }
+
+        deleted_ids <- c(deleted_ids, as.integer(del_id))
+
+        # Delete file from disk if it exists and path is not empty.
+        # fs::file_delete() rather than unlink(): unlink() signals failure with a
+        # return code and raises nothing, so the tryCatch could never fire.
+        if (has_path && fs::file_exists(resolved_path)) {
           tryCatch({
-            unlink(resolved_path)
+            fs::file_delete(resolved_path)
             cli::cli_alert_success("Deleted file: {file_path}")
           }, error = function(e) {
             cli::cli_alert_warning("Could not delete file {file_path}: {e$message}")
@@ -6051,21 +6092,12 @@ CohortManifest <- R6::R6Class(
         } else {
           cli::cli_alert_warning("File not found on disk: {file_path} (manifest will be cleaned)")
         }
-
-        # Mark as deleted in SQLite (soft delete with audit trail)
-        tryCatch({
-          DBI::dbExecute(
-            conn,
-            "UPDATE cohort_manifest SET status = 'deleted', deleted_at = CURRENT_TIMESTAMP WHERE id = ?",
-            list(del_id)
-          )
-        }, error = function(e) {
-          cli::cli_alert_danger("Failed to mark cohort {del_id} as deleted: {e$message}")
-        })
       }
 
-    # Remove from DBMS cohort table and checksum table if requested
-      if (dropFromDBMS) {
+    # Remove from DBMS cohort table and checksum table if requested. Only the ids
+    # whose manifest row actually flipped: dropping a still-registered cohort's
+    # rows would leave the manifest claiming a cohort the CDM no longer holds.
+      if (dropFromDBMS && length(deleted_ids) > 0) {
         settings    <- private$.executionSettings
         conn_db     <- settings$getConnection()
         if (is.null(conn_db)) {
@@ -6079,7 +6111,7 @@ CohortManifest <- R6::R6Class(
         checksum_table <- getCohortTableNames(cohortTable = cohort_table)$cohortChecksumTable
         dbms           <- settings$getDbms()
 
-        for (del_id in ids_to_delete) {
+        for (del_id in deleted_ids) {
           tryCatch({
             del_sql <- SqlRender::translate(
               SqlRender::render(
@@ -6113,11 +6145,27 @@ CohortManifest <- R6::R6Class(
       # Refresh in-memory manifest
       private$load_manifest_from_db()
 
-      cli::cli_alert_success(paste0(
-        "Marked cohort {id}: {label}", cascade_msg,
-        " as deleted (file removed from disk{extra_msg})"
-      ))
-      invisible(NULL)
+      if (length(failed_ids) > 0) {
+        cli::cli_alert_danger(
+          "{length(failed_ids)} of {length(ids_to_delete)} cohort(s) could not be marked as deleted: {paste(failed_ids, collapse = ', ')}."
+        )
+      }
+
+      # The target-named message is only true when the target itself flipped. With
+      # cascade = TRUE a dependent can fail while the target succeeds, or the
+      # reverse, so the partial case reports what actually happened instead.
+      if (id %in% deleted_ids && length(failed_ids) == 0) {
+        cli::cli_alert_success(paste0(
+          "Marked cohort {id}: {label}", cascade_msg,
+          " as deleted (file removed from disk{extra_msg})"
+        ))
+      } else if (length(deleted_ids) > 0) {
+        cli::cli_alert_success(
+          "Marked {length(deleted_ids)} cohort(s) as deleted: {paste(deleted_ids, collapse = ', ')}."
+        )
+      }
+
+      return(invisible(deleted_ids))
     },
 
     #' @description Clean up missing cohorts from manifest

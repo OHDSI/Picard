@@ -2127,7 +2127,8 @@ ConceptSetManifest <- R6::R6Class(
     #' @param confirm Logical. If FALSE (default), prompts for interactive confirmation.
     #'   Pass TRUE to skip the prompt (suitable for scripts).
     #'
-    #' @return Invisibly returns TRUE if successful, FALSE otherwise.
+    #' @return Invisibly, the integer id marked deleted; an empty integer vector
+    #'   when nothing was deleted (unknown id, cancelled prompt, failed update).
     deleteConceptSet = function(id, confirm = FALSE) {
       checkmate::assert_int(id)
       checkmate::assert_flag(confirm)
@@ -2144,9 +2145,9 @@ ConceptSetManifest <- R6::R6Class(
 
       if (nrow(cs_row) == 0) {
         cli::cli_alert_danger("Concept Set {id} not found in manifest")
-        invisible(NULL)
+        return(invisible(integer(0)))
       }
-      
+
       label     <- cs_row$label[1]
       file_path <- cs_row$file_path[1]
       has_path  <- !is.na(file_path) && nchar(trimws(file_path)) > 0
@@ -2165,17 +2166,52 @@ ConceptSetManifest <- R6::R6Class(
         response <- readline("Type 'yes' to confirm: ")
         if (!grepl("^yes$", trimws(tolower(response)))) {
           cli::cli_alert_info("Cancelled.")
-          return(invisible(NULL))
+          return(invisible(integer(0)))
         }
       }
 
-      # Delete file from disk if it exists and path is not empty
-      file_deleted <- FALSE
-      if (has_path && file.exists(resolved_path)) {
+      # Mark as deleted in SQLite (soft delete with audit trail) BEFORE touching
+      # the file. The two failure modes are not equally bad: a file with no row is
+      # inert (M11) -- never hashed, generated or exported -- while a row still
+      # 'active' whose file is gone claims an input that is not there, and breaks
+      # on the next load. The original order deleted the file first, so a failed
+      # UPDATE left exactly the broken state (#177).
+      rows_updated <- tryCatch(
+        {
+          DBI::dbExecute(
+            conn,
+            "UPDATE concept_set_manifest SET status = 'deleted', deleted_at = CURRENT_TIMESTAMP WHERE id = ?",
+            list(id)
+          )
+        },
+        error = function(e) {
+          cli::cli_alert_danger("Failed to mark concept set {id} as deleted: {e$message}")
+          # The handler's value is read by the check below. The #177 defect was a
+          # `return()` in a handler nothing consumed, so execution fell through to
+          # the success message.
+          return(0L)
+        }
+      )
+
+      if (rows_updated < 1) {
+        cli::cli_alert_danger(
+          "Concept set {id} ({label}) was not marked as deleted; its file has been left on disk."
+        )
+        return(invisible(integer(0)))
+      }
+
+      # The row has left the registered set, so the object must stop reporting it.
+      # Without this the memory-backed readers (nConceptSets(), getManifest(),
+      # getConceptSetById()) keep returning a def whose file is about to vanish.
+      private$load_manifest_from_db()
+
+      # Delete file from disk if it exists and path is not empty. fs::file_delete()
+      # rather than unlink(): unlink() signals failure with a return code and
+      # raises nothing, so the tryCatch below could never fire.
+      if (has_path && fs::file_exists(resolved_path)) {
         tryCatch({
-          unlink(resolved_path)
+          fs::file_delete(resolved_path)
           cli::cli_alert_success("Deleted file: {file_path}")
-          file_deleted <- TRUE
         }, error = function(e) {
           cli::cli_alert_warning("Could not delete file {file_path}: {e$message}")
         })
@@ -2185,22 +2221,9 @@ ConceptSetManifest <- R6::R6Class(
         cli::cli_alert_info("No file to delete for concept set {id} (no file path recorded)")
       }
 
-      # Mark as deleted in SQLite (soft delete with audit trail)
-      tryCatch({
-        DBI::dbExecute(
-          conn,
-          "UPDATE concept_set_manifest SET status = 'deleted', deleted_at = CURRENT_TIMESTAMP WHERE id = ?",
-          list(id)
-        )
-      }, error = function(e) {
-        cli::cli_alert_danger("Failed to mark concept set as deleted: {e$message}")
-        return(invisible(NULL))
-      })
-
-      # Remove from in-memory manifest TODO
       cli::cli_alert_success("Marked concept set {id}: {label} as deleted (file removed from disk)")
-      invisible(NULL)
-      
+
+      return(invisible(as.integer(id)))
     },
 
     # ========== COMBINE CONCEPT SETS METHOD ==========
