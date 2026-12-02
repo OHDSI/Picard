@@ -201,6 +201,16 @@
   fell through to the `depends_on` parse and assigned a list into a column of a
   zero-row frame. It now returns the documented six-column shape, so a caller
   gets the same columns whether or not the manifest holds cohorts.
+- **`ConceptSetManifest$tabulateManifest(tags_format = "nested")` no longer
+  errors when a tag is stored as JSON `null` (#161).** It built `tag_value` with
+  `unlist()`, which drops a `NULL` element, so `tag_value` came back shorter than
+  `tag_name` and the call failed with "columns must have compatible sizes". Both
+  manifests now reshape tags through one shared helper, which maps each value
+  individually and turns a null into `NA`. The cohort side already behaved this
+  way.
+- **`ConceptSetManifest$tabulateManifest()` now returns a `status` column**,
+  matching the cohort manifest (#161). `filter = "deleted"` previously returned
+  rows with no way to tell their state apart.
 - **A concept set whose file path is already registered is rejected with a
   message naming the entry that owns it (#161).** `ConceptSetManifest` had no
   R-level file-path check, so the duplicate reached the partial unique index and

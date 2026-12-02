@@ -771,57 +771,17 @@ ConceptSetManifest <- R6::R6Class(
     #' @return Tibble with concept set manifest data. Tags format depends on tags_format parameter.
     tabulateManifest = function(filter = c("active", "deleted", "all"),
                                 tags_format = c("nested", "json", "wide")) {
-
       filter <- match.arg(filter)
       tags_format <- match.arg(tags_format)
 
-      where_clause <- switch(
-        filter,
-        active  = "WHERE status = 'active'",
-        deleted = "WHERE status IN ('deleted', 'purged')",
-        all     = ""
+      man <- manifest_tabulate(
+        dbPath = private$.dbPath,
+        table = "concept_set_manifest",
+        filter = filter,
+        tags_format = tags_format
       )
 
-      conn <- private$safe_connect()
-      on.exit(DBI::dbDisconnect(conn))
-
-      sql <- paste(
-        "SELECT id, label, category, tags, file_path, hash, created_at, deleted_at",
-        "FROM concept_set_manifest",
-        where_clause,
-        "ORDER BY id"
-      )
-
-      man <- DBI::dbGetQuery(conn, sql) |>
-        tibble::as_tibble()
-
-      # Process tags based on format
-      if (tags_format == "json") {
-        # Keep as-is
-        return(man)
-      } else if (tags_format == "nested") {
-        # Parse JSON string to nested tibble with tag_name/tag_value columns
-        man <- man |>
-          dplyr::mutate(
-            tags = purrr::map(tags, function(tags_json) {
-              parsed_tags <- safe_parse_tags(tags_json)
-              tibble::tibble(
-                tag_name = names(parsed_tags) %||% character(0),
-                tag_value = as.character(unlist(parsed_tags) %||% character(0))
-              )
-            })
-          )
-        return(man)
-      } else if (tags_format == "wide") {
-        # Expand tags into wide format (one column per tag key)
-        man <- man |>
-          dplyr::mutate(
-            tags_list = purrr::map(tags, safe_parse_tags)
-          ) |>
-          tidyr::unnest_wider(tags_list, names_sep = "_") |>
-          dplyr::select(-tags)
-        return(man)
-      }
+      return(man)
     },
 
     #' @description View the concept set manifest in RStudio viewer

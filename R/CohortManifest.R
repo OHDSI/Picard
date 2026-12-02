@@ -1609,60 +1609,14 @@ CohortManifest <- R6::R6Class(
       filter <- match.arg(filter)
       tags_format <- match.arg(tags_format)
 
-      where_clause <- switch(
-        filter,
-        active  = "WHERE status IN ('active', 'stale')",
-        deleted = "WHERE status IN ('deleted', 'purged')",
-        stale   = "WHERE status = 'stale'",
-        all     = ""
+      man <- manifest_tabulate(
+        dbPath = private$.dbPath,
+        table = "cohort_manifest",
+        filter = filter,
+        tags_format = tags_format
       )
 
-      conn <- private$safe_connect()
-      on.exit(DBI::dbDisconnect(conn))
-
-      sql <- paste(
-        "SELECT id, label, category, tags, file_path, hash, source_type, cohort_type, status, depends_on, created_at, deleted_at",
-        "FROM cohort_manifest",
-        where_clause,
-        "ORDER BY id"
-      )
-
-      man <- DBI::dbGetQuery(conn, sql) |>
-        tibble::as_tibble()
-
-      # Process tags based on format
-      if (tags_format == "json") {
-        # Keep as-is
-        return(man)
-      } else if (tags_format == "nested") {
-        # Parse JSON string to nested tibble with tag_name/tag_value columns
-        man <- man |>
-          dplyr::mutate(
-            tags = purrr::map(tags, function(tags_json) {
-              parsed_tags <- safe_parse_tags(tags_json)
-              tibble::tibble(
-                tag_name = names(parsed_tags) %||% character(0),
-                tag_value = purrr::map_chr(parsed_tags, function(value) {
-                  if (is.null(value)) {
-                    NA_character_
-                  } else {
-                    as.character(value)
-                  }
-                })
-              )
-            })
-          )
-        return(man)
-      } else if (tags_format == "wide") {
-        # Expand tags into wide format (one column per tag key)
-        man <- man |>
-          dplyr::mutate(
-            tags_list = purrr::map(tags, safe_parse_tags)
-          ) |>
-          tidyr::unnest_wider(tags_list, names_sep = "_") |>
-          dplyr::select(-tags)
-        return(man)
-      }
+      return(man)
     },
 
     #' @description View the cohort manifest in RStudio viewer

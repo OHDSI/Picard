@@ -1252,3 +1252,74 @@ testthat::test_that("a deleted entry no longer owns its label or file path", {
   testthat::expect_true(is.na(private$find_registered_id(item = "label", value = "Transient")))
   testthat::expect_true(is.na(private$find_registered_id(item = "file_path", value = owned)))
 })
+
+# Testing: tabulateManifest keeps tag names when a stored JSON value is null.
+# The lockstep counterpart of the cohort test in test-CohortManifest-review.R.
+# Before the two classes shared manifest_format_tags(), the concept-set side
+# built tag_value with unlist(), which drops a NULL element -- so tag_value came
+# out shorter than tag_name and the tibble() call failed outright with "columns
+# must have compatible sizes". The cohort side had always mapped each value
+# individually; having no concept-set test is why the difference survived.
+testthat::test_that("tabulateManifest preserves concept set tags with null values", {
+  setup <- csm_test_new_manifest("tabulate-null-tags")
+  csm_test_add_file(setup, label = "Metformin")
+
+  setup$manifest$updateConceptSetTags(
+    1L,
+    list(class = "biguanide", ingredient = NA_character_)
+  )
+
+  out <- suppressMessages(setup$manifest$tabulateManifest(filter = "active"))
+  tags <- out$tags[[which(out$id == 1L)]]
+
+  testthat::expect_equal(tags$tag_name, c("class", "ingredient"))
+  testthat::expect_equal(tags$tag_value[[1]], "biguanide")
+  testthat::expect_true(is.na(tags$tag_value[[2]]))
+})
+
+# Testing: both manifests tabulate through one shared helper, so the tags
+# reshaping is identical and only the columns and the registered statuses differ.
+testthat::test_that("tabulateManifest is shared, differing only in columns and statuses", {
+  csm_setup <- csm_test_new_manifest("tabulate-parity")
+  csm_test_add_file(csm_setup, label = "Metformin")
+  csm_setup$manifest$updateConceptSetTags(1L, list(route = "oral"))
+
+  cm_setup <- cm_test_seed_manifest_for_queries("tabulate-parity")
+
+  # The cohort-only columns are the derived tier and the source routes, which
+  # concept sets legitimately do not have. `status` is on both.
+  cs_cols <- names(csm_setup$manifest$tabulateManifest(tags_format = "json"))
+  cm_cols <- names(cm_setup$manifest$tabulateManifest(tags_format = "json"))
+
+  testthat::expect_setequal(
+    setdiff(cm_cols, cs_cols),
+    c("source_type", "cohort_type", "depends_on")
+  )
+  testthat::expect_equal(setdiff(cs_cols, cm_cols), character(0))
+  testthat::expect_true("status" %in% cs_cols)
+
+  # Identical tags reshaping on both sides
+  for (manifest in list(csm_setup$manifest, cm_setup$manifest)) {
+    nested <- suppressMessages(manifest$tabulateManifest(tags_format = "nested"))
+    testthat::expect_true(is.list(nested$tags))
+    testthat::expect_named(nested$tags[[1]], c("tag_name", "tag_value"))
+
+    json <- suppressMessages(manifest$tabulateManifest(tags_format = "json"))
+    testthat::expect_true(is.character(json$tags))
+
+    wide <- suppressMessages(manifest$tabulateManifest(tags_format = "wide"))
+    testthat::expect_false("tags" %in% names(wide))
+    testthat::expect_true(any(grepl("^tags_list_", names(wide))))
+  }
+
+  # `filter = "active"` follows each table's registered statuses: 'stale' is a
+  # cohort filter only, and ConceptSetManifest does not offer it.
+  testthat::expect_error(
+    suppressMessages(csm_setup$manifest$tabulateManifest(filter = "stale")),
+    regexp = "should be one of"
+  )
+  testthat::expect_equal(
+    nrow(suppressMessages(cm_setup$manifest$tabulateManifest(filter = "stale"))),
+    0L
+  )
+})

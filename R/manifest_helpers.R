@@ -438,6 +438,125 @@ find_registered_id_by <- function(dbPath,
   return(id)
 }
 
+# Reshape a manifest tibble's `tags` column into one of three forms. Split out
+# because it is the half of tabulateManifest() that is identical between the two
+# manifests -- tags are stored the same way in both tables.
+#
+# "json" leaves the stored string alone. "nested" gives one tag_name/tag_value
+# row per tag. "wide" spreads the tags into one column per key.
+#
+# The "nested" branch maps each value individually rather than unlist()-ing the
+# parsed list, which matters: a tag stored as JSON `null` parses to a NULL list
+# element, and unlist() drops it, so tag_value came out shorter than tag_name
+# and the tibble() call failed with "columns must have compatible sizes". Mapping
+# preserves position and turns the hole into NA.
+#
+# @param man Tibble with a `tags` column of stored JSON strings.
+# @param tags_format Character(1). One of "nested", "json", "wide".
+# @return `man` with `tags` reshaped.
+manifest_format_tags <- function(man, tags_format = c("nested", "json", "wide")) {
+  tags_format <- match.arg(tags_format)
+  checkmate::assert_data_frame(man)
+  checkmate::assert_names(names(man), must.include = "tags")
+
+  if (identical(tags_format, "json")) {
+    return(man)
+  }
+
+  if (identical(tags_format, "nested")) {
+    nested <- man |>
+      dplyr::mutate(
+        tags = purrr::map(.data$tags, function(tags_json) {
+          parsed_tags <- safe_parse_tags(tags_json)
+          ll <- tibble::tibble(
+            tag_name = names(parsed_tags) %||% character(0),
+            tag_value = purrr::map_chr(parsed_tags, function(value) {
+              if (is.null(value)) {
+                return(NA_character_)
+              }
+              return(as.character(value))
+            })
+          )
+          return(ll)
+        })
+      )
+    return(nested)
+  }
+
+  wide <- man |>
+    dplyr::mutate(tags_list = purrr::map(.data$tags, safe_parse_tags)) |>
+    tidyr::unnest_wider("tags_list", names_sep = "_") |>
+    dplyr::select(-"tags")
+  return(wide)
+}
+
+# Read a manifest table into a tibble, filtered by lifecycle state, with the
+# tags column reshaped by manifest_format_tags().
+#
+# Shared by both manifests' tabulateManifest(), which is also what backs
+# viewManifest(). What differs between them is derived here rather than passed
+# in: the table's registered statuses (manifest_registered_statuses(), so
+# `filter = "active"` covers stale cohorts but not concept sets, which have no
+# stale tier) and the column list (cohorts carry source_type, cohort_type and
+# depends_on; concept sets have no dependency graph and no source routes).
+#
+# `filter` is validated against the full set here, but each class offers only
+# the filters that mean something for it -- `"stale"` is absent from
+# ConceptSetManifest$tabulateManifest()'s signature, which is the intentional
+# deviation, not an oversight.
+#
+# @param dbPath Character. Path to the manifest sqlite.
+# @param table Character(1). The manifest table name.
+# @param filter Character(1). "active", "deleted", "stale" or "all".
+# @param tags_format Character(1). One of "nested", "json", "wide".
+# @return A tibble of manifest rows, ordered by id.
+manifest_tabulate <- function(dbPath,
+                              table,
+                              filter = "active",
+                              tags_format = c("nested", "json", "wide")) {
+  tags_format <- match.arg(tags_format)
+  checkmate::assert_choice(filter, c("active", "deleted", "stale", "all"))
+
+  registered <- manifest_registered_statuses(table)
+  quoted <- glue::glue_collapse(glue::glue("'{registered}'"), sep = ", ")
+
+  where_clause <- switch(
+    filter,
+    active  = as.character(glue::glue("WHERE status IN ({quoted})")),
+    deleted = "WHERE status IN ('deleted', 'purged')",
+    stale   = "WHERE status = 'stale'",
+    all     = ""
+  )
+
+  columns <- switch(
+    table,
+    cohort_manifest = c(
+      "id", "label", "category", "tags", "file_path", "hash",
+      "source_type", "cohort_type", "status", "depends_on",
+      "created_at", "deleted_at"
+    ),
+    concept_set_manifest = c(
+      "id", "label", "category", "tags", "file_path", "hash",
+      "status", "created_at", "deleted_at"
+    )
+  )
+
+  assert_manifest_db(dbPath, table = table)
+  conn <- DBI::dbConnect(RSQLite::SQLite(), dbPath)
+  on.exit(DBI::dbDisconnect(conn))
+
+  sql <- glue::glue(
+    "SELECT {glue::glue_collapse(columns, sep = ', ')} ",
+    "FROM {table} {where_clause} ORDER BY id"
+  )
+
+  rows <- DBI::dbGetQuery(conn, sql) |>
+    tibble::as_tibble()
+
+  man <- manifest_format_tags(rows, tags_format = tags_format)
+  return(man)
+}
+
 # Turn an analyst-facing label into the filename stem for a definition file
 # registered under that label. snake_case is the package-wide convention for
 # deriving a filename from a human name (makeTaskFile(), makeSrcFile(),
