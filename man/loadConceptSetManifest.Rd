@@ -27,6 +27,13 @@ missing). This affects file/row reconciliation only — it is not related to
 path resolution, and FALSE is not a workaround for a manifest that fails
 to load.}
 
+\item{orphanAction}{Character. What to do about definition files that have no
+manifest row. \code{"warn"} (default) reports them and leaves them alone;
+\code{"remove"} deletes them. A file with no row is inert — nothing hashes or
+exports it — so loading a manifest does not destroy unregistered work. To
+delete them deliberately, call \verb{$cleanupOrphans()} rather than reloading
+with \code{"remove"}.}
+
 \item{verbose}{Logical. If TRUE (default), prints informative messages.}
 }
 \value{

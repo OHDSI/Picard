@@ -1956,6 +1956,12 @@ initConceptSetManifest <- function(path = "inputs/conceptSets") {
 #'   missing). This affects file/row reconciliation only — it is not related to
 #'   path resolution, and FALSE is not a workaround for a manifest that fails
 #'   to load.
+#' @param orphanAction Character. What to do about definition files that have no
+#'   manifest row. `"warn"` (default) reports them and leaves them alone;
+#'   `"remove"` deletes them. A file with no row is inert — nothing hashes or
+#'   exports it — so loading a manifest does not destroy unregistered work. To
+#'   delete them deliberately, call `$cleanupOrphans()` rather than reloading
+#'   with `"remove"`.
 #' @param verbose Logical. If TRUE (default), prints informative messages.
 #'
 #' @return ConceptSetManifest object.
