@@ -140,6 +140,12 @@ shouldRerunTask <- function(
     rerunNeeded <- TRUE
   }
 
+  # Handle circeR or sqlrender version changes
+  rendererReason <- .compareRendererVersions(lastRunInfo$renderer_versions)
+  if (length(rendererReason) > 0 && length(hashReasons) > 0) {
+    reasons <- c(reasons, rendererReason)
+  }
+
   # Check 6: Previous run had errors
   if (!is.null(lastRunInfo) && lastRunInfo$status == "failed") {
     reasons <- c(reasons, "Previous run failed - needs rerun")
@@ -252,6 +258,7 @@ recordTaskExecution <- function(
     cohort_manifest_hash = ifelse(is.na(cohortManifestHash), "", cohortManifestHash),
     concept_set_manifest_hash = ifelse(is.na(conceptSetManifestHash), "", conceptSetManifestHash),
     renv_lock_hash = ifelse(is.na(renvLockHash), "", renvLockHash),
+    renderer_versions = .getRendererVersions(),
     status = status,
     error_message = ifelse(is.na(errorMessage), "", errorMessage),
     commit_sha = ifelse(is.na(commitSha), "", as.character(commitSha)),
@@ -316,6 +323,53 @@ recordTaskExecution <- function(
 }
 
 
+#' @title Fingerprint the packages that render cohort SQL
+#' @description
+#' Returns a stable one-line fingerprint of the packages that stand between a
+#' cohort's definition file and the SQL that reaches the database, recorded so a
+#' mass regeneration or rerun caused by upgrading one of them is attributable
+#' after the fact rather than looking like an unexplained cache miss.
+#'
+#' Two packages, covering different parts of the chain:
+#'
+#' * **CirceR** renders a CIRCE JSON definition to templated SQL. Its output is
+#'   what `CohortDef$getSqlHash()` hashes, so a CirceR upgrade that changes the
+#'   generated SQL moves every JSON cohort's hash with no file change —
+#'   correctly regenerating every cohort and rerunning every task.
+#' * **SqlRender** substitutes parameters and translates to the target dialect,
+#'   at generation time. It is **outside** the stored checksum, so an upgrade
+#'   that changes translation does *not* move any hash.
+#'
+#' The version is deliberately **not** folded into any hash. Today a hash moves
+#' only when the rendered SQL actually differs, so a patch release that leaves
+#' the SQL templates alone costs nothing; folding the version in would force a
+#' full rebuild on every upgrade, including the ones that change nothing.
+#'
+#' @return Character(1). For example `"CirceR 1.3.3; SqlRender 1.19.5"`. A
+#'   package that cannot be queried is reported as `"unavailable"` rather than
+#'   omitted, so the fingerprint always names the same packages in the same
+#'   order and two fingerprints are comparable as strings.
+#' @keywords internal
+.getRendererVersions <- function() {
+  packages <- c("CirceR", "SqlRender")
+
+  described <- purrr::map_chr(
+    packages,
+    function(pkg) {
+      version <- tryCatch(
+        as.character(utils::packageVersion(pkg)),
+        error = function(e) "unavailable"
+      )
+      entry <- paste(pkg, version)
+      return(entry)
+    }
+  )
+
+  fingerprint <- paste(described, collapse = "; ")
+  return(fingerprint)
+}
+
+
 #' @title Back-fill Task History Columns
 #' @description Adds any columns missing from a history data frame and orders
 #'   them to match [.createEmptyHistory()]. Rows written before the provenance
@@ -333,13 +387,19 @@ recordTaskExecution <- function(
 
   historyDf <- as.data.frame(historyDf, stringsAsFactors = FALSE)
 
+  # Columns added after a history file was first written are back-filled.
+  # Provenance columns back-fill to "unrecorded" rather than "", so a row
+  # written before the column existed is never read as a recorded value --
+  # an empty renderer fingerprint would otherwise compare as a change.
+  unrecorded_columns <- c("code_state", "renderer_versions")
+
   for (column in names(template)) {
     if (!column %in% names(historyDf)) {
-      historyDf[[column]] <- if (identical(column, "code_state")) {
-        "unrecorded"
-      } else {
-        ""
+      default <- ""
+      if (column %in% unrecorded_columns) {
+        default <- "unrecorded"
       }
+      historyDf[[column]] <- default
     } else {
       historyDf[[column]] <- as.character(historyDf[[column]])
       historyDf[[column]][is.na(historyDf[[column]])] <- ""
@@ -363,6 +423,7 @@ recordTaskExecution <- function(
     cohort_manifest_hash = character(),
     concept_set_manifest_hash = character(),
     renv_lock_hash = character(),
+    renderer_versions = character(),
     status = character(),
     error_message = character(),
     commit_sha = character(),
@@ -542,6 +603,38 @@ recordTaskExecution <- function(
 #' @param name Character. Human-readable name used in the rerun reason.
 #' @return Character. A rerun reason, or `character(0)` when unchanged.
 #' @keywords internal
+#' @title Explain a renderer change behind a hash change
+#' @description
+#' Returns a one-line explanation when the recorded renderer fingerprint differs
+#' from the current one, for appending to a rerun's reasons. Returns
+#' `character(0)` when the fingerprint matches, was never recorded, or cannot be
+#' determined — a missing fingerprint is not evidence of a change.
+#' @param previous Character. The `renderer_versions` value from the last run.
+#' @return Character(0) or character(1).
+#' @keywords internal
+.compareRendererVersions <- function(previous) {
+  if (is.null(previous) || length(previous) != 1 || is.na(previous)) {
+    return(character(0))
+  }
+
+  previous <- as.character(previous)
+  if (!nzchar(previous) || identical(previous, "unrecorded")) {
+    return(character(0))
+  }
+
+  current <- .getRendererVersions()
+  if (identical(previous, current)) {
+    return(character(0))
+  }
+
+  reason <- paste0(
+    "SQL renderer changed since the last run (", previous, " -> ", current,
+    ") - cohort definitions may be unchanged"
+  )
+  return(reason)
+}
+
+
 .compareRecordedHash <- function(current, previous, name) {
   if (is.null(current) || is.na(current)) {
     return(paste0("Hash unavailable for ", name, " - forcing rerun"))

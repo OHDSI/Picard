@@ -4,6 +4,54 @@
 # structure). It must be a pure read, deterministic, and independent of where
 # cohort files are stored on disk.
 
+testthat::test_that("manifest_canonical_json ignores recursive object key order", {
+  first <- '{"outer":{"z":1,"a":2},"items":[{"z":3,"a":4}]}'
+  reordered <- '{"items":[{"a":4,"z":3}],"outer":{"a":2,"z":1}}'
+
+  testthat::expect_identical(
+    manifest_canonical_json(first),
+    manifest_canonical_json(reordered)
+  )
+})
+
+testthat::test_that("manifest_canonical_json preserves array order", {
+  first <- '{"items":[1,2]}'
+  reordered <- '{"items":[2,1]}'
+
+  testthat::expect_false(identical(
+    manifest_canonical_json(first),
+    manifest_canonical_json(reordered)
+  ))
+})
+
+testthat::test_that("cohort manifest hash ignores tag object key order", {
+  setup <- cm_test_new_manifest("tt-hash-tag-key-order")
+  manifest <- setup$manifest
+  root <- manifest$getProjectRoot()
+  cm_test_add_sql_cohort(manifest, setup$paths, label = "tag key order")
+  row <- cm_test_all_rows(manifest)
+  cohort_id <- row$id[[1]]
+
+  conn <- DBI::dbConnect(RSQLite::SQLite(), manifest$getDbPath())
+  on.exit(DBI::dbDisconnect(conn))
+
+  DBI::dbExecute(
+    conn,
+    "UPDATE cohort_manifest SET tags = ? WHERE id = ?",
+    list('{"z":"last","a":"first"}', cohort_id)
+  )
+  first_hash <- .getCohortManifestHash(projectPath = root)
+
+  DBI::dbExecute(
+    conn,
+    "UPDATE cohort_manifest SET tags = ? WHERE id = ?",
+    list('{"a":"first","z":"last"}', cohort_id)
+  )
+  reordered_hash <- .getCohortManifestHash(projectPath = root)
+
+  testthat::expect_identical(first_hash, reordered_hash)
+})
+
 testthat::test_that(".getCohortManifestHash returns NA when there is no manifest", {
   setup <- cm_test_new_manifest("tt-hash-nodb")
   fs::file_delete(setup$paths$db_path)
@@ -42,6 +90,12 @@ testthat::test_that(".getCohortManifestHash changes when a cohort is added and i
 })
 
 testthat::test_that(".getCohortManifestHash is unaffected by a stored path-convention change", {
+  # `file_path` is excluded from the manifest hash on purpose, so re-spelling a
+  # path must not rerun tasks. Expressed with the two conventions that still
+  # resolve after #159 -- repo-root-relative and absolute. The pre-v1
+  # manifest-folder-relative form would now make the row broken rather than
+  # re-spelled, which moves the hash for a different and correct reason (the
+  # "<missing>" sentinel), so it cannot carry this assertion any more.
   setup <- cm_test_seed_manifest_for_queries("tt-hash-pathonly")
   manifest <- setup$manifest
   root <- manifest$getProjectRoot()
@@ -49,8 +103,10 @@ testthat::test_that(".getCohortManifestHash is unaffected by a stored path-conve
 
   rows <- cm_test_all_rows(manifest)
   circe_id <- rows$id[rows$cohort_type == "circe"][1]
-  cm_test_set_stored_path(manifest, circe_id,
-                          sub("^inputs/cohorts/", "", rows$file_path[rows$id == circe_id]))
+  cm_test_set_stored_path(
+    manifest, circe_id,
+    fs::path(root, rows$file_path[rows$id == circe_id])
+  )
 
   testthat::expect_identical(.getCohortManifestHash(projectPath = root), before)
 })
@@ -157,13 +213,23 @@ tt_test_concept_set_setup <- function(test_name) {
   list(root = root, json_dir = json_dir, manifest = manifest)
 }
 
+# Write a fixture outside the study repo, register it, and return the path the
+# manifest actually stored. addConceptSetFile() copies the file into
+# inputs/conceptSets/json/ under a label-derived name, so the source path is not
+# the registered one - tests that edit the definition must edit the copy.
 tt_test_add_concept_set <- function(setup, label, category = "init", json = '{"items":[]}') {
-  json_path <- fs::path(setup$json_dir, paste0(gsub("[^A-Za-z0-9]+", "_", label), ".json"))
-  writeLines(json, json_path)
-  suppressMessages(setup$manifest$addConceptSetFile(
-    filePath = as.character(json_path), label = label, category = category
+  source_path <- fs::path(
+    fs::dir_create(fs::file_temp(pattern = "picard-tt-cs-src-")),
+    paste0(gsub("[^A-Za-z0-9]+", "_", label), ".json")
+  )
+  readr::write_lines(json, source_path)
+
+  cs_id <- suppressMessages(setup$manifest$addConceptSetFile(
+    filePath = as.character(source_path), label = label, category = category
   ))
-  invisible(json_path)
+
+  registered <- setup$manifest$getConceptSetById(as.integer(cs_id))
+  invisible(fs::path(registered$getFilePath()))
 }
 
 testthat::test_that(".getConceptSetManifestHash is a stable sentinel when there is no manifest", {
@@ -381,4 +447,121 @@ testthat::test_that("shouldRerunTask reruns once for history recorded before the
 
   tt_test_record_success(root)
   testthat::expect_false(tt_test_rerun(root)$should_rerun)
+})
+
+# --- #165 H2 (second half): renderer provenance ------------------------------
+
+# Testing: the fingerprint names both packages that stand between a definition
+# file and the SQL that reaches the database, always in the same order, so two
+# fingerprints are comparable as plain strings.
+testthat::test_that(".getRendererVersions names both renderers in a stable order", {
+  fingerprint <- .getRendererVersions()
+
+  testthat::expect_match(fingerprint, "^CirceR [^;]+; SqlRender .+$")
+  testthat::expect_identical(fingerprint, .getRendererVersions())
+})
+
+# Testing: a missing fingerprint is not evidence of a change. History written
+# before the column existed back-fills to "unrecorded", and treating that as a
+# difference would attribute every first-run-after-upgrade to the renderer.
+testthat::test_that(".compareRendererVersions stays silent without evidence", {
+  for (value in list(NULL, NA, NA_character_, "", "unrecorded", character(0), c("a", "b"))) {
+    testthat::expect_length(.compareRendererVersions(value), 0)
+  }
+
+  testthat::expect_length(.compareRendererVersions(.getRendererVersions()), 0)
+})
+
+testthat::test_that(".compareRendererVersions explains a real difference", {
+  reason <- .compareRendererVersions("CirceR 1.0.0; SqlRender 1.0.0")
+
+  testthat::expect_length(reason, 1)
+  testthat::expect_match(reason, "SQL renderer changed")
+  testthat::expect_match(reason, "definitions may be unchanged")
+})
+
+# Testing: the fingerprint is recorded, and an older history file that predates
+# the column loads rather than erroring.
+testthat::test_that("recordTaskExecution records the renderer fingerprint", {
+  root <- tt_test_local_study()
+  tt_test_record_success(root)
+
+  history <- readr::read_csv(
+    fs::path(root, "exec", "logs", "task_run_history.csv"),
+    show_col_types = FALSE
+  )
+
+  testthat::expect_true("renderer_versions" %in% names(history))
+  testthat::expect_identical(history$renderer_versions[[1]], .getRendererVersions())
+})
+
+testthat::test_that("history written before the renderer column back-fills as unrecorded", {
+  root <- tt_test_local_study()
+  taskPath <- fs::path(root, "analysis", "tasks", "01_task.R")
+  fs::dir_create(fs::path(root, "exec", "logs"))
+  readr::write_csv(
+    data.frame(
+      task_name = "01_task.R",
+      config_block = "db",
+      last_run_time = "2026-01-01 00:00:00",
+      pipeline_version = "1.0.0",
+      task_file_hash = digest::digest(file = taskPath, algo = "sha256"),
+      cohort_manifest_hash = "c1",
+      concept_set_manifest_hash = "cs1",
+      renv_lock_hash = "r1",
+      status = "success",
+      error_message = "",
+      commit_sha = "",
+      code_state = "unrecorded"
+    ),
+    fs::path(root, "exec", "logs", "task_run_history.csv")
+  )
+
+  history <- .ensureHistoryColumns(
+    .readTaskHistory(fs::path(root, "exec", "logs", "task_run_history.csv"))
+  )
+
+  testthat::expect_identical(history$renderer_versions[[1]], "unrecorded")
+
+  # An unrecorded fingerprint must not be attributed to the renderer, so a
+  # genuine hash change is reported on its own.
+  result <- tt_test_rerun(root, cohort = "c2")
+  testthat::expect_true(result$should_rerun)
+  testthat::expect_identical(result$reasons, "Change detected in cohort manifest")
+})
+
+# Testing: attribution rides along with a hash change; it never causes one.
+# A renderer that changed while every hash held steady must not rerun the task
+# -- otherwise a CirceR patch release that leaves the SQL templates alone would
+# rebuild a whole study for nothing.
+testthat::test_that("a renderer change alone does not rerun a task", {
+  root <- tt_test_local_study()
+  tt_test_record_success(root)
+
+  conn <- fs::path(root, "exec", "logs", "task_run_history.csv")
+  history <- readr::read_csv(conn, show_col_types = FALSE)
+  history$renderer_versions <- "CirceR 0.0.1; SqlRender 0.0.1"
+  readr::write_csv(history, conn)
+
+  result <- tt_test_rerun(root)
+
+  testthat::expect_false(result$should_rerun)
+  testthat::expect_false(any(grepl("renderer", result$reasons)))
+})
+
+testthat::test_that("a renderer change is named alongside the hash change it explains", {
+  root <- tt_test_local_study()
+  tt_test_record_success(root)
+
+  conn <- fs::path(root, "exec", "logs", "task_run_history.csv")
+  history <- readr::read_csv(conn, show_col_types = FALSE)
+  history$renderer_versions <- "CirceR 0.0.1; SqlRender 0.0.1"
+  readr::write_csv(history, conn)
+
+  # The cohort manifest hash moves, which is what an upgraded CirceR does to it.
+  result <- tt_test_rerun(root, cohort = "c2")
+
+  testthat::expect_true(result$should_rerun)
+  testthat::expect_true(any(grepl("Change detected in cohort manifest", result$reasons)))
+  testthat::expect_true(any(grepl("SQL renderer changed", result$reasons)))
 })

@@ -124,7 +124,9 @@ Get the JSON hash
     \if{html}{\out{</div>}}
   }
   \subsection{Returns}{
-    Character. MD5 hash of the current JSON definition.
+    Character. Prefixed SHA256 hash of the raw bytes of the concept
+set JSON file on disk (\verb{sha256:<hex>}). This is the value stored in the
+manifest \code{hash} column.
 Get the concept set ID
   }
 }

@@ -1,3 +1,382 @@
+# picard 0.0.9
+
+## Breaking Changes
+
+- **Stored manifest file paths are normalized once, on open, and the two
+  `normalize*ManifestPaths()` functions are removed (#159).** Path resolution
+  used to try several conventions and let whichever one existed on disk win, so
+  a stored value's meaning depended on the state of the filesystem when it was
+  read. Opening a manifest written by an older picard now rewrites its
+  `file_path` values to the repo-root-relative form as part of the schema
+  migration to v1, and reports how many it changed. After that a stored path
+  means exactly one thing.
+
+  Only `file_path` changes: content hashes, `status` and timestamps are
+  untouched, and `getManifestHash()` excludes `file_path`, so this marks nothing
+  stale and reruns nothing. A row whose file cannot be found under any
+  convention is left as-is and reported by `syncManifest()` as missing.
+
+  `normalizeCohortManifestPaths()` and `normalizeConceptSetManifestPaths()` are
+  gone — the migration does their job automatically, so there is nothing to run
+  by hand. **A manifest-folder-relative path (`json/x.json`) written into an
+  already-migrated manifest no longer resolves**; it is a broken row, which is
+  the point — one spelling per file is what makes the `file_path` uniqueness
+  guarantee real rather than decorative. Absolute stored paths continue to
+  resolve.
+- **A load file may not name the same `atlasId` or `label` twice (#168).**
+  `importAtlasCohorts()` and `importAtlasConceptSets()` now reject a duplicate
+  before importing anything. Previously a repeated `atlasId` registered the same
+  ATLAS asset twice, and a repeated `label` got as far as the uniqueness index or
+  a filename collision — both after some rows had already been written. Remove or
+  rename the duplicate row.
+- **The hash format changed, and every stored hash is rewritten once (#165).**
+  All content hashes are now explicit, prefixed SHA-256 (`sha256:<hex>`) produced
+  by a single pair of functions, replacing eight independent inline restatements
+  of `rlang::hash(readr::read_file(...))` and an implicit dependence on `rlang`'s
+  algorithm. Rendered-SQL hashes additionally normalize `\r\n` and lone `\r` to
+  `\n`, so a Windows checkout under `core.autocrlf`, or an editor flipping line
+  endings, no longer regenerates a cohort and reruns every task for a
+  whitespace-only change. File hashes stay byte-exact, because the manifest
+  `hash` column is defined as the content of the registered file and drift
+  detection has to see a reformat. A file hash is now the plain SHA-256 of the
+  file's bytes, so `sha256sum` reproduces it.
+
+  **What an upgrade actually does.** Hashes written by earlier versions are
+  recognized in their own format rather than assumed stale, so the transition is
+  not a cache bust:
+    - The first `syncManifest()` rewrites each stored hash into the new format
+      and reports it as `hash_rebaselined` — a new action value, counted
+      separately from `hash_updated`. Nothing is marked stale, nothing cascades
+      to derived cohorts, and a second sync reports `unchanged`.
+    - Circe and SQL cohorts are **not** regenerated: the per-database checksum in
+      each work schema is compared in the format it was written in.
+    - **Derived cohorts regenerate once.** A dependency checksum is computed over
+      its parents' hashes and its own rendered SQL, so recognizing a legacy value
+      would mean rebuilding the whole parent hash tree in the old format. Derived
+      cohorts are SQL over already-generated cohort tables rather than CDM scans,
+      so this is cheap.
+    - **Tasks rerun once.** Rendered-SQL hashes feed `getManifestHash()`, which is
+      recorded in `exec/logs/task_run_history.csv`; an aggregate cannot be
+      compared across formats. The re-baseline itself contributes nothing here —
+      the `hash` column is excluded from `getManifestHash()` by design.
+- **`manifest_canonical_json()` now sorts object keys recursively (#165).** Both
+  `getManifestHash()` implementations documented their JSON-valued columns as
+  canonicalized "so a cosmetic reformat does not move the hash". That held for
+  whitespace and failed for key order — which is the half that moves in practice,
+  since `tags` and `dependency_rule` are serialized from a named list in whatever
+  order the caller wrote it. The same tags supplied in a different order were
+  rerunning every task. Array order is still significant: a JSON array's order is
+  part of its meaning. This moves `getManifestHash()` for affected studies, which
+  folds into the one-time task rerun above.
+- `syncManifest()` no longer deletes unregistered files, and
+  `loadCohortManifest()` / `loadConceptSetManifest()` no longer force it to
+  (#166). Loading a manifest is a read, and it was `unlink()`ing every
+  unregistered `.json` under `json/` and `.sql` under `sql/` — on the
+  most-called function in the package, with both loaders hardcoding
+  `strict_mode = TRUE` so a caller could not soften it without turning sync off
+  altogether. A file with no row is **inert**: nothing hashes, generates or
+  exports it, so the 1 row = 1 file invariant binds rows, not files, and does
+  not need enforcing by destruction. `strict_mode` is replaced by
+  `orphanAction = c("warn", "remove")`, defaulting to `"warn"`, and both loaders
+  pass the caller's choice through.
+- New `$cleanupOrphans()` on both manifest classes, the mirror of the existing
+  `$cleanupMissing()`: that repairs rows with no file, this removes files with no
+  row. Deletion is now something you call rather than something a load does on
+  your behalf. It prompts for confirmation unless `confirm = TRUE`, and returns
+  the paths it actually removed.
+- Orphan detection no longer recurses into subfolders. Registered definitions are
+  always written flat into `json/`, `sql/` or `derived/`, so a nested path is by
+  construction not a manifest file — it is builder support material. This is what
+  destroyed `inputs/cohorts/sql/src/helpers.sql` on a bare `loadCohortManifest()`
+  while `sql/src/helpers.R` survived purely because `.R` is not a definition
+  extension. Subfolders are now neither reported nor touched, the same way
+  `inputs/cohorts/R/src/` sits outside the builder-script check.
+- `syncManifest()` now reconciles **all ten** cohort types rather than three. The
+  disk glob covered `json/` and `sql/` while the row query covered `circe`,
+  `custom` and `custom_derived`, so the seven builder-generated types (`subset`,
+  `union`, `complement`, `composite`, `oprior`, `tprior`, `censor`) and the whole
+  `derived/` folder were invisible in both directions: a deleted generated file
+  left its row `active` and absent from the results, and a stale generated file
+  was never reported. Both lists now derive from one declaration, so they cannot
+  drift. **Existing repos may see new `missing_flagged` or `hash_updated` results
+  on the first load.**
+- `syncManifest()` ignores rows with `status = 'deleted'` or `'purged'`. They were
+  being rehashed and reported as `hash_updated` beside live cohorts, and their
+  stored paths counted as registered — which hid the case that most needs
+  reporting: a file left behind when `deleteCohort()` removed the row but failed
+  to remove the file.
+
+- `resetCohortManifest(scope = "derived")` is **removed**, replaced by
+  `CohortManifest$clearDerivedCohorts()` (#173). Clearing the derived tier is an
+  authoring-loop action run repeatedly while iterating on build parameters; it
+  no longer sits behind the same verb as deleting the manifest, one string
+  literal away from `scope = "full"`, which also drops the study's OMOP cohort
+  tables. The new method drops the derived rows and the generated SQL in
+  `derived/`, leaves the manifest database and base cohorts intact, refreshes
+  the in-memory object, and returns the number of records removed.
+- `resetCohortManifest()` and `resetConceptSetManifest()` no longer take a
+  `manifest` argument, and `scope` now defaults to `"manifest"`. Both are
+  teardowns of what is on disk, so they take a folder path; `executionSettings`
+  must be passed explicitly for `scope = "full"` rather than being read off an
+  attached manifest. **Note the default changed** — a bare
+  `resetCohortManifest()` now tears the manifest down rather than clearing the
+  derived tier. The confirmation prompt lists exactly what will be deleted; pass
+  `confirm = FALSE` only when you are sure.
+- `addSqlCohort()`, `addCirceCohort()` and `addConceptSetFile()` now **copy** the
+  file they are given into `inputs/` and register the copy, named after the
+  `label`. Previously they registered the caller's path as-is, so a file from
+  outside the repository was stored as a `../` escape: the manifest worked on the
+  machine that created it and silently broke everywhere else, with
+  `syncManifest()` soft-deleting the row and cascading to its dependents (#158).
+  The label fixes the filename at first registration only — `updateCohortLabel()`
+  never moves a file, and an upsert restages over the registered file rather than
+  moving the row.
+- Re-importing an ATLAS cohort or concept set under a **new label** now relabels the
+  registered row in place instead of aborting (#121). Previously the label was the only
+  thing `addAtlasCohort()` / `addAtlasConceptSet()` dispatched on, so a renamed asset
+  missed its own row, fell through to the duplicate-`atlasId` guard, and aborted with
+  advice that could not be followed — it named the *old* label, and the alternative it
+  suggested (`updateAtlasCohorts()`) only ever writes `hash` and `updated_at`, never a
+  label. `label` remains the manifest's identity; `atlasId` is consulted **only** on the
+  ATLAS route and **only** when `stopIfExists = FALSE`, i.e. when the caller has already
+  asked for an in-place update. With `stopIfExists = TRUE` the guard still refuses, and
+  its message now names a route that works. This was a lockstep bug — the cohort side had
+  it too, though only the concept-set symptom was reported.
+- The retired `file_name` column in `cohortsLoad.csv` / `conceptSetsLoad.csv` is
+  now rejected with an actionable error. It could not simply be ignored:
+  unrecognized load-file columns become tags, so it would have silently entered
+  `getManifestHash()` as study metadata.
+
+## New Features
+
+- **ATLAS bulk import no longer re-scans the manifest for every row (#168).**
+  `importAtlasCohorts()` / `importAtlasConceptSets()` build the `atlasId` lookup
+  once and reuse it, instead of having each `addAtlas*()` full-scan the table and
+  re-parse every row's tags — importing *n* assets cost on the order of *n²* JSON
+  parses. Measured on a 40-row import: one scan, down from about eighty. `atlasId`
+  remains a tag rather than becoming an indexed column: it is an API locator, not
+  an identity, and a prebuilt lookup is in fact faster than an index here, which
+  would still cost one query per row. Note the network fetch and CIRCE rendering
+  dominate an import's wall time, so this removes a scaling cliff rather than
+  producing a large visible speedup.
+- **The packages that render cohort SQL are now recorded per run (#165).** A new
+  `renderer_versions` column in `exec/logs/task_run_history.csv` holds a fingerprint
+  such as `"CirceR 1.3.3; SqlRender 1.19.5"`. History files written before the column
+  existed back-fill it as `"unrecorded"` rather than empty, so an old row is never read
+  as a recorded value.
+
+  A cohort's SQL hash covers CirceR's output, so **upgrading CirceR can change every
+  JSON cohort's hash with no definition file edited** — correctly regenerating every
+  cohort and rerunning every task, since the SQL really is different. Previously that
+  was indistinguishable from corruption. Now:
+    - `generateCohorts()` reports it once per run: *"N cohorts regenerated with no change
+      to their definition files — the rendered SQL changed, which usually means the
+      renderer was upgraded."*
+    - `shouldRerunTask()` names the renderer change alongside the hash change it explains.
+
+  The version is deliberately **not** part of any hash. A hash moves only when the
+  rendered SQL actually differs, so a patch release that leaves the SQL templates alone
+  still costs nothing; folding the version in would force a full rebuild on every
+  upgrade, including ones that change nothing. The renderer is never a rerun trigger in
+  its own right — it only explains a rerun something else already decided.
+
+  Note this covers CirceR rendering and **not** SqlRender translation, which happens
+  after the hashed value. See OHDSI/Picard#179.
+
+## Bug Fixes
+
+- **Both deletes soft-delete the manifest row *before* removing the file, and stop
+  on a failed UPDATE (#177).** `deleteCohort()` and `deleteConceptSet()` both ran
+  the file deletion first and reported success unconditionally afterwards: the
+  `tryCatch` handler around the status UPDATE only emitted an alert, so execution
+  fell through to `cli_alert_success()` and a user whose delete had failed was told
+  it succeeded. The concept-set handler's `return(invisible(NULL))` returned from
+  the handler closure, not from the method. The combination left a specific broken
+  state behind — the file gone and the row still registered, an entry claiming an
+  input that is not there, which is what breaks on the next load. The order is now
+  reversed, because the two failure modes are not equally bad: a file with no row
+  is inert (never hashed, generated or exported), while a row with no file is
+  broken. A failed UPDATE now reports the failure, leaves the file on disk and
+  returns without claiming anything was deleted.
+- **`deleteConceptSet()` refreshes the in-memory manifest (#177).** It soft-deleted
+  the row and removed the file but never called `load_manifest_from_db()`, so the
+  memory-backed readers (`nConceptSets()`, `getManifest()`, `getConceptSetById()`,
+  `getConceptSetsByTag()`, `getConceptSetsByLabel()`) kept reporting the deleted
+  entry while `tabulateManifest()` and the `query*()` methods — which read SQLite —
+  reported it gone. The sharp edge was `getConceptSetById()` handing back a live
+  `ConceptSetDef` whose file had just been deleted. `getManifestHash()` was never
+  affected: it takes its row set from SQLite, so task-rerun detection stayed
+  correct throughout. `deleteCohort()` already refreshed. CLAUDE.md now records the
+  rule the omission broke: a method that changes a manifest row leaves
+  `private$.manifest` in agreement with the database, either by refreshing or by
+  maintaining the list inline as `syncManifest()` does.
+- **Deleting an id that is not in the manifest no longer reports success (#177).**
+  `deleteConceptSet()`'s not-found branch was a bare `invisible(NULL)` with no
+  `return()`, so execution carried on with `label` and `file_path` as `NA`, ran the
+  UPDATE against no row, and printed the success message.
+- **`deleteCohort(cascade = TRUE)` no longer drops a cohort from the DBMS when its
+  manifest row could not be marked deleted (#177)**, and its closing message
+  reports what actually happened rather than naming the target unconditionally. The
+  DBMS cleanup iterated the full requested set; it now iterates only the ids whose
+  row actually flipped.
+- Both deletes return something usable: the ids they marked deleted, invisibly —
+  `deleteCohort()` an integer vector, deepest dependent first, `deleteConceptSet()`
+  the single id, and an empty integer vector when nothing was deleted. Both
+  previously returned `invisible(NULL)`, and the concept-set method documented a
+  `TRUE`/`FALSE` it never returned.
+- Both deletes remove the file with `fs::file_delete()` rather than `unlink()`.
+  `unlink()` signals failure with a return code and raises nothing, so the
+  `tryCatch` around it — and its "Could not delete file" warning — could never fire.
+- Internal helpers `cascadeStaleDownstream()` and `findTransitiveDependents()` are
+  renamed `cascade_stale_downstream()` and `find_transitive_dependents()`, and
+  `CohortManifest`'s private wrappers of the same names are gone — their call sites
+  use the helpers directly. Neither was exported, so no study code can be calling
+  them; snake_case is the package's convention for internal helpers.
+- **`initConceptSetManifest()` and `loadConceptSetManifest()` work from anywhere
+  inside the study repo, not only from its root (#161).** Both now discover the
+  repository root with `findStudyProjectRoot()`, rebuild the folder path from it
+  and hand it to the manifest — the shape `initCohortManifest()` /
+  `loadCohortManifest()` already had. Previously the folder path was taken as
+  given, so the two sides resolved differently from a subdirectory.
+- **`CohortManifest$statusReport()` no longer errors on an empty manifest
+  (#161).** Its empty branch built a tibble but never returned it, so execution
+  fell through to the `depends_on` parse and assigned a list into a column of a
+  zero-row frame. It now returns the documented six-column shape, so a caller
+  gets the same columns whether or not the manifest holds cohorts.
+- The `CohortManifest`/`ConceptSetManifest` lockstep convention is now enforced
+  by a test rather than left to review (#161). `test-manifest-parity.R` diffs the
+  two classes' member sets against `manifest_parity_allowlist()`, an explicit
+  record of the differences that are intentional — the cohort derived tier, DBMS
+  generation and source routes; concept-set vocabulary tooling, composition and
+  file registration. A member added to one class with no counterpart and no
+  allowlist entry fails; so does an allowlist entry for something that no longer
+  deviates. `CLAUDE.md` points at it as the source of truth for what may differ.
+- **`combineConceptSets()` accepts `conceptSetEntries`** — manifest rows from a
+  query method — alongside `conceptSetIds` (#161). The entry route is preferred
+  and matches the cohort builders: the rows carry their labels, so a mistyped id
+  cannot silently select a different concept set. Passing `conceptSetIds` still
+  works but now warns, suppressible with
+  `options(picard.suppressIdRouteWarning = TRUE)`, as in the builders.
+- **`viewManifest()` takes the same arguments and uses the same renderer on both
+  manifests (#161).** Both are now
+  `viewManifest(filter, tags_format, tagDelimiter)` rendering through
+  `DT::datatable()`; the concept-set version previously took `tags_format` only
+  and opened `utils::View()`, and the cohort version took `tagDelimiter` only.
+  Both now show a `status` column. In the viewer `tags_format = "nested"` means
+  tags flattened to readable `key: value` pairs — a browser table cannot render
+  the nested tibble `tabulateManifest()` returns.
+- `ConceptSetManifest` gains the entry-tibble resolvers `CohortManifest` had, so
+  both validate a passed manifest row the same way and name their own query
+  methods in the error.
+- The "label is already in use" abort is written in one place for both
+  manifests (#161). It had seven copies — each class's uniqueness validator, its
+  metadata-update path, and the upsert gates — so the two classes could report
+  the same mistake differently. The uniqueness check also gained an `excludeId`,
+  so a rename asks "is this label taken by anyone *else*" through the same query
+  an add uses to ask "is it taken at all"; the update paths no longer carry their
+  own SQL for it.
+- **`ConceptSetManifest` gains `statusReport()`, `print()` and `reloadFromDb()`
+  (#161).** All three are type-agnostic and existed on `CohortManifest` only. The
+  concept-set report carries `id`, `label`, `category` and `status` — there is no
+  source route or dependency graph to show — and `print()` reports no stale tier,
+  since nothing is generated into the CDM for a concept set.
+- `CohortManifest$print()` is unchanged in content but now writes through `cli`'s
+  `cat_*()` functions rather than `cat()`. Output still goes to stdout, so
+  `capture.output(print(x))` keeps working.
+- **`ConceptSetManifest$tabulateManifest(tags_format = "nested")` no longer
+  errors when a tag is stored as JSON `null` (#161).** It built `tag_value` with
+  `unlist()`, which drops a `NULL` element, so `tag_value` came back shorter than
+  `tag_name` and the call failed with "columns must have compatible sizes". Both
+  manifests now reshape tags through one shared helper, which maps each value
+  individually and turns a null into `NA`. The cohort side already behaved this
+  way.
+- **`ConceptSetManifest$tabulateManifest()` now returns a `status` column**,
+  matching the cohort manifest (#161). `filter = "deleted"` previously returned
+  rows with no way to tell their state apart.
+- **A concept set whose file path is already registered is rejected with a
+  message naming the entry that owns it (#161).** `ConceptSetManifest` had no
+  R-level file-path check, so the duplicate reached the partial unique index and
+  surfaced as a raw `UNIQUE constraint failed` after a file had already been
+  staged, with no indication of which entry was in the way. It now carries
+  `validate_filepath_unique()` alongside `validate_label_unique()`, the pair
+  `CohortManifest` already had, and both classes resolve a `label` or a
+  `file_path` to an id through one shared lookup scoped to whichever statuses
+  count as registered.
+- **Concept set manifest indexes can be corrected rather than being frozen at
+  creation (#161).** Both manifests now build their `label` and `file_path`
+  unique indexes through one shared mechanism, scoped to whichever statuses
+  count as registered — `'active'` and `'stale'` for cohorts, `'active'` alone
+  for concept sets, which have no stale tier. The concept-set side previously
+  used `CREATE UNIQUE INDEX IF NOT EXISTS`, which is a no-op against an existing
+  index of that name whatever predicate it carries, so a manifest kept whatever
+  scoping it was first created with and the predicate could never be widened or
+  fixed. Opening a manifest rewrites either index once if its definition has
+  drifted, and backfills one that is missing; when the definitions already match
+  nothing is touched, so a load does not rewrite the sqlite file.
+- Two labels reducing to the same filename (`"T2D broad"` and `"T2D (broad)"`)
+  are rejected instead of overwriting each other. This closes a data-loss bug in
+  the derived builders, where the second build destroyed the first cohort's SQL
+  file and only then failed on the file-path unique index.
+- Derived cohort SQL is written with `readr::write_lines()` instead of base
+  `writeLines()`, which emitted CRLF on Windows. Because a row's hash is read
+  back off the file, the same cohort hashed differently per platform, so
+  collaborators disagreed about what needed regenerating. **Windows users will
+  see existing derived cohorts regenerate once.**
+- `importAtlasCohorts()` / `importAtlasConceptSets()` validate the load table
+  before requiring an ATLAS connection, so a malformed load file is reported
+  directly.
+- ATLAS imports now sort the keys of every JSON object before serializing, not
+  just the `items` array of a concept set and the top-level circe slots of a
+  cohort (#139). WebAPI appears to serialize a concept from a hash-ordered map —
+  the key order seen in the wild is alphabetical except for the two
+  `VALID_*_DATE` fields — which is free to vary between calls, and a varying key
+  order rewrites the JSON file, its content hash and therefore the manifest
+  sqlite, showing up as an uncommitted change in git. The `items` sort added in
+  0.0.8 fixed the reported symptom; this closes the remaining latent half, and
+  applies to the cohort path too, which had the same exposure below its top
+  level. Expect one refetch to rewrite existing ATLAS-sourced JSON, after which
+  it is stable.
+- Hardened the private layer of both manifest classes (#167, contributed by
+  @chenyangsu in #175). SQL parameters are bound rather than interpolated in
+  `validate_parent_cohorts_exist()` and in **ten** tag queries across the two classes;
+  guard clauses that computed `invisible(NULL)` and carried on now `return()`; and
+  `insert_cohort()` / `insert_concept_set()` allocate the next id and insert inside one
+  `DBI::dbWithTransaction()`, so two processes registering against the same manifest
+  cannot both compute the same `cohort_definition_id`. Two of those fixed returns were a
+  user-visible bug rather than tidiness: `removeCohortTag()` / `removeConceptSetTag()`
+  warned that the tag was absent, fell through, wrote the unchanged tags back, and then
+  reported `"Removed tag 'X'"` — success for a removal that never happened.
+- `syncManifest()` now runs its reconciliation loop inside a transaction, so a failure
+  partway no longer leaves the manifest half-synced. This required making
+  `findTransitiveDependents()` and `cascadeStaleDownstream()` accept an open connection:
+  each previously opened its own by path, and the loop calls both, so under a write
+  transaction the nested write failed with `database is locked`. Both now take an optional
+  `conn` — supplied means reuse and do not close, omitted means open-and-close as before,
+  which keeps their standalone use working. A rollback also resyncs the in-memory manifest
+  from disk, since the loop mutates it before the database write is final.
+- `addConceptSetFile()` checks label uniqueness before staging the file. A duplicate label
+  previously fell through to the filename-collision guard and was reported as a *staging*
+  problem — "its definition file would overwrite the one registered to entry 1", with a
+  hint claiming the two labels "differ only in characters that snake_case drops" while
+  comparing a label to itself. `addCirceCohort()` has always checked the label first; the
+  two classes now fail the same way on the same mistake.
+- Corrected the `archive` documentation on `resetCohortManifest()` and
+  `resetConceptSetManifest()`. It claimed `archive` defaults to `TRUE` and that
+  source files "can be restored"; the default is `FALSE` and a `"manifest"`
+  reset deletes `json/`, `sql/` and `derived/` outright. The behaviour is
+  intended and unchanged — pass `archive = TRUE` to keep a restorable copy. The
+  interactive prompt was always accurate; the help page was not, which mattered
+  for scripted callers passing `confirm = FALSE` (#173).
+- A manifest object whose SQLite file is deleted beneath it — by
+  `resetCohortManifest(scope = "manifest"/"full")`, a `git checkout`, or a manual
+  delete — now aborts on its next method call instead of silently recreating the
+  file as an empty database and failing with `no such table` (#69). Because the
+  bogus file then existed, the next `loadCohortManifest()` passed its own
+  existence check and failed deeper still. Every method that opens a connection
+  now goes through a guarded `safe_connect()`; only manifest creation connects
+  directly. A database already left in the broken state is now reported as not
+  being a picard manifest, rather than raising a raw SQLite error.
+
 # picard 0.0.8
 
 ## Breaking Changes

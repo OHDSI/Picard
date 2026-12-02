@@ -25,7 +25,7 @@ Before running your study pipeline you need two types of inputs:
   etc.
 
 Picard tracks both through *manifests* — SQLite databases that record every
-definition's file path, MD5 hash, metadata, and provenance. Each session you
+definition's file path, content hash, metadata, and provenance. Each session you
 load the manifest into memory; the SQLite file is the durable source of truth.
 
 This guide focuses on **loading and registering inputs** for day-to-day pipeline
@@ -174,14 +174,22 @@ conceptSetManifest <- loadConceptSetManifest()
 conceptSetManifest$tabulateManifest()
 ```
 
-**Auto-sync:** `loadConceptSetManifest()` scans `inputs/conceptSets/json/` and
-reconciles it against the database — updated hashes are picked up, records
-whose file has disappeared are flagged as missing, and any `.json` file that
-isn't already registered in the manifest is treated as an orphan and deleted.
-Register new concept sets explicitly (e.g. `$addConceptSetFile()`,
-`$addCaprConceptSet()`, or `importAtlasConceptSets()`) rather than dropping
-JSON files directly into `json/` — an unregistered file will be removed the
-next time the manifest is loaded.
+**Auto-sync:** `loadConceptSetManifest()` scans the top level of
+`inputs/conceptSets/json/` and reconciles it against the database — updated
+hashes are picked up, and records whose file has disappeared are flagged as
+missing.
+
+Any `.json` file that isn't registered is **reported, not deleted**. Nothing
+hashes, generates or exports it, so an unregistered file is inert rather than a
+problem to be fixed destructively. Still register concept sets explicitly (e.g.
+`$addConceptSetFile()`, `$addCaprConceptSet()`, or `importAtlasConceptSets()`)
+rather than dropping JSON into `json/` — otherwise the study will not use it,
+and every load will remind you it is there.
+
+To delete unregistered files deliberately, call
+`conceptSetManifest$cleanupOrphans()`. Only the top level is considered:
+subfolders hold builder support material (a SQL fragment a builder reads, a
+draft) and are never reported or touched.
 
 ### Other import patterns for Concept Sets
 
@@ -269,6 +277,11 @@ study uses. By default, re-importing rows that are already registered is an
 error, so the import only adds new rows; pass `stopIfExists = FALSE` to update
 registered rows in place instead.
 
+Each `atlasId` and each `label` may appear **once** in the load file. A repeated
+value is rejected before anything is imported, rather than registering the same
+ATLAS cohort twice — remove or rename the duplicate row. The same applies to
+`conceptSetsLoad.csv`.
+
 **Tip:** You can also pass the dataframe directly without reading from a file, which is useful for programmatic workflows.
 
 #### Step 2: Load and review
@@ -348,13 +361,16 @@ See the [Capr documentation](https://ohdsi.github.io/Capr/) for detailed example
 
 This pattern uses `inputs/cohorts/R/import_sql_cohort.R`.
 
-Custom SQL cohorts let you define cohorts using hand-written SQL queries. Place
-your SQL files in `inputs/cohorts/sql/`:
+Custom SQL cohorts let you define cohorts using hand-written SQL queries.
+`addSqlCohort()` **copies** the file you give it into `inputs/cohorts/sql/`,
+named after the `label`, and registers the copy — so the manifest always points
+at a file inside the study repository and stays portable across machines. Your
+original file is left untouched, and it does not need to be inside the repo:
 
 ```{r}
 cohortManifest <- loadCohortManifest()
 
-# Add a custom SQL cohort (the file must already exist in inputs/cohorts/sql/)
+# Registered as inputs/cohorts/sql/my_custom_cohort.sql, whatever the source path
 cohortManifest$addSqlCohort(
   filePath = here::here("inputs/cohorts/sql/my_custom_cohort.sql"),
   label = "My Custom Cohort",
@@ -362,6 +378,19 @@ cohortManifest$addSqlCohort(
   tags = list(source = "sql")
 )
 ```
+
+Two points worth knowing:
+
+- The `label` fixes the filename at **first registration only**. Renaming a
+  cohort with `$updateCohortLabel()` never moves its file, and re-registering
+  with `stopIfExists = FALSE` restages over the already-registered file rather
+  than creating a second one.
+- Two labels that reduce to the same filename — `"T2D broad"` and
+  `"T2D (broad)"` both give `t_2_d_broad.sql` — are rejected rather than
+  overwriting each other. Give one a more distinct label.
+
+`$addCirceCohort()` and `$addConceptSetFile()` behave the same way, staging into
+`inputs/cohorts/json/` and `inputs/conceptSets/json/` respectively.
 
 SQL files must follow SqlRender conventions with parameters prefixed by `@`:
 
@@ -818,8 +847,8 @@ reused across calls, since each call produces its own uniquely named output
 This templating strategy can also be applied to `$addSqlCohort`, which does *not*
 render or bake parameters into the file — keep the template in
 `inputs/cohorts/R/src/sql` and pre-render it yourself (for example with
-`SqlRender::render()`) before registering, since `addSqlCohort()` registers
-whatever file it's given as-is.
+`SqlRender::render()`) before registering. `addSqlCohort()` stages a byte-exact
+copy of whatever file it's given, so anything left unrendered stays unrendered.
 
 ---
 
