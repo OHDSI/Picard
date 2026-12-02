@@ -90,37 +90,21 @@ CohortManifest <- R6::R6Class(
       manifest_create_table(conn, "cohort_manifest")
       manifest_migrate_schema(conn, "cohort_manifest")
 
-      # Create unique indexes scoped to registered records. 'stale' rows are
-      # still registered (they own their label and file path until deleted),
-      # so they must be covered too. Older manifests carry indexes scoped to
-      # status = 'active' only — drop and recreate so they widen on load.
-      private$ensure_registered_index(
-        conn,
-        indexName = "idx_label_active",
-        column = "label"
-      )
-      private$ensure_registered_index(
-        conn,
-        indexName = "idx_filepath_active",
-        column = "file_path"
-      )
-    },
-
-    # Create (or correct) the unique partial indexes that keep labels and file
-    # paths unique among registered rows. 'stale' cohorts count as registered:
-    # they still own their label and file path until deleted. The mechanics live
-    # in manifest_ensure_index(); ConceptSetManifest carries the identical
-    # method over 'active' alone, having no stale tier.
-    ensure_registered_index = function(conn, indexName, column) {
+      # Create unique indexes scoped to registered records. Do for file_path and label
       manifest_ensure_index(
         conn = conn,
         table = "cohort_manifest",
-        indexName = indexName,
-        column = column,
+        indexName = "idx_label_active",
+        column = "label",
         statuses = c("active", "stale")
       )
-
-      return(invisible(NULL))
+      manifest_ensure_index(
+        conn = conn,
+        table = "cohort_manifest",
+        indexName = "idx_filepath_active",
+        column = "file_path",
+        statuses = c("active", "stale")
+      )
     },
 
     # Load manifest entries from SQLite into in-memory list of CohortDef objects
@@ -186,40 +170,8 @@ CohortManifest <- R6::R6Class(
       return(invisible(NULL))
     },
 
-    # Detect missing cohort files and update status in database
-    detect_missing_cohorts = function() {
-      conn <- private$safe_connect()
-      on.exit(DBI::dbDisconnect(conn))
-      
-      # Get all registered ('active' or 'stale') cohorts from database
-      db_records <- tryCatch({
-        DBI::dbGetQuery(
-          conn,
-          "SELECT id, label, file_path, status FROM cohort_manifest
-           WHERE status IN ('active', 'stale')"
-        )
-      }, error = function(e) {
-        return(data.frame())
-      })
-      
-      if (nrow(db_records) == 0) {
-        return(NULL)
-      }
-      
-      missing_cohorts <- list()
-      
-      for (i in seq_len(nrow(db_records))) {
-        record <- db_records[i, ]
-        if (!file.exists(private$resolve_path(record$file_path))) {
-          missing_cohorts[[length(missing_cohorts) + 1]] <- record
-        }
-      }
-      
-      return(missing_cohorts)
-    },
-
     # Validate that execution settings have been set
-    validateExecutionSettings = function() {
+    validate_execution_settings = function() {
       if (is.null(private$.executionSettings)) {
         stop(
           "This operation requires ExecutionSettings. ",
@@ -4925,7 +4877,7 @@ CohortManifest <- R6::R6Class(
     #' @return tibble with cohort tables and there exist status
     checkCohortTables = function() {
       # Validate execution settings are available
-      private$validateExecutionSettings()
+      private$validate_execution_settings()
 
       # Get execution parameters
       settings <- private$.executionSettings
@@ -5009,7 +4961,7 @@ CohortManifest <- R6::R6Class(
     #' @return Invisible NULL.
     createCohortTable = function(type, tableName = NULL) {
       # Validate execution settings are available
-      private$validateExecutionSettings()
+      private$validate_execution_settings()
 
       # Get execution parameters
       settings <- private$.executionSettings
@@ -5114,7 +5066,7 @@ CohortManifest <- R6::R6Class(
     #' @return Invisible NULL. Creates tables in the database and prints status messages.
     createAllCohortTables = function() {
       # Validate execution settings are available
-      private$validateExecutionSettings()
+      private$validate_execution_settings()
 
       # Get execution parameters
       settings <- private$.executionSettings
@@ -5552,7 +5504,7 @@ CohortManifest <- R6::R6Class(
     #'
     #' @return Data frame with columns: id, label.
     cleanCohortTable = function() {
-      private$validateExecutionSettings()
+      private$validate_execution_settings()
 
       settings <- private$.executionSettings
       did_connect <- FALSE
@@ -5715,7 +5667,7 @@ CohortManifest <- R6::R6Class(
 
       # ==== Prep Execution Settings ===== #
       # Validate execution settings are available
-      private$validateExecutionSettings()
+      private$validate_execution_settings()
 
       # Get connection
       settings <- private$.executionSettings
@@ -5985,7 +5937,7 @@ CohortManifest <- R6::R6Class(
     #'
     retrieveCohortCounts = function(cohortIds = NULL) {
       # Validate execution settings are available
-      private$validateExecutionSettings()
+      private$validate_execution_settings()
 
       # Get connection
       settings <- private$.executionSettings

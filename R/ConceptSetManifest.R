@@ -67,32 +67,20 @@ ConceptSetManifest <- R6::R6Class(
 
       # Create unique indexes scoped to registered records. Concept sets have
       # no stale tier, so registered means 'active' alone.
-      private$ensure_registered_index(
-        conn,
-        indexName = "idx_label_active",
-        column = "label"
-      )
-      private$ensure_registered_index(
-        conn,
-        indexName = "idx_filepath_active",
-        column = "file_path"
-      )
-    },
-
-    # Create (or correct) the unique partial indexes that keep labels and file
-    # paths unique among registered rows. The mechanics live in
-    # manifest_ensure_index(); CohortManifest carries the identical method over
-    # c("active", "stale"), its 'stale' rows being registered too.
-    ensure_registered_index = function(conn, indexName, column) {
       manifest_ensure_index(
         conn = conn,
         table = "concept_set_manifest",
-        indexName = indexName,
-        column = column,
-        statuses = "active"
+        indexName = "idx_label_active",
+        column = "label",
+        statuses = c("active")
       )
-
-      return(invisible(NULL))
+      manifest_ensure_index(
+        conn = conn,
+        table = "concept_set_manifest",
+        indexName = "idx_filepath_active",
+        column = "file_path",
+        statuses = c("active")
+      )
     },
 
     # Load active concept sets from SQLite into the in-memory manifest list
@@ -417,39 +405,8 @@ ConceptSetManifest <- R6::R6Class(
       return(resolved_path)
     },
 
-    # Detect missing concept set files and update status in database
-    detect_missing_conceptsets = function() {
-      conn <- private$safe_connect()
-      on.exit(DBI::dbDisconnect(conn))
-      
-      # Get all active concept sets from database
-      db_records <- tryCatch({
-        DBI::dbGetQuery(
-          conn,
-          "SELECT id, label, file_path, status FROM concept_set_manifest WHERE status = 'active'"
-        )
-      }, error = function(e) {
-        return(data.frame())
-      })
-      
-      if (nrow(db_records) == 0) {
-        return(NULL)
-      }
-      
-      missing_conceptsets <- list()
-      
-      for (i in seq_len(nrow(db_records))) {
-        record <- db_records[i, ]
-        if (!file.exists(private$resolve_file_path(record$filePath))) {
-          missing_conceptsets[[length(missing_conceptsets) + 1]] <- record
-        }
-      }
-      
-      return(missing_conceptsets)
-    },
-
     # Validate that execution settings have been set
-    validateExecutionSettings = function() {
+    validate_execution_settings = function() {
       if (is.null(private$.executionSettings)) {
         stop(
           "This operation requires ExecutionSettings. ",
@@ -3315,7 +3272,7 @@ ConceptSetManifest <- R6::R6Class(
       resolved_label <- cs_def$label
       
       # Validate ExecutionSettings
-      private$validateExecutionSettings()
+      private$validate_execution_settings()
 
       csJson <- cs_def$getJson()
       cs_sql <- CirceR::buildConceptSetQuery(csJson)
@@ -3434,7 +3391,7 @@ ConceptSetManifest <- R6::R6Class(
     extractSourceCodes = function(sourceVocabs = c("ICD10CM"),
                                   outputFolder = here::here("inputs/conceptSets")) {
       # Validate executionSettings is available
-      private$validateExecutionSettings()
+      private$validate_execution_settings()
 
       # Define valid source vocabularies
       valid_vocabs <- c("ICD9CM", "ICD10CM", "HCPCS", "CPT4", "LOINC", "NDC")
@@ -3619,7 +3576,7 @@ ConceptSetManifest <- R6::R6Class(
     #'
     extractIncludedCodes = function(outputFolder = here::here("inputs/conceptSets")) {
       # Validate executionSettings is available
-      private$validateExecutionSettings()
+      private$validate_execution_settings()
 
       # Check if openxlsx2 is available
       if (!requireNamespace("openxlsx2", quietly = TRUE)) {
