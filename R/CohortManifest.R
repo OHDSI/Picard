@@ -23,24 +23,6 @@ CohortManifest <- R6::R6Class(
     .executionSettings = NULL,
     .atlasConnection = NULL,
 
-    # Resolve a stored file_path to an absolute path on disk.
-    # See resolve_stored_path() in manifest_helpers.R. Pure string composition
-    # against the repo root -- stored paths are single-convention as of the v1
-    # migration, so resolution no longer probes the disk.
-    resolve_path = function(stored_path) {
-      resolved <- resolve_stored_path(
-        stored_path = stored_path,
-        project_root = private$.projectRoot
-      )
-      return(resolved)
-    },
-
-    # Express a path relative to the study repository root, the form stored in
-    # the file_path column for newly registered files.
-    to_manifest_path = function(path) {
-      manifest_path_relative(path, private$.projectRoot)
-    },
-
     # Open a connection to the manifest database, but only after checking the
     # file is still there -- hence safe_connect() rather than a bare dbConnect().
     #
@@ -95,15 +77,13 @@ CohortManifest <- R6::R6Class(
         conn = conn,
         table = "cohort_manifest",
         indexName = "idx_label_active",
-        column = "label",
-        statuses = c("active", "stale")
+        column = "label"
       )
       manifest_ensure_index(
         conn = conn,
         table = "cohort_manifest",
         indexName = "idx_filepath_active",
-        column = "file_path",
-        statuses = c("active", "stale")
+        column = "file_path"
       )
     },
 
@@ -145,7 +125,7 @@ CohortManifest <- R6::R6Class(
         # Resolve the stored path (repo-root-relative, or a legacy convention)
         # to an absolute path before touching disk. CohortDef$new() asserts the
         # file exists, so an unresolved relative path would hard-fail here.
-        resolved_path <- private$resolve_path(row$file_path)
+        resolved_path <- resolve_stored_path(stored_path = row$file_path, project_root = private$.projectRoot)
 
         # Only create CohortDef if file exists (skip missing files with a warning)
         if (!file.exists(resolved_path)) {
@@ -197,13 +177,13 @@ CohortManifest <- R6::R6Class(
     # NA if none does. Stale cohorts still own their label and file path — they
     # are pending regeneration, not gone.
     #
-    # The mechanics live in find_registered_id_by(); ConceptSetManifest carries
-    # the identical method over 'active' alone, having no stale tier.
+    # The mechanics live in find_registered_id_by(), which derives the
+    # registered statuses from the table name, so ConceptSetManifest carries the
+    # same method with only its own table substituted.
     find_registered_id = function(item, value) {
       existing_id <- find_registered_id_by(
         dbPath = private$.dbPath,
         table = "cohort_manifest",
-        statuses = c("active", "stale"),
         item = item,
         value = value
       )
@@ -235,7 +215,7 @@ CohortManifest <- R6::R6Class(
     # table and re-parses every row's tags. An index passed in is a snapshot:
     # it does not see rows inserted after it was built, which is why
     # importAtlasCohorts() rejects a load file with a duplicate atlasId.
-    find_registered_atlas_registration = function(atlasId, index = NULL) {
+    find_atlas_registration_row = function(atlasId, index = NULL) {
       if (is.null(index)) {
         index <- private$build_atlas_index()
       }
@@ -330,7 +310,6 @@ CohortManifest <- R6::R6Class(
       destination <- manifest_resolve_destination(
         dbPath = private$.dbPath,
         table = "cohort_manifest",
-        statuses = c("active", "stale"),
         label = label,
         dir = fs::path(private$.manifestDir, kind),
         ext = ext,
@@ -378,9 +357,9 @@ CohortManifest <- R6::R6Class(
 
       # Existing derived cohorts must be rendered to their registered path.
       # Resolve both paths so equivalent path conventions remain valid.
-      resolved_file <- private$resolve_path(file_path)
+      resolved_file <- resolve_stored_path(stored_path = file_path, project_root = private$.projectRoot)
       previous_file_path <- previous$file_path[1]
-      previous_resolved <- private$resolve_path(previous_file_path)
+      previous_resolved <- resolve_stored_path(stored_path = previous_file_path, project_root = private$.projectRoot)
 
       if (!identical(as.character(resolved_file), as.character(previous_resolved))) {
         cli::cli_abort(c(
@@ -523,41 +502,13 @@ CohortManifest <- R6::R6Class(
         return(on_disk)
       }
 
-      registered <- vapply(
+      registered <- purrr::map_chr(
         rows$file_path,
-        function(p) as.character(private$resolve_path(p)),
-        character(1)
+        ~ as.character(resolve_stored_path(stored_path = .x, project_root = private$.projectRoot))
       )
 
       orphans <- on_disk[!(on_disk %in% registered)]
       return(orphans)
-    },
-
-    # Report files with no row, naming all three remedies. Which one applies
-    # depends on what the file actually is, and only the analyst knows that:
-    # it may be a definition they meant to register, builder support material
-    # that belongs in a subfolder, or genuine leftover.
-    report_orphan_files = function(orphaned_files) {
-      cli::cli_alert_warning(
-        "{length(orphaned_files)} unregistered file(s) in the manifest's definition folders:"
-      )
-
-      for (f in utils::head(orphaned_files, 5)) {
-        cli::cli_bullets(c("!" = "{fs::path_rel(f, start = private$.projectRoot)}"))
-      }
-
-      if (length(orphaned_files) > 5) {
-        cli::cli_bullets(c("!" = "... and {length(orphaned_files) - 5} more"))
-      }
-
-      cli::cli_bullets(c(
-        "i" = "These are not part of the study -- nothing hashes, generates or exports them.",
-        "i" = "To include one, register it with {.code addSqlCohort()} / {.code addCirceCohort()}.",
-        "i" = "If it is builder support material, move it into a subfolder (e.g. {.path sql/src/}).",
-        "i" = "To delete them all, call {.code $cleanupOrphans()}."
-      ))
-
-      return(invisible(orphaned_files))
     },
 
     # Delete files with no row. Returns both the result rows (so
@@ -859,7 +810,7 @@ CohortManifest <- R6::R6Class(
           add = TRUE
         )
       }
-      rel_path <- private$to_manifest_path(staged_path)
+      rel_path <- manifest_path_relative(path = staged_path, project_root = private$.projectRoot)
 
       if (is_dependent) {
         private$validate_parent_cohorts_exist(as.integer(unname(dependent_ids)))
@@ -908,7 +859,7 @@ CohortManifest <- R6::R6Class(
           label = label,
           category = category,
           tags = tags,
-          file_path = private$to_manifest_path(sql_path),
+          file_path = manifest_path_relative(path = sql_path, project_root = private$.projectRoot),
           cohort_type = "custom_derived",
           depends_on = as.integer(unname(dependent_ids)),
           dependency_rule = list(
@@ -936,13 +887,14 @@ CohortManifest <- R6::R6Class(
         new_hash <- manifest_file_hash(staged_path)
         # Compare paths by resolved-absolute form so a pure path-convention
         # difference is not mistaken for a definition change.
-        prev_resolved <- if (!is.na(upsert_target$file_path[1])) {
-          as.character(private$resolve_path(upsert_target$file_path[1]))
+        if (!is.na(upsert_target$file_path[1])) {
+          prev_resolved <- as.character(resolve_stored_path(stored_path = upsert_target$file_path[1], project_root = private$.projectRoot))
         } else {
-          NA_character_
+          prev_resolved <- NA_character_
         }
-        definition_changed <- !manifest_file_hash_matches(upsert_target$hash[1], staged_path) ||
-          !identical(as.character(private$resolve_path(rel_path)), prev_resolved)
+        rel_path_check <- as.character(resolve_stored_path(stored_path = rel_path, project_root = private$.projectRoot))
+
+        definition_changed <- !manifest_file_hash_matches(upsert_target$hash[1], staged_path) || !identical(rel_path_check, prev_resolved)
 
         if (!definition_changed) {
           if (metadata_changed) {
@@ -1018,7 +970,7 @@ CohortManifest <- R6::R6Class(
       # reaching here (the source routes copy it, the derived builders render
       # it), so `file_path` is always inside the study repo and a missing file
       # at this point is a real error.
-      resolved_file <- private$resolve_path(file_path)
+      resolved_file <- resolve_stored_path(stored_path = file_path, project_root = private$.projectRoot)
       if (!file.exists(resolved_file)) {
         cli::cli_abort(c(
           "Cannot register cohort {.val {label}}: file not found.",
@@ -2008,7 +1960,7 @@ CohortManifest <- R6::R6Class(
         # re-run under the *old* label (#121). Lockstep with
         # ConceptSetManifest$addAtlasConceptSet().
         if (is.na(existing_id)) {
-          prior <- private$find_registered_atlas_registration(atlasId, index = atlasIndex)
+          prior <- private$find_atlas_registration_row(atlasId, index = atlasIndex)
           if (nrow(prior) > 0) {
             existing_id <- as.integer(prior$id[1])
             renamed_from <- as.character(prior$label[1])
@@ -2086,7 +2038,7 @@ CohortManifest <- R6::R6Class(
           # registered JSON, and unchanged definitions leave the file untouched.
           # Resolve the stored path so the copy lands next to the registered
           # file regardless of the caller's working directory.
-          file_path <- private$resolve_path(existing$file_path[1])
+          file_path <- resolve_stored_path(stored_path = existing$file_path[1], project_root = private$.projectRoot)
           tmp_json <- tempfile(fileext = ".json")
           readr::write_lines(cohort_def$expression[1], tmp_json)
           new_hash <- manifest_file_hash(tmp_json)
@@ -2135,7 +2087,7 @@ CohortManifest <- R6::R6Class(
       # Guard: the same ATLAS cohort must not be imported twice under
       # different labels. Only reachable with stopIfExists = TRUE — the rename
       # path above handles the relabel case.
-      dup <- private$find_registered_atlas_registration(atlasId, index = atlasIndex)
+      dup <- private$find_atlas_registration_row(atlasId, index = atlasIndex)
       if (nrow(dup) > 0) {
         cli::cli_abort(c(
           "ATLAS cohort {atlasId} is already registered as cohort {dup$id[1]} ({dup$label[1]}).",
@@ -2179,7 +2131,7 @@ CohortManifest <- R6::R6Class(
         label = label,
         category = category,
         tags = tags,
-        file_path = private$to_manifest_path(json_path),
+        file_path = manifest_path_relative(path = json_path, project_root = private$.projectRoot),
         source_type = "atlas",
         cohort_type = "circe"
       )
@@ -2442,7 +2394,7 @@ CohortManifest <- R6::R6Class(
         label = label,
         category = category,
         tags = tags,
-        file_path = private$to_manifest_path(json_path),
+        file_path = manifest_path_relative(path = json_path, project_root = private$.projectRoot),
         source_type = "capr",
         cohort_type = "circe"
       )
@@ -2517,7 +2469,7 @@ CohortManifest <- R6::R6Class(
       cohort_id <- as.integer(existing$id[1])
       # Resolve the stored path so the copy lands next to the registered file
       # regardless of the caller's working directory.
-      file_path <- private$resolve_path(existing$file_path[1])
+      file_path <- resolve_stored_path(stored_path = existing$file_path[1], project_root = private$.projectRoot)
 
       # Export to a temp file first so a failed write cannot clobber the
       # registered JSON, and unchanged definitions leave the file untouched
@@ -2729,7 +2681,7 @@ CohortManifest <- R6::R6Class(
       )
 
       # Uniqueness is checked on the staged path - the form actually stored.
-      rel_path <- private$to_manifest_path(staged_path)
+      rel_path <- manifest_path_relative(path = staged_path, project_root = private$.projectRoot)
       private$validate_filepath_unique(rel_path)
 
       # Tag the route for provenance
@@ -2887,7 +2839,7 @@ CohortManifest <- R6::R6Class(
         label = label,
         category = category,
         tags = tags,
-        file_path = private$to_manifest_path(sql_path),
+        file_path = manifest_path_relative(path = sql_path, project_root = private$.projectRoot),
         cohort_type = "union",
         depends_on = as.integer(cohortIds),
         dependency_rule = dependency_rule
@@ -3067,7 +3019,7 @@ CohortManifest <- R6::R6Class(
         label = label,
         category = category,
         tags = tags,
-        file_path = private$to_manifest_path(sql_path),
+        file_path = manifest_path_relative(path = sql_path, project_root = private$.projectRoot),
         cohort_type = "subset",
         depends_on = as.integer(parent_ids),
         dependency_rule = dependency_rule
@@ -3227,7 +3179,7 @@ CohortManifest <- R6::R6Class(
         label = label,
         category = category,
         tags = tags,
-        file_path = private$to_manifest_path(sql_path),
+        file_path = manifest_path_relative(path = sql_path, project_root = private$.projectRoot),
         cohort_type = "complement",
         depends_on = parent_ids,
         dependency_rule = dependency_rule
@@ -3362,7 +3314,7 @@ CohortManifest <- R6::R6Class(
         label = label,
         category = category,
         tags = tags,
-        file_path = private$to_manifest_path(sql_path),
+        file_path = manifest_path_relative(path = sql_path, project_root = private$.projectRoot),
         cohort_type = "composite",
         depends_on = as.integer(criteriaCohortIds),
         dependency_rule = dependency_rule
@@ -3493,7 +3445,7 @@ CohortManifest <- R6::R6Class(
         label           = label,
         category        = category,
         tags            = tags,
-        file_path       = private$to_manifest_path(sql_path),
+        file_path       = manifest_path_relative(path = sql_path, project_root = private$.projectRoot),
         cohort_type     = "subset",
         depends_on      = as.integer(baseCohortId),
         dependency_rule = dependency_rule
@@ -3660,7 +3612,7 @@ CohortManifest <- R6::R6Class(
           label           = cohort_label,
           category        = category,
           tags            = tags,
-          file_path       = private$to_manifest_path(sql_path),
+          file_path       = manifest_path_relative(path = sql_path, project_root = private$.projectRoot),
           cohort_type     = "subset",
           depends_on      = as.integer(baseCohortId),
           dependency_rule = dependency_rule
@@ -4733,7 +4685,7 @@ CohortManifest <- R6::R6Class(
         # Overwrite the registered JSON in place. Resolve the stored path so the
         # write lands on the registered file regardless of the caller's working
         # directory or which path convention the row uses.
-        json_path <- private$resolve_path(existing_path)
+        json_path <-resolve_stored_path(stored_path = existing_path, project_root = private$.projectRoot)
         if (!dir.exists(dirname(json_path))) {
           dir.create(dirname(json_path), recursive = TRUE)
         }
@@ -5373,7 +5325,7 @@ CohortManifest <- R6::R6Class(
       if (nrow(db_records) > 0) {
         db_resolved <- purrr::map_chr(
           db_records$file_path,
-          ~ as.character(private$resolve_path(.x))
+          ~ as.character(resolve_stored_path(stored_path = .x, project_root = private$.projectRoot))  
         )
       } else {
         db_resolved <- character(0)
@@ -5457,7 +5409,7 @@ CohortManifest <- R6::R6Class(
           removal <- private$remove_orphan_files(orphaned_files)
           result_rows <- c(result_rows, removal$rows)
         } else {
-          private$report_orphan_files(orphaned_files)
+          report_orphan_files(orphaned_files, kind = "cohort", project_root = private$.projectRoot)
         }
       }
 
@@ -6072,7 +6024,7 @@ CohortManifest <- R6::R6Class(
       # Add file_exists column (resolve stored paths before checking disk)
       db_records$file_exists <- sapply(
         db_records$file_path,
-        function(p) file.exists(private$resolve_path(p))
+        function(p) file.exists(resolve_stored_path(stored_path = p, project_root = private$.projectRoot))
       )
       
       # Convert to tibble and select columns
@@ -6231,7 +6183,11 @@ CohortManifest <- R6::R6Class(
         del_label <- del_row$label[1]
         file_path <- del_row$file_path[1]
         has_path <- !is.na(file_path) && nchar(trimws(file_path)) > 0
-        resolved_path <- if (has_path) private$resolve_path(file_path) else NA_character_
+        if (has_path) {
+          resolved_path  <- resolve_stored_path(stored_path = file_path, project_root = private$.projectRoot)
+        } else {
+          resolved_path  <- NA_character_
+        }
 
         # Delete file from disk if it exists and path is not empty
         if (has_path && file.exists(resolved_path)) {
@@ -6478,7 +6434,7 @@ CohortManifest <- R6::R6Class(
         label = label,
         category = category,
         tags = tags,
-        file_path = private$to_manifest_path(sql_path),
+        file_path = manifest_path_relative(path = sql_path, project_root = private$.projectRoot),
         cohort_type = "oprior",
         depends_on = as.integer(c(outcomeCohortId, targetCohortId)),
         dependency_rule = dependency_rule
@@ -6648,7 +6604,7 @@ CohortManifest <- R6::R6Class(
         label = label,
         category = category,
         tags = tags,
-        file_path = private$to_manifest_path(sql_path),
+        file_path = manifest_path_relative(path = sql_path, project_root = private$.projectRoot),
         cohort_type = "tprior",
         depends_on = as.integer(c(targetCohortId, outcomeCohortId)),
         dependency_rule = dependency_rule
@@ -6797,7 +6753,7 @@ CohortManifest <- R6::R6Class(
         label = label,
         category = category,
         tags = tags,
-        file_path = private$to_manifest_path(sql_path),
+        file_path = manifest_path_relative(path = sql_path, project_root = private$.projectRoot),
         cohort_type = "censor",
         depends_on = as.integer(c(targetCohortId, censorCohortId)),
         dependency_rule = dependency_rule

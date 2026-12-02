@@ -65,21 +65,19 @@ ConceptSetManifest <- R6::R6Class(
       manifest_create_table(conn, "concept_set_manifest")
       manifest_migrate_schema(conn, "concept_set_manifest")
 
-      # Create unique indexes scoped to registered records. Concept sets have
-      # no stale tier, so registered means 'active' alone.
+      # Create unique indexes scoped to registered records. Do for file_path
+      # and label; the statuses come from manifest_registered_statuses().
       manifest_ensure_index(
         conn = conn,
         table = "concept_set_manifest",
         indexName = "idx_label_active",
-        column = "label",
-        statuses = c("active")
+        column = "label"
       )
       manifest_ensure_index(
         conn = conn,
         table = "concept_set_manifest",
         indexName = "idx_filepath_active",
-        column = "file_path",
-        statuses = c("active")
+        column = "file_path"
       )
     },
 
@@ -101,7 +99,7 @@ ConceptSetManifest <- R6::R6Class(
 
       for (i in seq_len(nrow(db_records))) {
         rec <- db_records[i, ]
-        file_path <- private$resolve_file_path(rec$file_path)
+        file_path <- resolve_stored_path(stored_path = rec$file_path, project_root = private$.projectRoot)
 
         if (!file.exists(file_path)) {
           cli::cli_alert_warning("Concept set file missing, skipping: {rec$label} ({rec$file_path})")
@@ -146,36 +144,12 @@ ConceptSetManifest <- R6::R6Class(
 
       registered <- vapply(
         rows$file_path,
-        function(p) as.character(private$resolve_file_path(p)),
+        function(p) as.character(resolve_stored_path(stored_path = p, project_root = private$.projectRoot)),
         character(1)
       )
 
       orphans <- on_disk[!(on_disk %in% registered)]
       return(orphans)
-    },
-
-    # Report files with no row, naming all three remedies.
-    report_orphan_files = function(orphaned_files) {
-      cli::cli_alert_warning(
-        "{length(orphaned_files)} unregistered file(s) in {.path inputs/conceptSets/json/}:"
-      )
-
-      for (f in utils::head(orphaned_files, 5)) {
-        cli::cli_bullets(c("!" = "{fs::path_rel(f, start = private$.projectRoot)}"))
-      }
-
-      if (length(orphaned_files) > 5) {
-        cli::cli_bullets(c("!" = "... and {length(orphaned_files) - 5} more"))
-      }
-
-      cli::cli_bullets(c(
-        "i" = "These are not part of the study -- nothing hashes or exports them.",
-        "i" = "To include one, register it with {.code addConceptSetFile()}.",
-        "i" = "If it is builder support material, move it into a subfolder.",
-        "i" = "To delete them all, call {.code $cleanupOrphans()}."
-      ))
-
-      return(invisible(orphaned_files))
     },
 
     # Delete files with no row, returning result rows and the paths actually
@@ -238,7 +212,7 @@ ConceptSetManifest <- R6::R6Class(
     # the table and re-parses every row's tags. An index passed in is a
     # snapshot: it does not see rows inserted after it was built, which is why
     # importAtlasConceptSets() rejects a load file with a duplicate atlasId.
-    find_active_atlas_registration = function(atlasId, index = NULL) {
+    find_atlas_registration_row = function(atlasId, index = NULL) {
       if (is.null(index)) {
         index <- private$build_atlas_index()
       }
@@ -250,16 +224,13 @@ ConceptSetManifest <- R6::R6Class(
     # Match a value against one of the two columns this manifest keeps unique,
     # returning the id of the registered row holding it or NA if none does.
     #
-    # The mechanics live in find_registered_id_by(); CohortManifest carries the
-    # identical method over c("active", "stale"), its stale rows being
-    # registered too. Concept sets have no stale tier, so registered means
-    # 'active' alone — which is why the statuses are the only thing the two
-    # methods disagree about.
+    # The mechanics live in find_registered_id_by(), which derives the
+    # registered statuses from the table name, so CohortManifest carries the
+    # same method with only its own table substituted.
     find_registered_id = function(item, value) {
       existing_id <- find_registered_id_by(
         dbPath = private$.dbPath,
         table = "concept_set_manifest",
-        statuses = "active",
         item = item,
         value = value
       )
@@ -302,7 +273,7 @@ ConceptSetManifest <- R6::R6Class(
       # silently produce the label sentinel or the wrong hash. Every add*()
       # method stages the JSON under inputs/conceptSets/ before reaching here,
       # so a missing file at this point is a real error.
-      resolved_file <- private$resolve_file_path(file_path)
+      resolved_file <- resolve_stored_path(stored_path = file_path, project_root = private$.projectRoot)
       if (!file.exists(resolved_file)) {
         cli::cli_abort(c(
           "Cannot register concept set {.val {label}}: file not found.",
@@ -320,7 +291,7 @@ ConceptSetManifest <- R6::R6Class(
 
       # Store the path relative to the study repository root so the manifest
       # loads correctly regardless of who registered the file or from where.
-      rel_path <- private$to_manifest_path(file_path)
+      rel_path <- manifest_path_relative(path = file_path, project_root = private$.projectRoot)
 
       conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
@@ -364,13 +335,6 @@ ConceptSetManifest <- R6::R6Class(
       }
     },
 
-    # Express a path relative to the study repository root, the form stored in
-    # the file_path column for newly registered files.
-    to_manifest_path = function(path) {
-      man_path <- manifest_path_relative(path, private$.projectRoot)
-      return(man_path)
-    },
-
     # Resolve where a concept set definition belongs, and verify no other
     # registered row already owns that path. Mirrors
     # CohortManifest$destination_for(); concept sets are JSON only, so there is
@@ -380,7 +344,6 @@ ConceptSetManifest <- R6::R6Class(
       destination <- manifest_resolve_destination(
         dbPath = private$.dbPath,
         table = "concept_set_manifest",
-        statuses = "active",
         label = label,
         dir = fs::path(private$.manifestDir, "json"),
         ext = "json",
@@ -390,19 +353,6 @@ ConceptSetManifest <- R6::R6Class(
       )
 
       return(destination)
-    },
-
-    # Resolve a stored file_path to an absolute path on disk. See
-    # resolve_stored_path() in manifest_helpers.R. Pure string composition
-    # against the repo root -- stored paths are single-convention as of the v1
-    # migration, so resolution no longer probes the disk. Path resolution never
-    # touches file contents, so it never affects a content hash.
-    resolve_file_path = function(stored_path) {
-      resolved_path <- resolve_stored_path(
-        stored_path = stored_path,
-        project_root = private$.projectRoot
-      )
-      return(resolved_path)
     },
 
     # Validate that execution settings have been set
@@ -1013,7 +963,8 @@ ConceptSetManifest <- R6::R6Class(
       # relative one: it relativizes what it is given, and relativizing an
       # already-relative path resolves it against the working directory instead
       # of the repo root.
-      private$validate_filepath_unique(private$to_manifest_path(staged_path))
+      rel_path <- manifest_path_relative(path = staged_path, project_root = private$.projectRoot)
+      private$validate_filepath_unique(rel_path)
 
       cs_id <- private$insert_concept_set(
         label = label,
@@ -1090,7 +1041,7 @@ ConceptSetManifest <- R6::R6Class(
       # the caller to re-run under the *old* label (#121).
       renamed_from <- NA_character_
       if (is.na(existing_id) && !stopIfExists) {
-        prior <- private$find_active_atlas_registration(atlasId, index = atlasIndex)
+        prior <- private$find_atlas_registration_row(atlasId, index = atlasIndex)
         if (nrow(prior) > 0) {
           existing_id <- as.integer(prior$id[1])
           renamed_from <- as.character(prior$label[1])
@@ -1161,7 +1112,7 @@ ConceptSetManifest <- R6::R6Class(
         # registered JSON, and unchanged definitions leave the file untouched.
         # Resolve the stored path so the copy lands next to the registered file
         # regardless of the caller's working directory.
-        file_path <- private$resolve_file_path(existing$file_path[1])
+        file_path <- resolve_stored_path(stored_path = existing$file_path[1], project_root = private$.projectRoot)
         tmp_json <- tempfile(fileext = ".json")
         readr::write_lines(cs_def$expression[1], tmp_json)
         new_hash <- manifest_file_hash(tmp_json)
@@ -1202,7 +1153,7 @@ ConceptSetManifest <- R6::R6Class(
       # Guard: the same ATLAS concept set must not be imported twice under
       # different labels. Only reachable with stopIfExists = TRUE — the rename
       # path above handles the relabel case.
-      dup <- private$find_active_atlas_registration(atlasId, index = atlasIndex)
+      dup <- private$find_atlas_registration_row(atlasId, index = atlasIndex)
       if (nrow(dup) > 0) {
         cli::cli_abort(c(
           "ATLAS concept set {atlasId} is already registered as concept set {dup$id[1]} ({dup$label[1]}).",
@@ -1400,7 +1351,7 @@ ConceptSetManifest <- R6::R6Class(
       cs_id <- as.integer(existing$id[1])
       # Resolve the stored path so the copy lands next to the registered file
       # regardless of the caller's working directory.
-      file_path <- private$resolve_file_path(existing$file_path[1])
+      file_path <- resolve_stored_path(stored_path = existing$file_path[1], project_root = private$.projectRoot)
 
       # Export to a temp file first so a failed write cannot clobber the
       # registered JSON, and unchanged definitions leave the file untouched
@@ -2072,7 +2023,10 @@ ConceptSetManifest <- R6::R6Class(
       }
       
       # Add file_exists column (resolve stored paths before checking disk)
-      db_records$file_exists <- sapply(db_records$file_path, function(p) file.exists(private$resolve_file_path(p)))
+      db_records$file_exists <- sapply(
+        db_records$file_path,
+        function(p) file.exists(resolve_stored_path(stored_path = p, project_root = private$.projectRoot))
+      )
       
       # Convert to tibble and select columns
       result <- tibble::tibble(
@@ -2143,7 +2097,11 @@ ConceptSetManifest <- R6::R6Class(
       label     <- cs_row$label[1]
       file_path <- cs_row$file_path[1]
       has_path  <- !is.na(file_path) && nchar(trimws(file_path)) > 0
-      resolved_path <- if (has_path) private$resolve_file_path(file_path) else NA_character_
+      if (has_path) {
+        resolved_path <- resolve_stored_path(stored_path = file_path, project_root = private$.projectRoot)
+      } else {
+        resolved_path <- NA_character_
+      }
 
 
       # Request confirmation if not already confirmed
@@ -2940,7 +2898,7 @@ ConceptSetManifest <- R6::R6Class(
         # Overwrite the registered JSON in place. Resolve the stored path so the
         # write lands on the registered file regardless of the caller's working
         # directory or which path convention the row uses.
-        json_path <- private$resolve_file_path(existing_path)
+        json_path <- resolve_stored_path(stored_path = existing_path, project_root = private$.projectRoot)
         if (!dir.exists(dirname(json_path))) {
           dir.create(dirname(json_path), recursive = TRUE)
         }
@@ -3105,7 +3063,7 @@ ConceptSetManifest <- R6::R6Class(
       if (nrow(db_records) > 0) {
         db_resolved <- purrr::map_chr(
           db_records$file_path,
-          ~ as.character(private$resolve_file_path(.x))
+          ~ as.character(resolve_stored_path(stored_path = .x, project_root = private$.projectRoot))
         )
       } else {
         db_resolved <- character(0)
@@ -3176,7 +3134,7 @@ ConceptSetManifest <- R6::R6Class(
           removal <- private$remove_orphan_files(orphaned_files)
           result_rows <- c(result_rows, removal$rows)
         } else {
-          private$report_orphan_files(orphaned_files)
+          report_orphan_files(orphaned_files, kind = "concept_set", project_root = private$.projectRoot)
         }
       }
 

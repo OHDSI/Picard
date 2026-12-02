@@ -100,7 +100,9 @@ manifest_resolve_legacy_path <- function(stored_path, project_root, manifest_dir
 #
 # The project root is derived from the connection rather than passed in, so the
 # migration matches the `migration(conn)` contract the runner expects.
-manifest_migrate_paths_to_root_relative <- function(conn, table_name, statuses) {
+manifest_migrate_paths_to_root_relative <- function(conn, table_name) {
+  statuses <- manifest_registered_statuses(table_name)
+
   db_path <- DBI::dbGetInfo(conn)$dbname
   if (is.null(db_path) || !nzchar(db_path) || !fs::file_exists(db_path)) {
     return(invisible(0L))
@@ -162,8 +164,7 @@ manifest_migration_registry <- list(
     "1" = function(conn) {
       manifest_migrate_paths_to_root_relative(
         conn,
-        table_name = "concept_set_manifest",
-        statuses = "active"
+        table_name = "concept_set_manifest"
       )
     }
   ),
@@ -171,8 +172,7 @@ manifest_migration_registry <- list(
     "1" = function(conn) {
       manifest_migrate_paths_to_root_relative(
         conn,
-        table_name = "cohort_manifest",
-        statuses = c("active", "stale")
+        table_name = "cohort_manifest"
       )
     }
   )

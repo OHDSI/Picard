@@ -79,8 +79,35 @@ list(path = dest, action = action)           # implicit return
 
 `ll` is the house name for a returned list (see `shouldRerunTask()`,
 `sourceInputBuilderScripts()`); use a descriptive name for anything else (`prefix`,
-`outputFolder`, `folders`). Early returns follow the same shape. Reserve `invisible()`
-for functions called for their side effect — if callers use the value, return it plainly.
+`outputFolder`, `folders`). Early returns follow the same shape.
+
+**Invisible returns.** Per the tidyverse design guide,
+[*Side-effect functions should return invisibly*](https://design.tidyverse.org/out-invisible.html):
+a function called primarily for its side effect still returns a **useful** value, just
+invisibly, so it can sit mid-pipeline without interrupting the data flowing through.
+Invisible does not mean unusable — it only suppresses auto-printing at the console.
+
+- **Return something useful, not `NULL`.** `invisible(NULL)` discards what a caller may
+  want. Prefer what the function actually produced: the path it wrote, the ids it
+  changed, the rows it merged.
+- **No obvious output? Return the first argument.** That is what makes a side-effect
+  call pipe-safe — `readr::write_csv()` invisibly returns its data frame,
+  `purrr::walk()` its input.
+- **An R6 method called for its side effect returns `invisible(self)`** so calls chain.
+  That is the first-argument rule applied to a class.
+- **Modifying global state? Invisibly return the previous value**, so a caller can
+  restore it — the contract `options()` and `par()` follow.
+- Return **visibly** when inspecting the value is the point of the call: a query, a
+  getter, a predicate, a report.
+
+Much existing code still ends in `invisible(NULL)`. That is debt, not a pattern to copy —
+give new functions a useful invisible return.
+
+This is orthogonal to the exit rule above. `return()` controls *when the function exits*;
+`invisible()` controls *whether the value auto-prints*. The two compose: a side-effect
+function exits via `return(invisible(x))`. `invisible(x)` on its own does not exit — it
+evaluates and is discarded unless it is the last expression — so it cannot serve an early
+return.
 
 **`if` / `else` blocks.** Always braced, never on one line, and assignments happen
 *inside* the block rather than via an inline `if`/`else` expression. Standard spacing:

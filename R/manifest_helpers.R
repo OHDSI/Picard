@@ -192,6 +192,38 @@ assert_manifest_db <- function(dbPath,
   invisible(TRUE)
 }
 
+# The statuses that count as *registered* for a manifest table: the rows that
+# own their label and file path, and that the manifest treats as live members of
+# the study.
+#
+# This is the one real behavioural difference between the two manifests, so it
+# lives in exactly one place rather than being passed in at every call site.
+# Cohorts include 'stale' rows -- a stale cohort's definition is still current,
+# only its DBMS generation is outdated, so it is pending regeneration rather
+# than gone, and it keeps its label and path until deleted. Concept sets have no
+# stale tier (nothing is generated into the CDM for them, so there is nothing to
+# go stale against; a changed concept set is picked up by shouldRerunTask() via
+# the manifest hash), so for them registered means 'active' alone.
+#
+# Every helper that needs the distinction derives it from its `table` argument.
+# Adding a status here changes the scope of the unique indexes, the uniqueness
+# validators, destination resolution AND the v0 -> v1 path migration at once --
+# check `manifest_migration_registry` in manifest_legacy.R before doing so.
+#
+# @param table Character(1). The manifest table name.
+# @return Character. The statuses that count as registered for that table.
+manifest_registered_statuses <- function(table) {
+  checkmate::assert_choice(table, c("cohort_manifest", "concept_set_manifest"))
+
+  statuses <- switch(
+    table,
+    cohort_manifest = c("active", "stale"),
+    concept_set_manifest = "active"
+  )
+
+  return(statuses)
+}
+
 # Create, or correct, the unique partial index that keeps a manifest column
 # unique among its registered rows.
 #
@@ -223,14 +255,12 @@ assert_manifest_db <- function(dbPath,
 # @param table Character(1). The manifest table name.
 # @param indexName Character(1). The index to create or correct.
 # @param column Character(1). The column the index covers.
-# @param statuses Character. The statuses that count as registered.
 # @return Invisibly `TRUE` when the wanted index is in place, `FALSE` when it
 #   could not be created.
-manifest_ensure_index <- function(conn, table, indexName, column, statuses) {
-  checkmate::assert_string(table, min.chars = 1)
+manifest_ensure_index <- function(conn, table, indexName, column) {
   checkmate::assert_string(indexName, min.chars = 1)
   checkmate::assert_string(column, min.chars = 1)
-  checkmate::assert_character(statuses, min.len = 1, any.missing = FALSE)
+  statuses <- manifest_registered_statuses(table)
 
   quoted <- glue::glue_collapse(glue::glue("'{statuses}'"), sep = ", ")
   wanted <- as.character(glue::glue(
@@ -277,6 +307,66 @@ manifest_ensure_index <- function(conn, table, indexName, column, statuses) {
   return(invisible(created))
 }
 
+# Report files sitting in a manifest's definition folders with no row behind
+# them, naming all the remedies. Which one applies depends on what the file
+# actually is, and only the analyst knows that: it may be a definition they
+# meant to register, builder support material that belongs in a subfolder, or
+# genuine leftover.
+#
+# Shared by both manifests. `kind` selects the wording that genuinely differs --
+# which folders are searched, and the add*() method that registers one.
+#
+# @param orphaned_files Character. Absolute paths with no manifest row.
+# @param kind Character(1). Which manifest is reporting.
+# @param project_root Character(1). Study repository root, used to show each
+#   path relative to it rather than as an absolute temp-dir-looking path.
+# @return Invisibly, `orphaned_files`.
+report_orphan_files <- function(orphaned_files,
+                                kind = c("cohort", "concept_set"),
+                                project_root) {
+  kind <- match.arg(kind)
+  checkmate::assert_character(orphaned_files, any.missing = FALSE)
+  checkmate::assert_string(project_root, min.chars = 1)
+
+  # The headline carries cli markup, which cli only processes in a literal format
+  # string -- interpolating it from a variable prints it verbatim -- so each
+  # branch emits its own. Everything below here is shared.
+  if (identical(kind, "cohort")) {
+    cli::cli_alert_warning(
+      "{length(orphaned_files)} unregistered file(s) in the manifest's definition folders:"
+    )
+    remedies <- c(
+      "i" = "These are not part of the study -- nothing hashes, generates or exports them.",
+      "i" = "To include one, register it with {.code addSqlCohort()} / {.code addCirceCohort()}.",
+      "i" = "If it is builder support material, move it into a subfolder (e.g. {.path sql/src/}).",
+      "i" = "To delete them all, call {.code $cleanupOrphans()}."
+    )
+  } else {
+    cli::cli_alert_warning(
+      "{length(orphaned_files)} unregistered file(s) in {.path inputs/conceptSets/json/}:"
+    )
+    remedies <- c(
+      "i" = "These are not part of the study -- nothing hashes or exports them.",
+      "i" = "To include one, register it with {.code addConceptSetFile()}.",
+      "i" = "If it is builder support material, move it into a subfolder.",
+      "i" = "To delete them all, call {.code $cleanupOrphans()}."
+    )
+  }
+
+  for (f in utils::head(orphaned_files, 5)) {
+    cli::cli_bullets(c("!" = "{fs::path_rel(f, start = project_root)}"))
+  }
+
+  if (length(orphaned_files) > 5) {
+    cli::cli_bullets(c("!" = "... and {length(orphaned_files) - 5} more"))
+  }
+
+  cli::cli_bullets(remedies)
+
+  return(invisible(orphaned_files))
+}
+
+
 # Look up the registered row holding a given value in one of the two columns a
 # manifest keeps unique: `label` or `file_path`.
 #
@@ -307,7 +397,6 @@ manifest_ensure_index <- function(conn, table, indexName, column, statuses) {
 # @param dbPath Character. Path to the manifest sqlite. Ignored when `conn` is
 #   supplied.
 # @param table Character(1). The manifest table name.
-# @param statuses Character. The statuses that count as registered.
 # @param item Character(1). Which unique column to match on.
 # @param value The value to look for. Coerced to character, so an `fs_path`
 #   binds as the text actually stored.
@@ -317,13 +406,11 @@ manifest_ensure_index <- function(conn, table, indexName, column, statuses) {
 #   registered row holds this value.
 find_registered_id_by <- function(dbPath,
                                   table,
-                                  statuses,
                                   item = c("label", "file_path"),
                                   value,
                                   conn = NULL) {
   item <- match.arg(item)
-  checkmate::assert_string(table, min.chars = 1, pattern = "^[a-z_]+$")
-  checkmate::assert_character(statuses, min.len = 1, any.missing = FALSE, pattern = "^[a-z_]+$")
+  statuses <- manifest_registered_statuses(table)
 
   value <- as.character(value)
   checkmate::assert_string(value, min.chars = 1)
@@ -395,7 +482,6 @@ manifest_label_to_filename <- function(label) {
 #
 # @param dbPath Character(1). Path to the manifest SQLite file.
 # @param table Character(1). Manifest table name.
-# @param statuses Character. Row statuses that count as registered.
 # @param label Character(1). The label being registered.
 # @param dir Character(1). Directory the file belongs in (e.g. `<root>/inputs/cohorts/sql`).
 # @param ext Character(1). File extension, without the dot.
@@ -408,7 +494,6 @@ manifest_label_to_filename <- function(label) {
 #   `"write"`.
 manifest_resolve_destination <- function(dbPath,
                                          table,
-                                         statuses,
                                          label,
                                          dir,
                                          ext,
@@ -416,8 +501,7 @@ manifest_resolve_destination <- function(dbPath,
                                          existingId = NA_integer_,
                                          sourcePath = NULL) {
   checkmate::assert_string(dbPath, min.chars = 1)
-  checkmate::assert_string(table, min.chars = 1)
-  checkmate::assert_character(statuses, min.len = 1, any.missing = FALSE)
+  statuses <- manifest_registered_statuses(table)
   checkmate::assert_string(label, min.chars = 1)
   checkmate::assert_string(dir, min.chars = 1)
   checkmate::assert_string(ext, min.chars = 1)
@@ -2172,7 +2256,7 @@ cascade_stale_downstream <- function(dbPath, cohort_ids, conn = NULL) {
     on.exit(DBI::dbDisconnect(conn))
   }
 
-  visited <- findTransitiveDependents(dbPath, cohort_ids, conn = conn)
+  visited <- find_transitive_dependents(dbPath, cohort_ids, conn = conn)
 
   if (length(visited) == 0) {
     return(invisible(integer(0)))

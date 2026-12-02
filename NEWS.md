@@ -185,11 +185,11 @@
 
 ## Bug Fixes
 
-- Internal helper `cascadeStaleDownstream()` is renamed
-  `cascade_stale_downstream()`, and `CohortManifest`'s private wrapper of the same
-  name is gone — its call sites use the helper directly. The function was never
-  exported, so no study code can be calling it; snake_case is the package's
-  convention for internal helpers.
+- Internal helpers `cascadeStaleDownstream()` and `findTransitiveDependents()` are
+  renamed `cascade_stale_downstream()` and `find_transitive_dependents()`, and
+  `CohortManifest`'s private wrappers of the same names are gone — their call sites
+  use the helpers directly. Neither was exported, so no study code can be calling
+  them; snake_case is the package's convention for internal helpers.
 - **`initConceptSetManifest()` and `loadConceptSetManifest()` work from anywhere
   inside the study repo, not only from its root (#161).** Both now discover the
   repository root with `findStudyProjectRoot()`, rebuild the folder path from it
