@@ -192,6 +192,165 @@ assert_manifest_db <- function(dbPath,
   invisible(TRUE)
 }
 
+# Create, or correct, the unique partial index that keeps a manifest column
+# unique among its registered rows.
+#
+# `CREATE UNIQUE INDEX IF NOT EXISTS` cannot do this job: it is a no-op when an
+# index of that name already exists, whatever predicate that index carries. A
+# manifest written by an older Picard therefore keeps whatever scoping it was
+# created with forever, and the predicate can never be widened or corrected.
+# This drops and recreates instead -- cheap and idempotent, and skipped outright
+# when the existing definition already matches the wanted one.
+#
+# Shared by both manifests, which differ only in which statuses count as
+# registered: cohorts include 'stale' rows (they still own their label and file
+# path until deleted), concept sets have no stale tier and so cover 'active'
+# alone. Both call it through an identically-shaped private
+# `ensure_registered_index()` method.
+#
+# A concept-set manifest created before this was shared carries
+# `WHERE status = 'active'`, which is semantically what `IN ('active')` wants
+# but not textually equal to it, so the first load after upgrading rewrites the
+# two indexes once and matches on every load after that.
+#
+# If recreating would violate uniqueness -- a duplicate already in the table
+# that the old, narrower predicate did not cover -- the old index is restored
+# and the user is warned rather than blocked. The R-level validators
+# (`validate_label_unique()`, `validate_filepath_unique()`) still catch every
+# new duplicate, so a stale index costs the backstop, not the guard.
+#
+# @param conn An open DBI connection to the manifest database.
+# @param table Character(1). The manifest table name.
+# @param indexName Character(1). The index to create or correct.
+# @param column Character(1). The column the index covers.
+# @param statuses Character. The statuses that count as registered.
+# @return Invisibly `TRUE` when the wanted index is in place, `FALSE` when it
+#   could not be created.
+manifest_ensure_index <- function(conn, table, indexName, column, statuses) {
+  checkmate::assert_string(table, min.chars = 1)
+  checkmate::assert_string(indexName, min.chars = 1)
+  checkmate::assert_string(column, min.chars = 1)
+  checkmate::assert_character(statuses, min.len = 1, any.missing = FALSE)
+
+  quoted <- glue::glue_collapse(glue::glue("'{statuses}'"), sep = ", ")
+  wanted <- as.character(glue::glue(
+    "CREATE UNIQUE INDEX {indexName} ON {table}({column}) ",
+    "WHERE status IN ({quoted})"
+  ))
+
+  current <- DBI::dbGetQuery(
+    conn,
+    "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?",
+    list(indexName)
+  )
+
+  had_index <- nrow(current) > 0
+
+  if (had_index) {
+    normalized <- gsub("\\s+", " ", trimws(current$sql[1]))
+    if (identical(normalized, wanted)) {
+      return(invisible(TRUE))
+    }
+    DBI::dbExecute(conn, glue::glue("DROP INDEX IF EXISTS {indexName}"))
+  }
+
+  created <- tryCatch({
+    DBI::dbExecute(conn, wanted)
+    TRUE
+  }, error = function(e) {
+    if (had_index) {
+      cli::cli_alert_warning(
+        "Could not rescope manifest index {indexName} on {table}: {conditionMessage(e)}"
+      )
+    } else {
+      cli::cli_alert_warning(
+        "Could not create manifest index {indexName} on {table}: {conditionMessage(e)}"
+      )
+    }
+    FALSE
+  })
+
+  if (!created && had_index) {
+    try(DBI::dbExecute(conn, current$sql[1]), silent = TRUE)
+  }
+
+  return(invisible(created))
+}
+
+# Look up the registered row holding a given value in one of the two columns a
+# manifest keeps unique: `label` or `file_path`.
+#
+# Both manifests ask this question in the same shape -- open the sqlite, match
+# one column against one value among the statuses that count as registered,
+# take the id -- and both then phrase the answer two ways: as an id for the
+# upsert paths (is this label already taken, and by which row?) and as an abort
+# for the uniqueness validators. Sharing the lookup leaves each class owning
+# only its own wording and its own notion of registered: `c("active", "stale")`
+# for cohorts, whose stale rows still own their label and file path until
+# deleted, and `"active"` alone for concept sets, which have no stale tier.
+#
+# Matching happens in SQL rather than by pulling every row and comparing in R,
+# so registering n files costs n lookups rather than n full scans. For
+# `file_path` that is a raw string comparison, which is sound because stored
+# paths are a single convention as of schema v1; it is also what the unique
+# index itself compares, so the R-level check and the index agree on what counts
+# as a duplicate.
+#
+# The statuses are interpolated as literals while the matched value stays a
+# bound parameter, which is not merely stylistic: SQLite can only use a partial
+# index when it can prove at prepare time that the query's WHERE clause implies
+# the index predicate, and a bound `status IN (?, ?)` defeats that proof. With
+# the statuses inlined both lookups are `SEARCH ... USING INDEX`; with them
+# bound, both degrade to `SCAN`. Statuses are internal constants supplied by the
+# calling class, never user input -- the asserted pattern keeps it that way.
+#
+# @param dbPath Character. Path to the manifest sqlite. Ignored when `conn` is
+#   supplied.
+# @param table Character(1). The manifest table name.
+# @param statuses Character. The statuses that count as registered.
+# @param item Character(1). Which unique column to match on.
+# @param value The value to look for. Coerced to character, so an `fs_path`
+#   binds as the text actually stored.
+# @param conn An optional open connection, to avoid a second connection when
+#   the caller already holds one.
+# @return Integer(1). The lowest matching id, or `NA_integer_` when no
+#   registered row holds this value.
+find_registered_id_by <- function(dbPath,
+                                  table,
+                                  statuses,
+                                  item = c("label", "file_path"),
+                                  value,
+                                  conn = NULL) {
+  item <- match.arg(item)
+  checkmate::assert_string(table, min.chars = 1, pattern = "^[a-z_]+$")
+  checkmate::assert_character(statuses, min.len = 1, any.missing = FALSE, pattern = "^[a-z_]+$")
+
+  value <- as.character(value)
+  checkmate::assert_string(value, min.chars = 1)
+
+  if (is.null(conn)) {
+    assert_manifest_db(dbPath, table = table)
+    conn <- DBI::dbConnect(RSQLite::SQLite(), dbPath)
+    on.exit(DBI::dbDisconnect(conn))
+  }
+
+  quoted <- glue::glue_collapse(glue::glue("'{statuses}'"), sep = ", ")
+  sql <- glue::glue(
+    "SELECT id FROM {table} ",
+    "WHERE {item} = ? AND status IN ({quoted}) ",
+    "ORDER BY id LIMIT 1"
+  )
+
+  found <- DBI::dbGetQuery(conn, sql, list(value))
+
+  if (nrow(found) == 0) {
+    return(NA_integer_)
+  }
+
+  id <- as.integer(found$id[[1]])
+  return(id)
+}
+
 # Turn an analyst-facing label into the filename stem for a definition file
 # registered under that label. snake_case is the package-wide convention for
 # deriving a filename from a human name (makeTaskFile(), makeSrcFile(),

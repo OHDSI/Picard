@@ -65,18 +65,34 @@ ConceptSetManifest <- R6::R6Class(
       manifest_create_table(conn, "concept_set_manifest")
       manifest_migrate_schema(conn, "concept_set_manifest")
 
-      # Create unique indexes scoped to active records
-      DBI::dbExecute(
+      # Create unique indexes scoped to registered records. Concept sets have
+      # no stale tier, so registered means 'active' alone.
+      private$ensure_registered_index(
         conn,
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_label_active
-          ON concept_set_manifest(label) WHERE status = 'active'"
+        indexName = "idx_label_active",
+        column = "label"
+      )
+      private$ensure_registered_index(
+        conn,
+        indexName = "idx_filepath_active",
+        column = "file_path"
+      )
+    },
+
+    # Create (or correct) the unique partial indexes that keep labels and file
+    # paths unique among registered rows. The mechanics live in
+    # manifest_ensure_index(); CohortManifest carries the identical method over
+    # c("active", "stale"), its 'stale' rows being registered too.
+    ensure_registered_index = function(conn, indexName, column) {
+      manifest_ensure_index(
+        conn = conn,
+        table = "concept_set_manifest",
+        indexName = indexName,
+        column = column,
+        statuses = "active"
       )
 
-      DBI::dbExecute(
-        conn,
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_filepath_active
-          ON concept_set_manifest(file_path) WHERE status = 'active'"
-      )
+      return(invisible(NULL))
     },
 
     # Load active concept sets from SQLite into the in-memory manifest list
@@ -243,30 +259,49 @@ ConceptSetManifest <- R6::R6Class(
       return(found)
     },
 
-    # Return the id of the active concept set with this label, or NA if none exists
-    find_active_id_by_label = function(label) {
-      conn <- private$safe_connect()
-      on.exit(DBI::dbDisconnect(conn))
-
-      existing <- DBI::dbGetQuery(
-        conn,
-        "SELECT id FROM concept_set_manifest WHERE label = ? AND status = 'active'",
-        list(label)
+    # Match a value against one of the two columns this manifest keeps unique,
+    # returning the id of the registered row holding it or NA if none does.
+    #
+    # The mechanics live in find_registered_id_by(); CohortManifest carries the
+    # identical method over c("active", "stale"), its stale rows being
+    # registered too. Concept sets have no stale tier, so registered means
+    # 'active' alone — which is why the statuses are the only thing the two
+    # methods disagree about.
+    find_registered_id = function(item, value) {
+      existing_id <- find_registered_id_by(
+        dbPath = private$.dbPath,
+        table = "concept_set_manifest",
+        statuses = "active",
+        item = item,
+        value = value
       )
 
-      if (nrow(existing) == 0) {
-        return(NA_integer_)
-      }
-      as.integer(existing$id[1])
+      return(existing_id)
     },
 
     # Abort if this label is already registered. Lockstep with
     # CohortManifest$validate_label_unique(): both own the "label in use"
     # message so the two classes fail the same way on the same mistake.
     validate_label_unique = function(label) {
-      existing_id <- private$find_active_id_by_label(label)
+      existing_id <- private$find_registered_id(item = "label", value = label)
       if (!is.na(existing_id)) {
         cli::cli_abort("Label '{label}' is already in use by concept set {existing_id}")
+      }
+
+      return(invisible(NULL))
+    },
+
+    # Abort if this file path is already registered. Lockstep with
+    # CohortManifest$validate_filepath_unique(): both own the "path in use"
+    # message so the two classes fail the same way on the same mistake.
+    #
+    # The partial unique index on file_path catches a duplicate too, but a
+    # caller then gets a raw DBI constraint error after rows have been staged,
+    # rather than a cli message naming the row that already owns the path.
+    validate_filepath_unique = function(file_path) {
+      existing_id <- private$find_registered_id(item = "file_path", value = file_path)
+      if (!is.na(existing_id)) {
+        cli::cli_abort("File path '{file_path}' is already registered to concept set {existing_id}")
       }
 
       return(invisible(NULL))
@@ -1016,6 +1051,13 @@ ConceptSetManifest <- R6::R6Class(
         add = TRUE
       )
 
+      # Uniqueness is checked on the staged path - the form actually stored.
+      # insert_concept_set() is handed the absolute staged path rather than this
+      # relative one: it relativizes what it is given, and relativizing an
+      # already-relative path resolves it against the working directory instead
+      # of the repo root.
+      private$validate_filepath_unique(private$to_manifest_path(staged_path))
+
       cs_id <- private$insert_concept_set(
         label = label,
         category = category,
@@ -1081,7 +1123,7 @@ ConceptSetManifest <- R6::R6Class(
       tags$atlasId <- as.integer(atlasId)
 
       # The label is the manifest's identity, so it is the primary lookup.
-      existing_id <- private$find_active_id_by_label(label)
+      existing_id <- private$find_registered_id(item = "label", value = label)
 
       # Rename: the label moved, but this ATLAS concept set is already
       # registered. Only consulted on the ATLAS route and only once the caller
@@ -1283,7 +1325,7 @@ ConceptSetManifest <- R6::R6Class(
       checkmate::assert_list(tags, names = "named")
       checkmate::assert_flag(stopIfExists)
 
-      existing_id <- private$find_active_id_by_label(label)
+      existing_id <- private$find_registered_id(item = "label", value = label)
       if (!is.na(existing_id)) {
         if (stopIfExists) {
           cli::cli_abort("Label '{label}' is already in use by concept set {existing_id}")
@@ -1535,7 +1577,7 @@ ConceptSetManifest <- R6::R6Class(
 
       # Fail fast on label collisions too, before any row is imported
       colliding <- new_concept_sets$label[
-        vapply(new_concept_sets$label, function(l) !is.na(private$find_active_id_by_label(l)), logical(1))
+        vapply(new_concept_sets$label, function(l) !is.na(private$find_registered_id(item = "label", value = l)), logical(1))
       ]
       if (length(colliding) > 0) {
         cli::cli_abort(c(

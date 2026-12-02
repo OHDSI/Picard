@@ -134,3 +134,137 @@ testthat::test_that("a manifest stamped with a future version is not modified", 
     paste0("only supports version ", manifest_schema_current_version("concept_set_manifest"))
   )
 })
+manifest_legacy_test_indexes <- function(db_path) {
+  conn <- DBI::dbConnect(RSQLite::SQLite(), db_path)
+  on.exit(DBI::dbDisconnect(conn))
+
+  indexes <- DBI::dbGetQuery(
+    conn,
+    "SELECT name, sql FROM sqlite_master
+     WHERE type = 'index' AND name IN ('idx_label_active', 'idx_filepath_active')
+     ORDER BY name"
+  )
+
+  sql <- gsub("\\s+", " ", trimws(indexes$sql))
+  names(sql) <- indexes$name
+  return(sql)
+}
+
+testthat::test_that("both manifests scope their unique indexes to registered statuses", {
+  root <- withr::local_tempdir()
+  db_paths <- c(
+    cohort_manifest = fs::path(root, "inputs", "cohorts", "cohortManifest.sqlite"),
+    concept_set_manifest = fs::path(root, "inputs", "conceptSets", "conceptSetManifest.sqlite")
+  )
+
+  # Cohorts cover 'stale' rows -- they still own their label and file path
+  # until deleted. Concept sets have no stale tier, so 'active' alone.
+  expected <- list(
+    cohort_manifest = "IN ('active', 'stale')",
+    concept_set_manifest = "IN ('active')"
+  )
+
+  for (table_name in names(db_paths)) {
+    manifest_legacy_test_open(table_name, db_paths[[table_name]], root)
+    sql <- manifest_legacy_test_indexes(db_paths[[table_name]])
+
+    testthat::expect_equal(
+      names(sql),
+      c("idx_filepath_active", "idx_label_active"),
+      info = table_name
+    )
+    testthat::expect_equal(
+      unname(sql[["idx_label_active"]]),
+      paste0(
+        "CREATE UNIQUE INDEX idx_label_active ON ", table_name,
+        "(label) WHERE status ", expected[[table_name]]
+      )
+    )
+    testthat::expect_equal(
+      unname(sql[["idx_filepath_active"]]),
+      paste0(
+        "CREATE UNIQUE INDEX idx_filepath_active ON ", table_name,
+        "(file_path) WHERE status ", expected[[table_name]]
+      )
+    )
+  }
+})
+
+testthat::test_that("an index scoped by an older manifest is rescoped on load", {
+  root <- withr::local_tempdir()
+  db_path <- fs::path(root, "inputs", "cohorts", "cohortManifest.sqlite")
+  fs::dir_create(fs::path_dir(db_path))
+
+  # CREATE UNIQUE INDEX IF NOT EXISTS is a no-op against an existing index of
+  # that name, whatever its predicate, so a manifest written by an older Picard
+  # could never widen past 'active' on its own.
+  conn <- DBI::dbConnect(RSQLite::SQLite(), db_path)
+  manifest_create_table(conn, "cohort_manifest")
+  DBI::dbExecute(
+    conn,
+    "CREATE UNIQUE INDEX idx_label_active ON cohort_manifest(label) WHERE status = 'active'"
+  )
+  DBI::dbDisconnect(conn)
+
+  manifest_legacy_test_open("cohort_manifest", db_path, root)
+  sql <- manifest_legacy_test_indexes(db_path)
+
+  testthat::expect_equal(
+    unname(sql[["idx_label_active"]]),
+    "CREATE UNIQUE INDEX idx_label_active ON cohort_manifest(label) WHERE status IN ('active', 'stale')"
+  )
+  # The missing index is backfilled in the same pass
+  testthat::expect_true("idx_filepath_active" %in% names(sql))
+})
+
+testthat::test_that("rescoping is skipped when the indexes already match", {
+  root <- withr::local_tempdir()
+  db_path <- fs::path(root, "inputs", "conceptSets", "conceptSetManifest.sqlite")
+  manifest_legacy_test_open("concept_set_manifest", db_path, root)
+
+  # Re-creating the indexes would rewrite the SQLite pages, which surfaces as an
+  # uncommitted manifest change in the study repo on every load. Same concern
+  # manifestValueUnchanged() guards for metadata writes.
+  before <- unname(tools::md5sum(db_path))
+  manifest_legacy_test_open("concept_set_manifest", db_path, root)
+  after <- unname(tools::md5sum(db_path))
+
+  testthat::expect_identical(before, after)
+})
+
+testthat::test_that("a pre-existing duplicate keeps the narrower index rather than losing it", {
+  root <- withr::local_tempdir()
+  db_path <- fs::path(root, "inputs", "cohorts", "cohortManifest.sqlite")
+  fs::dir_create(fs::path_dir(db_path))
+
+  conn <- DBI::dbConnect(RSQLite::SQLite(), db_path)
+  manifest_create_table(conn, "cohort_manifest")
+  DBI::dbExecute(
+    conn,
+    "CREATE UNIQUE INDEX idx_label_active ON cohort_manifest(label) WHERE status = 'active'"
+  )
+  for (status in c("active", "stale")) {
+    DBI::dbExecute(
+      conn,
+      "INSERT INTO cohort_manifest
+         (label, category, file_path, hash, source_type, cohort_type, status)
+       VALUES ('dup', 'x', ?, 'h', 'sql', 'custom', ?)",
+      list(paste0("inputs/cohorts/sql/", status, ".sql"), status)
+    )
+  }
+  DBI::dbDisconnect(conn)
+
+  # cli_alert_warning() signals a message, not a warning condition
+  testthat::expect_message(
+    manifest_legacy_test_open("cohort_manifest", db_path, root),
+    "Could not rescope manifest index idx_label_active"
+  )
+
+  # Widening would have violated uniqueness, so the original index survives --
+  # the R-level validators still reject every new duplicate.
+  sql <- manifest_legacy_test_indexes(db_path)
+  testthat::expect_equal(
+    unname(sql[["idx_label_active"]]),
+    "CREATE UNIQUE INDEX idx_label_active ON cohort_manifest(label) WHERE status = 'active'"
+  )
+})

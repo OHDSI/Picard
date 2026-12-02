@@ -106,47 +106,21 @@ CohortManifest <- R6::R6Class(
       )
     },
 
-    # Create (or widen) a unique partial index covering registered rows.
-    # Recreating is idempotent and cheap; it is skipped when the existing
-    # index already has the wanted definition. If widening would violate
-    # uniqueness (a pre-existing duplicate label/path across active and stale
-    # rows), the old index is restored and the user is warned rather than
-    # blocked — the R-level validators still catch new duplicates.
+    # Create (or correct) the unique partial indexes that keep labels and file
+    # paths unique among registered rows. 'stale' cohorts count as registered:
+    # they still own their label and file path until deleted. The mechanics live
+    # in manifest_ensure_index(); ConceptSetManifest carries the identical
+    # method over 'active' alone, having no stale tier.
     ensure_registered_index = function(conn, indexName, column) {
-      wanted <- paste0(
-        "CREATE UNIQUE INDEX ", indexName,
-        " ON cohort_manifest(", column, ") WHERE status IN ('active', 'stale')"
+      manifest_ensure_index(
+        conn = conn,
+        table = "cohort_manifest",
+        indexName = indexName,
+        column = column,
+        statuses = c("active", "stale")
       )
 
-      current <- DBI::dbGetQuery(
-        conn,
-        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?",
-        list(indexName)
-      )
-
-      if (nrow(current) > 0) {
-        normalized <- gsub("\\s+", " ", trimws(current$sql[1]))
-        if (identical(normalized, wanted)) {
-          return(invisible(NULL))
-        }
-        DBI::dbExecute(conn, paste0("DROP INDEX IF EXISTS ", indexName))
-      }
-
-      created <- tryCatch({
-        DBI::dbExecute(conn, wanted)
-        TRUE
-      }, error = function(e) {
-        cli::cli_alert_warning(
-          "Could not widen manifest index {indexName} to cover stale cohorts: {conditionMessage(e)}"
-        )
-        FALSE
-      })
-
-      if (!created && nrow(current) > 0) {
-        try(DBI::dbExecute(conn, current$sql[1]), silent = TRUE)
-      }
-
-      invisible(NULL)
+      return(invisible(NULL))
     },
 
     # Load manifest entries from SQLite into in-memory list of CohortDef objects
@@ -161,7 +135,8 @@ CohortManifest <- R6::R6Class(
         conn,
         "SELECT id, label, category, tags, file_path, hash, source_type, cohort_type
          FROM cohort_manifest
-         WHERE status IN ('active', 'stale')"
+         WHERE status IN ('active', 'stale')
+         ORDER BY id"
       )
 
       if (nrow(rows) == 0) {
@@ -257,7 +232,7 @@ CohortManifest <- R6::R6Class(
 
     # Validate that a label is unique among registered entries
     validate_label_unique = function(label) {
-      existing_id <- private$find_registered_id_by_label(label)
+      existing_id <- private$find_registered_id(item = "label", value = label)
       if (!is.na(existing_id)) {
         cli::cli_abort("Label '{label}' is already in use by cohort {existing_id}")
       }
@@ -265,28 +240,25 @@ CohortManifest <- R6::R6Class(
       return(invisible(NULL))
     },
 
-    # Return the id of the registered ('active' or 'stale') cohort with this
-    # label, or NA if none exists. Stale cohorts still own their label — they
+    # Match a value against one of the two columns this manifest keeps unique,
+    # returning the id of the registered ('active' or 'stale') row holding it or
+    # NA if none does. Stale cohorts still own their label and file path — they
     # are pending regeneration, not gone.
-    find_registered_id_by_label = function(label) {
-      conn <- private$safe_connect()
-      on.exit(DBI::dbDisconnect(conn))
-
-      existing <- DBI::dbGetQuery(
-        conn,
-        "SELECT id FROM cohort_manifest WHERE label = ? AND status IN ('active', 'stale')",
-        list(label)
+    #
+    # The mechanics live in find_registered_id_by(); ConceptSetManifest carries
+    # the identical method over 'active' alone, having no stale tier.
+    find_registered_id = function(item, value) {
+      existing_id <- find_registered_id_by(
+        dbPath = private$.dbPath,
+        table = "cohort_manifest",
+        statuses = c("active", "stale"),
+        item = item,
+        value = value
       )
 
-      if (nrow(existing) == 0) {
-        return(NA_integer_)
-      }
-      as.integer(existing$id[1])
+      return(existing_id)
     },
 
-    # Find the registered cohort ('active' or 'stale') for this ATLAS id (via
-    # the atlasId tag). Returns a one-row data frame (id, label), or zero rows
-    # if none. Stale rows count — otherwise re-importing would duplicate them.
     # Build the atlasId lookup for this manifest in one scan. Callers that add
     # many rows build it once and pass it to each add.
     build_atlas_index = function() {
@@ -554,32 +526,21 @@ CohortManifest <- R6::R6Class(
       return(existingId)
     },
 
-    # Validate that a file_path is unique among registered entries. Stored rows
-    # may use mixed path conventions (absolute, repo-root-relative, legacy
-    # manifest-folder-relative), so compare on resolved-absolute form rather
-    # than raw string — a raw match would let the same file be registered twice
-    # under two different spellings.
+    # Abort if this file path is already registered. Lockstep with
+    # ConceptSetManifest$validate_filepath_unique(): both own the "path in use"
+    # message so the two classes fail the same way on the same mistake.
+    #
+    # The comparison is on the raw stored string, which is what the file_path
+    # unique index compares too, so the two agree on what counts as a
+    # duplicate. Sound as of schema v1: stored paths are a single convention,
+    # so there is nothing to resolve. This used to resolve *every* stored path
+    # on *every* add purely to compare across the old conventions, at ~1ms per
+    # resolution, which made registering n files cost on the order of n^2
+    # filesystem probes.
     validate_filepath_unique = function(file_path) {
-      conn <- private$safe_connect()
-      on.exit(DBI::dbDisconnect(conn))
-
-      rows <- DBI::dbGetQuery(
-        conn,
-        "SELECT id, file_path FROM cohort_manifest WHERE status IN ('active', 'stale')"
-      )
-
-      if (nrow(rows) == 0) {
-        return(invisible(NULL))
-      }
-
-      # Raw string comparison. Stored paths are one convention as of schema v1,
-      # so there is nothing to resolve: this used to resolve *every* stored path
-      # on *every* add purely to compare across conventions, at ~1ms per
-      # resolution, which made registering n files cost on the order of n^2
-      # filesystem probes.
-      hit <- which(as.character(rows$file_path) == as.character(file_path))
-      if (length(hit) > 0) {
-        cli::cli_abort("File path '{file_path}' is already registered to cohort {rows$id[hit[1]]}")
+      existing_id <- private$find_registered_id(item = "file_path", value = file_path)
+      if (!is.na(existing_id)) {
+        cli::cli_abort("File path '{file_path}' is already registered to cohort {existing_id}")
       }
 
       return(invisible(NULL))
@@ -888,7 +849,7 @@ CohortManifest <- R6::R6Class(
           cohort_type = "custom_derived"
         )
       } else if (!stopIfExists) {
-        existing_id <- private$find_registered_id_by_label(label)
+        existing_id <- private$find_registered_id(item = "label", value = label)
       } else {
         private$validate_label_unique(label)
       }
@@ -2092,7 +2053,7 @@ CohortManifest <- R6::R6Class(
       renamed_from <- NA_character_
       if (!stopIfExists) {
         # The label is the manifest's identity, so it is the primary lookup.
-        existing_id <- private$find_registered_id_by_label(label)
+        existing_id <- private$find_registered_id(item = "label", value = label)
 
         # Rename: the label moved, but this ATLAS cohort is already registered.
         # Only consulted on the ATLAS route and only once the caller has asked
@@ -2379,7 +2340,7 @@ CohortManifest <- R6::R6Class(
 
       # Fail fast on label collisions too, before any row is imported
       colliding <- new_cohorts$label[
-        purrr::map_lgl(new_cohorts$label, function(l) !is.na(private$find_registered_id_by_label(l)))
+        purrr::map_lgl(new_cohorts$label, function(l) !is.na(private$find_registered_id(item = "label", value = l)))
       ]
       if (length(colliding) > 0) {
         cli::cli_abort(c(
@@ -2486,7 +2447,7 @@ CohortManifest <- R6::R6Class(
 
       # Upsert path: update the existing cohort in place instead of erroring
       if (!stopIfExists) {
-        existing_id <- private$find_registered_id_by_label(label)
+        existing_id <- private$find_registered_id(item = "label", value = label)
         if (!is.na(existing_id)) {
           conn <- private$safe_connect()
           before <- DBI::dbGetQuery(

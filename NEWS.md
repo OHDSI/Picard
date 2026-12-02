@@ -185,6 +185,26 @@
 
 ## Bug Fixes
 
+- **A concept set whose file path is already registered is rejected with a
+  message naming the entry that owns it (#161).** `ConceptSetManifest` had no
+  R-level file-path check, so the duplicate reached the partial unique index and
+  surfaced as a raw `UNIQUE constraint failed` after a file had already been
+  staged, with no indication of which entry was in the way. It now carries
+  `validate_filepath_unique()` alongside `validate_label_unique()`, the pair
+  `CohortManifest` already had, and both classes resolve a `label` or a
+  `file_path` to an id through one shared lookup scoped to whichever statuses
+  count as registered.
+- **Concept set manifest indexes can be corrected rather than being frozen at
+  creation (#161).** Both manifests now build their `label` and `file_path`
+  unique indexes through one shared mechanism, scoped to whichever statuses
+  count as registered — `'active'` and `'stale'` for cohorts, `'active'` alone
+  for concept sets, which have no stale tier. The concept-set side previously
+  used `CREATE UNIQUE INDEX IF NOT EXISTS`, which is a no-op against an existing
+  index of that name whatever predicate it carries, so a manifest kept whatever
+  scoping it was first created with and the predicate could never be widened or
+  fixed. Opening a manifest rewrites either index once if its definition has
+  drifted, and backfills one that is missing; when the definitions already match
+  nothing is touched, so a load does not rewrite the sqlite file.
 - Two labels reducing to the same filename (`"T2D broad"` and `"T2D (broad)"`)
   are rejected instead of overwriting each other. This closes a data-loss bug in
   the derived builders, where the second build destroyed the first cohort's SQL

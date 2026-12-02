@@ -1152,3 +1152,103 @@ testthat::test_that("addAtlasConceptSet still guards duplicates without a prebui
     "already registered"
   )
 })
+
+# Testing: a duplicate file_path is reported as a cli message naming the row that
+# owns the path, not as a raw DBI constraint error. The partial unique index
+# catches the duplicate too, but only after staging has already copied a file,
+# and it reports "UNIQUE constraint failed" with no indication of which entry is
+# in the way. CohortManifest has checked this in R since it grew
+# validate_filepath_unique(); this is the concept-set side catching up.
+#
+# destination_for()'s filename-collision guard fires first on the ordinary
+# route — two labels reducing to one filename — so the case this covers is a
+# stored path that the guard cannot see, here produced by rewriting a row's
+# file_path directly in sqlite.
+testthat::test_that("a duplicate file path is reported against the entry that owns it", {
+  setup <- csm_test_new_manifest("filepath-unique-parity")
+
+  csm_test_add_file(setup, label = "Owner")
+  csm_test_add_file(setup, label = "Other")
+
+  # Point the second row at the first row's file, the collision destination_for()
+  # cannot detect because the two labels give different filenames.
+  owned <- csm_test_get_manifest_row(setup$manifest, "Owner")$file_path
+  csm_test_set_stored_path(setup$manifest, id = 2L, path = "inputs/conceptSets/json/free.json")
+
+  err <- tryCatch(
+    suppressMessages(setup$manifest$.__enclos_env__$private$validate_filepath_unique(owned)),
+    error = function(e) conditionMessage(e)
+  )
+  # cli wraps to the console width, so compare on one line
+  err <- gsub("\\s+", " ", err)
+
+  testthat::expect_match(err, "already registered to concept set 1", fixed = TRUE)
+  testthat::expect_no_match(err, "UNIQUE constraint", fixed = TRUE)
+})
+
+# Testing: both manifests resolve a label or a file_path to an id through one
+# shared lookup, and differ only in which statuses count as registered. A method
+# added to one class without the other is what this guards against.
+testthat::test_that("the registered-id lookup answers both items in both manifests", {
+  csm_setup <- csm_test_new_manifest("registered-id-lookup")
+  csm_test_add_file(csm_setup, label = "Metformin")
+  csm_private <- csm_setup$manifest$.__enclos_env__$private
+
+  cm_setup <- cm_test_new_manifest("registered-id-lookup")
+  suppressMessages(
+    cm_test_add_sql_cohort(cm_setup$manifest, cm_setup$paths, label = "Diabetes")
+  )
+  cm_private <- cm_setup$manifest$.__enclos_env__$private
+
+  lookups <- list(
+    conceptSet = list(
+      private = csm_private,
+      label = "Metformin",
+      file_path = csm_test_get_manifest_row(csm_setup$manifest, "Metformin")$file_path
+    ),
+    cohort = list(
+      private = cm_private,
+      label = "Diabetes",
+      file_path = cm_test_get_manifest_row(cm_setup$manifest, "Diabetes")$file_path
+    )
+  )
+
+  for (kind in names(lookups)) {
+    this <- lookups[[kind]]
+
+    testthat::expect_equal(
+      this$private$find_registered_id(item = "label", value = this$label),
+      1L,
+      info = kind
+    )
+    testthat::expect_equal(
+      this$private$find_registered_id(item = "file_path", value = this$file_path),
+      1L,
+      info = kind
+    )
+    testthat::expect_true(
+      is.na(this$private$find_registered_id(item = "label", value = "not registered")),
+      info = kind
+    )
+    # Only the two columns the manifest keeps unique may be matched on
+    testthat::expect_error(
+      this$private$find_registered_id(item = "tags", value = "x"),
+      info = kind
+    )
+  }
+})
+
+# Testing: a soft-deleted row releases its label and file path in both manifests.
+# The lookup is scoped to registered statuses, so a 'deleted' row must not block
+# a re-registration -- which is also what the partial unique indexes allow.
+testthat::test_that("a deleted entry no longer owns its label or file path", {
+  setup <- csm_test_new_manifest("registered-id-after-delete")
+  csm_test_add_file(setup, label = "Transient")
+  owned <- csm_test_get_manifest_row(setup$manifest, "Transient")$file_path
+  private <- setup$manifest$.__enclos_env__$private
+
+  suppressMessages(setup$manifest$deleteConceptSet(1L, confirm = TRUE))
+
+  testthat::expect_true(is.na(private$find_registered_id(item = "label", value = "Transient")))
+  testthat::expect_true(is.na(private$find_registered_id(item = "file_path", value = owned)))
+})
