@@ -2,6 +2,18 @@
 
 ## Breaking Changes
 
+- **The "Results folder" pre-flight check is gone, and `runPreflightChecks()`
+  loses its `resultsPath` argument.** `validateResultsFolderFresh()` aborted when
+  the versioned results folder already held files, meaning to catch a version
+  collision. It looked in `exec/results/<version>/`, but results are written to
+  `exec/results/<database>/<version>/` — database segment first, per
+  `ExecutionContext$getResultsPath()` — so the path it stat'd is never created and
+  the check returned `TRUE` unconditionally. It has never once fired. Rather than
+  repoint it, it is replaced by the task-index check below, which catches the
+  collision that actually loses data: not re-running a version, which is routine,
+  but two task folders inside one version folder merging to the same filename.
+  Callers passing `resultsPath =` to `runPreflightChecks()` need to drop it.
+
 - **Stored manifest file paths are normalized once, on open, and the two
   `normalize*ManifestPaths()` functions are removed (#159).** Path resolution
   used to try several conventions and let whichever one existed on disk win, so
@@ -149,6 +161,37 @@
 
 ## New Features
 
+- **Two tasks whose names resolve to the same export prefix are now caught before
+  they overwrite each other's results (#151).** `importAndBind()` names every
+  merged file `<prefix>_<file>.csv`, where the prefix is a task name's leading
+  numeric segment — so `01_demographics` and `01_demo` both write `01_*.csv` and
+  whichever merges second silently wins. Nothing reported it; the first task's
+  results simply were not in the export. Two checks now exist, because the
+  collision can be introduced at two different times:
+    - `runPreflightChecks()` gains a **Task indices** check over the task files
+      about to run, so a newly added task that shadows an existing one fails
+      before the pipeline starts.
+    - `runPostProcessing()` aborts when it finds colliding *result folders* in
+      `exec/results`, which is where a stale folder from a renamed task shows up.
+      This one is checked per database, since the same folder name across
+      databases is normal — the collision is two differently-named folders inside
+      one database's version folder. The error names the index, the folders
+      sharing it, and that old results need removing.
+
+  A task name with no numeric prefix is reported as a **warning**, not a failure:
+  the prefix is then slugified from the whole name so it cannot collide, but
+  merged filenames stop sorting in task order.
+
+  The prefix computation now lives in one place, `taskExportPrefix()`, called by
+  both `importAndBind()` and the new `validateTaskIndices()`. It was previously
+  inlined in `importAndBind()`; a checker that computed it independently could
+  disagree with the writer and miss the collision it exists to catch.
+
+- **The pipeline run log records the renv lockfile hash** alongside the code state and
+  commit SHA, in both the full and test-mode banners. It was already computed by
+  `runPreflightChecks()` and returned to the caller, but never written down — so a
+  run's log could not say which dependency set produced it.
+
 - **ATLAS bulk import no longer re-scans the manifest for every row (#168).**
   `importAtlasCohorts()` / `importAtlasConceptSets()` build the `atlasId` lookup
   once and reuse it, instead of having each `addAtlas*()` full-scan the table and
@@ -184,6 +227,14 @@
   after the hashed value. See OHDSI/Picard#179.
 
 ## Bug Fixes
+
+- **`runPostProcessing()` reports a missing version folder as an error rather than
+  printing a literal `{pipelineVersion}`.** The abort used `stop()` with a
+  `glue`-style brace, which base R does not interpolate, so the message named the
+  placeholder instead of the version. It now goes through `cli::cli_abort()`, which
+  is what the rest of the package uses.
+- `runPostProcessing()` builds its empty result frame before returning it, rather
+  than constructing it inside the `return()` — the house exit style in CLAUDE.md.
 
 - **Both deletes soft-delete the manifest row *before* removing the file, and stop
   on a failed UPDATE (#177).** `deleteCohort()` and `deleteConceptSet()` both ran
