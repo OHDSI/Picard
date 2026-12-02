@@ -201,6 +201,14 @@
   fell through to the `depends_on` parse and assigned a list into a column of a
   zero-row frame. It now returns the documented six-column shape, so a caller
   gets the same columns whether or not the manifest holds cohorts.
+- The `CohortManifest`/`ConceptSetManifest` lockstep convention is now enforced
+  by a test rather than left to review (#161). `test-manifest-parity.R` diffs the
+  two classes' member sets against `manifest_parity_allowlist()`, an explicit
+  record of the differences that are intentional — the cohort derived tier, DBMS
+  generation and source routes; concept-set vocabulary tooling, composition and
+  file registration. A member added to one class with no counterpart and no
+  allowlist entry fails; so does an allowlist entry for something that no longer
+  deviates. `CLAUDE.md` points at it as the source of truth for what may differ.
 - **`combineConceptSets()` accepts `conceptSetEntries`** — manifest rows from a
   query method — alongside `conceptSetIds` (#161). The entry route is preferred
   and matches the cohort builders: the rows carry their labels, so a mistyped id

@@ -50,7 +50,21 @@ Almost all stateful behavior lives in R6 classes (`R/*.R`), with plain exported 
 
 ### Manifest storage pattern (important when touching CohortManifest/ConceptSetManifest)
 
-Both manifests follow the same shape: an R6 class wraps a SQLite table, connections are opened/closed per-operation (`DBI::dbConnect` ... `on.exit(DBI::dbDisconnect(conn))`), rows carry a content hash used to detect drift between the manifest and the on-disk cohort/concept-set files, and soft-deletes use a `status`/`deleted_at` column rather than row removal. Tags are stored as a single serialized string (`"key: value | key2: value2"`) and parsed back out via `expandManifestTags()`/`parseTagsString()`. If you add a column or behavior to one manifest, check whether the parallel manifest needs the same change — they're maintained in lockstep, including their migration files.
+Both manifests follow the same shape: an R6 class wraps a SQLite table, connections are opened/closed per-operation (`DBI::dbConnect` ... `on.exit(DBI::dbDisconnect(conn))`), rows carry a content hash used to detect drift between the manifest and the on-disk cohort/concept-set files, and soft-deletes use a `status`/`deleted_at` column rather than row removal. Tags are stored as a single serialized string (`"key: value | key2: value2"`) and parsed back out via `expandManifestTags()`/`parseTagsString()`.
+
+**The two classes are maintained in lockstep, and `tests/testthat/test-manifest-parity.R` enforces it.** That file is the source of truth for what may differ: it diffs the two classes' member sets (after normalizing type-specific names, so `addCohortTag` and `addConceptSetTag` read as one member) against `manifest_parity_allowlist()`, an explicit list of the deviations that are correct — the cohort derived tier, DBMS generation and source routes; concept-set vocabulary tooling, composition and file registration. A new method on one class with no counterpart and no allowlist entry fails the test, as does an allowlist entry for something that no longer deviates.
+
+So when you add or change a member on one manifest:
+
+1. **Add the counterpart to the other class** — that is the default, and the test assumes it.
+2. **Or add an allowlist entry with the reason** if the thing has no counterpart *by nature* (no dependency graph for concept sets, nothing generated into the CDM for them). Read the groups already there before adding a new one.
+
+**Shared mechanics live in `R/manifest_helpers.R` as free functions taking `(dbPath | conn, table, ...)`, not as duplicated methods.** This is the established pattern — `manifest_tabulate()`, `manifest_status_report()`, `manifest_print_summary()`, `find_registered_id_by()`, `manifest_ensure_index()`, `report_orphan_files()`, `manifest_resolve_entry_id()`. Two rules keep it honest:
+
+- **Derive per-table differences inside the helper, don't pass them in.** `manifest_registered_statuses(table)` is the single source for which statuses count as registered (`c("active", "stale")` for cohorts, `"active"` for concept sets — concept sets have no stale tier), and `manifest_table_labels(table)` for the user-facing wording. Adding a `statuses` argument back to a helper puts that rule in two places.
+- **Don't wrap a helper in a private method that only forwards to it.** Call the free function from the class directly. A private wrapper earns its place only when it binds arguments across many call sites (`find_registered_id`, 11 sites) or branches (`find_atlas_registration_row`).
+
+Renaming anything in these classes needs a sweep, not a find-and-replace: call sites in both classes, the tests, and any orphaned `man/*.Rd` (which `devtools::document()` creates anew but never deletes). `codetools::findGlobals()` over the namespace, plus checking every `private$<name>` against `R6ClassGenerator$private_methods`, is what proves a rename is complete — several have shipped with a call site left behind.
 
 ### Naming conventions used throughout `R/`
 
@@ -150,6 +164,7 @@ Tests live in `tests/testthat/`, run via `testthat::test_check("picard")` (see `
 - `helper-init.R` — `make_test_repo_for_file_creation()` builds a full temp Ulysses repo (via the real `initUlyssesRepo()` flow) for tests that need a realistic repo on disk.
 - `helper-Manifest.R` — `cm_test_make_manifest_paths()` / `cm_test_new_manifest()` build an isolated temp `inputs/cohorts` tree + fresh `CohortManifest` for manifest tests, avoiding cross-test state.
 - `test_files/` — fixture cohort/concept-set JSON and SQL files used by manifest tests.
+- `test-manifest-parity.R` — enforces the CohortManifest/ConceptSetManifest lockstep convention and holds `manifest_parity_allowlist()`, the decision record for which differences between them are intentional. See "Manifest storage pattern" above.
 
 Test files are split by class/concern (`test-CohortManifest-builders.R`, `-lifecycle.R`, `-management.R`, `-query.R`, `-review.R`), not one file per source file — follow that split (by behavior, not by file) when adding cohort-manifest tests rather than creating a new `test-CohortManifest-<newfeature>.R` per source file.
 
