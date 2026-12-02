@@ -396,6 +396,164 @@ manifest_label_in_use_abort <- function(table, label, existing_id, hint = NULL) 
   cli::cli_abort(c(message, i = hint))
 }
 
+# Shape a tabulated manifest for the interactive viewer. Shared by both
+# classes' viewManifest().
+#
+# `man` must arrive with `tags` as the stored JSON string (tags_format =
+# "json"), because all three view shapes are derived from it here.
+#
+# "nested" flattens the tags to readable `key: value` pairs rather than handing
+# over a list column. That is not a reinterpretation of the word for its own
+# sake: DT::datatable() accepts a list column but carries the nested tibble
+# straight into the payload, where it does not render as anything a reader can
+# use. A viewer has to flatten, so "nested" means "the tags, legible" here and
+# "one row per tag" in tabulateManifest(), which is the shape a caller can
+# actually compute on.
+#
+# @param man Tibble from manifest_tabulate(..., tags_format = "json").
+# @param tags_format Character(1). One of "nested", "json", "wide".
+# @param tag_delimiter Character(1). Separator for the flattened "nested" form.
+# @return A tibble of the columns worth showing, tags shaped to `tags_format`.
+manifest_view_table <- function(man,
+                                tags_format = c("nested", "json", "wide"),
+                                tag_delimiter = " | ") {
+  tags_format <- match.arg(tags_format)
+  checkmate::assert_data_frame(man)
+  checkmate::assert_string(tag_delimiter)
+
+  shown <- man |>
+    dplyr::select(dplyr::any_of(c("id", "label", "category", "tags", "status", "file_path")))
+
+  if (identical(tags_format, "json")) {
+    return(shown)
+  }
+
+  if (identical(tags_format, "nested")) {
+    flattened <- shown |>
+      dplyr::mutate(
+        tags = purrr::map_chr(
+          .data$tags,
+          function(tags_json) {
+            return(jsonToStingTags(tags_json, tag_delimiter = tag_delimiter))
+          }
+        )
+      )
+    return(flattened)
+  }
+
+  wide <- manifest_format_tags(shown, tags_format = "wide")
+  return(wide)
+}
+
+# Resolve a manifest entry -- a row from a query method or tabulateManifest() --
+# to the id it carries.
+#
+# The entry-tibble route is the better API: passing a queried row carries the
+# label and category with it, so a method can report "union of Diabetes and
+# Hypertension" rather than "union of 3 and 7", and a typo'd id cannot silently
+# name a different entry. These validate the tibble and give an error that says
+# which argument was wrong and how to get a good value, rather than failing
+# later on a missing row.
+#
+# Shared by both manifests: an entry is an entry. Only the suggested query
+# method differs, and that comes from manifest_table_labels().
+#
+# @param entry A 1-row data.frame/tibble with an `id` column, or NULL.
+# @param arg_name Character(1). The caller's argument name, for the message.
+# @param table Character(1). The manifest table, for the hint wording.
+# @return Integer(1), or NULL when `entry` is NULL.
+manifest_resolve_entry_id <- function(entry, arg_name, table) {
+  if (is.null(entry)) {
+    return(NULL)
+  }
+
+  labels <- manifest_table_labels(table)
+
+  if (!is.data.frame(entry)) {
+    cli::cli_abort(c(
+      "{.arg {arg_name}} must be a data.frame/tibble with an {.field id} column.",
+      i = "Use query methods like {.code {labels$query_one}} and pass the returned row."
+    ))
+  }
+
+  if (!("id" %in% names(entry))) {
+    cli::cli_abort(c(
+      "{.arg {arg_name}} is missing required column {.field id}.",
+      i = "Expected a manifest entry with columns like id, label, category."
+    ))
+  }
+
+  if (nrow(entry) == 0) {
+    cli::cli_abort(c(
+      "{.arg {arg_name}} has 0 rows.",
+      i = "Provide exactly 1 manifest entry row."
+    ))
+  }
+
+  if (nrow(entry) > 1) {
+    cli::cli_abort(c(
+      "{.arg {arg_name}} has {nrow(entry)} row{?s}.",
+      i = "Provide exactly 1 row; this argument names a single {labels$noun}."
+    ))
+  }
+
+  id <- entry$id[[1]]
+  if (length(id) != 1 || is.na(id)) {
+    cli::cli_abort(
+      "{.arg {arg_name}} must contain one non-missing {labels$noun} ID in column {.field id}."
+    )
+  }
+
+  checkmate::assert_integerish(id, len = 1, any.missing = FALSE)
+  return(as.integer(id))
+}
+
+# Resolve several manifest entries to their ids. See
+# manifest_resolve_entry_id(); `min_len` is how many rows the caller needs, so a
+# union of one is rejected where a subset of one is fine.
+#
+# @param entries A data.frame/tibble with an `id` column, or NULL.
+# @param arg_name Character(1). The caller's argument name, for the message.
+# @param table Character(1). The manifest table, for the hint wording.
+# @param min_len Integer(1). Minimum rows required.
+# @return Integer vector, or NULL when `entries` is NULL.
+manifest_resolve_entry_ids <- function(entries, arg_name, table, min_len = 1L) {
+  if (is.null(entries)) {
+    return(NULL)
+  }
+
+  labels <- manifest_table_labels(table)
+
+  if (!is.data.frame(entries)) {
+    cli::cli_abort(c(
+      "{.arg {arg_name}} must be a data.frame/tibble with an {.field id} column.",
+      i = "Use query methods like {.code {labels$query_many}} or {.code tabulateManifest()}."
+    ))
+  }
+
+  if (!("id" %in% names(entries))) {
+    cli::cli_abort(c(
+      "{.arg {arg_name}} is missing required column {.field id}.",
+      i = "Expected a manifest entry table including {.field id}."
+    ))
+  }
+
+  if (nrow(entries) < min_len) {
+    cli::cli_abort(c(
+      "{.arg {arg_name}} has {nrow(entries)} row{?s}; expected at least {min_len}.",
+      i = "Provide more manifest entries."
+    ))
+  }
+
+  ids <- entries$id
+  if (any(is.na(ids))) {
+    cli::cli_abort("{.arg {arg_name}} contains missing values in {.field id}.")
+  }
+
+  checkmate::assert_integerish(ids, min.len = min_len, any.missing = FALSE, unique = TRUE)
+  return(as.integer(ids))
+}
+
 # Look up the registered row holding a given value in one of the two columns a
 # manifest keeps unique: `label` or `file_path`.
 #
@@ -602,17 +760,20 @@ manifest_tabulate <- function(dbPath,
 # naturally without each owning its own copy of the wording.
 #
 # @param table Character(1). The manifest table name.
-# @return List with `noun`, `plural` and `class`.
+# @return List with `noun`, `plural`, `class`, and the `query_one` /
+#   `query_many` method names quoted in entry-resolution hints.
 manifest_table_labels <- function(table) {
   checkmate::assert_choice(table, c("cohort_manifest", "concept_set_manifest"))
 
   ll <- switch(
     table,
     cohort_manifest = list(
-      noun = "cohort", plural = "cohorts", class = "CohortManifest"
+      noun = "cohort", plural = "cohorts", class = "CohortManifest",
+      query_one = "queryCohortsByLabel()", query_many = "queryCohortsByTag()"
     ),
     concept_set_manifest = list(
-      noun = "concept set", plural = "concept sets", class = "ConceptSetManifest"
+      noun = "concept set", plural = "concept sets", class = "ConceptSetManifest",
+      query_one = "queryConceptSetsByLabel()", query_many = "queryConceptSetsByTag()"
     )
   )
 

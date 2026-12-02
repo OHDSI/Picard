@@ -591,83 +591,29 @@ CohortManifest <- R6::R6Class(
       }
     },
 
-    # Resolve a single manifest entry (1-row data.frame/tibble with id) to cohort ID
+    # Resolve a single manifest entry (1-row data.frame/tibble with id) to a
+    # cohort id. Mechanics in manifest_resolve_entry_id(); ConceptSetManifest
+    # carries the same method with only its own table substituted.
     resolve_single_entry_id = function(entry, arg_name) {
-      if (is.null(entry)) {
-        return(NULL)
-      }
+      id <- manifest_resolve_entry_id(
+        entry = entry,
+        arg_name = arg_name,
+        table = "cohort_manifest"
+      )
 
-      if (!is.data.frame(entry)) {
-        cli::cli_abort(c(
-          "{.arg {arg_name}} must be a data.frame/tibble with an {.field id} column.",
-          i = "Use query methods like {.code queryCohortsByLabel()} and pass the returned row."
-        ))
-      }
-
-      if (!("id" %in% names(entry))) {
-        cli::cli_abort(c(
-          "{.arg {arg_name}} is missing required column {.field id}.",
-          i = "Expected a manifest entry with columns like id, label, category."
-        ))
-      }
-
-      if (nrow(entry) == 0) {
-        cli::cli_abort(c(
-          "{.arg {arg_name}} has 0 rows.",
-          i = "Provide exactly 1 manifest entry row."
-        ))
-      }
-
-      if (nrow(entry) > 1) {
-        cli::cli_abort(c(
-          "{.arg {arg_name}} has {nrow(entry)} rows.",
-          i = "Provide exactly 1 row for single-cohort inputs."
-        ))
-      }
-
-      id <- entry$id[[1]]
-      if (length(id) != 1 || is.na(id)) {
-        cli::cli_abort("{.arg {arg_name}} must contain one non-missing cohort ID in column {.field id}.")
-      }
-
-      checkmate::assert_integerish(id, len = 1, any.missing = FALSE)
-      return(as.integer(id))
+      return(id)
     },
 
-    # Resolve multi-row manifest entries (data.frame/tibble with id) to cohort IDs
+    # Resolve multi-row manifest entries to cohort ids.
     resolve_multi_entry_ids = function(entries, arg_name, min_len = 1L) {
-      if (is.null(entries)) {
-        return(NULL)
-      }
+      ids <- manifest_resolve_entry_ids(
+        entries = entries,
+        arg_name = arg_name,
+        table = "cohort_manifest",
+        min_len = min_len
+      )
 
-      if (!is.data.frame(entries)) {
-        cli::cli_abort(c(
-          "{.arg {arg_name}} must be a data.frame/tibble with an {.field id} column.",
-          i = "Use query methods like {.code queryCohortsByTag()} or {.code tabulateManifest()}."
-        ))
-      }
-
-      if (!("id" %in% names(entries))) {
-        cli::cli_abort(c(
-          "{.arg {arg_name}} is missing required column {.field id}.",
-          i = "Expected a manifest entry table including {.field id}."
-        ))
-      }
-
-      if (nrow(entries) < min_len) {
-        cli::cli_abort(c(
-          "{.arg {arg_name}} has {nrow(entries)} rows; expected at least {min_len}.",
-          i = "Provide more manifest entries."
-        ))
-      }
-
-      ids <- entries$id
-      if (any(is.na(ids))) {
-        cli::cli_abort("{.arg {arg_name}} contains missing values in {.field id}.")
-      }
-
-      checkmate::assert_integerish(ids, min.len = min_len, any.missing = FALSE, unique = TRUE)
-      return(as.integer(ids))
+      return(ids)
     },
 
     register_custom_sql_cohort = function(filePath, label, category, tags = list(),
@@ -1625,29 +1571,41 @@ CohortManifest <- R6::R6Class(
       return(man)
     },
 
-    #' @description View the cohort manifest in RStudio viewer
+    #' @description View the cohort manifest in an interactive table
     #'
-    #' Opens an interactive RStudio viewer showing key cohort metadata:
-    #' id, label, category, tags, status, and file_path. This is a convenience
-    #' function for exploring manifest contents without console clutter.
+    #' Opens a \code{DT::datatable()} showing key cohort metadata: id, label,
+    #' category, tags, status, and file_path. A convenience for exploring the
+    #' manifest without console clutter.
     #'
     #' @param filter Character. One of "active", "deleted", "stale", or "all".
     #'   Defaults to "active", which shows every registered cohort — including
     #'   ones marked \code{'stale'} (pending regeneration). See
     #'   \code{tabulateManifest()} for the full filter semantics.
-    #' @param tagDelimiter a character used to seperate tags in the view. Default is |
+    #' @param tags_format Character. One of "nested", "json", or "wide".
+    #'   - "nested" (default): tags flattened to readable \code{key: value}
+    #'     pairs. A browser table cannot render the nested tibble that
+    #'     \code{tabulateManifest()} returns, so the viewer flattens it.
+    #'   - "json": tags as the raw stored JSON string
+    #'   - "wide": tags expanded into one column per tag key
+    #' @param tagDelimiter Character. Separator between tag pairs when
+    #'   \code{tags_format = "nested"}. Default \code{" | "}.
     #' @return Invisibly returns the tibble displayed in the viewer.
-    viewManifest = function(filter = c("active", "deleted", "stale", "all"), tagDelimiter = " | ") {
+    viewManifest = function(filter = c("active", "deleted", "stale", "all"),
+                            tags_format = c("nested", "json", "wide"),
+                            tagDelimiter = " | ") {
       filter <- match.arg(filter)
+      tags_format <- match.arg(tags_format)
 
-      man <- self$tabulateManifest(filter = filter, tags_format = "json") |>
-        dplyr::select("id", "label", "category", "tags", "status", "file_path") |>
-        dplyr::mutate(
-          tags = purrr::map_chr(.data$tags, ~jsonToStingTags(.x, tag_delimiter = tagDelimiter))
-        )
+      man <- self$tabulateManifest(filter = filter, tags_format = "json")
+      shown <- manifest_view_table(
+        man = man,
+        tags_format = tags_format,
+        tag_delimiter = tagDelimiter
+      )
 
-      print(DT::datatable(man))
-      invisible(man)
+      print(DT::datatable(shown))
+
+      return(invisible(shown))
     },
 
     #' Review stale derived cohorts

@@ -1483,3 +1483,72 @@ testthat::test_that("a stale cohort still owns its label against a rename", {
     fixed = TRUE
   )
 })
+
+# Testing: #161 item 8. The entry-tibble resolvers were cohort-only. They are
+# the better input route -- a queried row carries its label, so a method can
+# name what it operated on and a mistyped id cannot silently select a different
+# entry -- so both classes now have them, over one shared implementation.
+testthat::test_that("entry resolvers work on ConceptSetManifest and name its own query methods", {
+  setup <- csm_test_new_manifest("entry-resolvers")
+  manifest <- setup$manifest
+  csm_test_add_file(setup, label = "Metformin")
+  csm_test_add_file(setup, label = "Insulin")
+
+  private <- manifest$.__enclos_env__$private
+  entries <- suppressMessages(manifest$tabulateManifest(tags_format = "json"))
+
+  testthat::expect_equal(private$resolve_multi_entry_ids(entries, "e", 2L), c(1L, 2L))
+  testthat::expect_equal(private$resolve_single_entry_id(entries[1, ], "e"), 1L)
+  testthat::expect_null(private$resolve_single_entry_id(NULL, "e"))
+  testthat::expect_null(private$resolve_multi_entry_ids(NULL, "e"))
+
+  # a non-tibble, a missing id column, and the wrong row count each name the arg
+  testthat::expect_error(private$resolve_single_entry_id(1L, "conceptSetEntries"), "conceptSetEntries")
+  testthat::expect_error(private$resolve_single_entry_id(data.frame(label = "x"), "e"), "missing required column")
+  testthat::expect_error(private$resolve_single_entry_id(entries, "e"), "has 2 rows")
+  testthat::expect_error(private$resolve_multi_entry_ids(entries[1, ], "e", 2L), "expected at least 2")
+
+  # the hint points at the concept-set query methods, not the cohort ones
+  msg <- tryCatch(
+    private$resolve_multi_entry_ids(1L, "conceptSetEntries"),
+    error = function(e) gsub("\\s+", " ", conditionMessage(e))
+  )
+  testthat::expect_match(msg, "queryConceptSetsByTag", fixed = TRUE)
+  testthat::expect_no_match(msg, "queryCohortsByTag", fixed = TRUE)
+
+  # combineConceptSets() now offers the entry route alongside the id route
+  testthat::expect_true("conceptSetEntries" %in% names(formals(manifest$combineConceptSets)))
+})
+
+# Testing: #161 item 9. viewManifest() took different parameters and used a
+# different renderer on each class. Both now take (filter, tags_format,
+# tagDelimiter) and render with DT::datatable().
+testthat::test_that("viewManifest has one signature and one renderer on both classes", {
+  setup <- csm_test_new_manifest("view-parity")
+  manifest <- setup$manifest
+  csm_test_add_file(setup, label = "Metformin")
+  manifest$updateConceptSetTags(1L, list(class = "biguanide", route = "oral"))
+
+  cm_setup <- cm_test_seed_manifest_for_queries("view-parity")
+
+  for (m in list(manifest, cm_setup$manifest)) {
+    args <- names(formals(m$viewManifest))
+    testthat::expect_equal(args, c("filter", "tags_format", "tagDelimiter"))
+
+    # "nested" is flattened for display: DT cannot render a list column, so the
+    # viewer shows readable pairs while tabulateManifest() keeps the tibble.
+    nested <- suppressMessages(m$viewManifest(tags_format = "nested"))
+    testthat::expect_true(is.character(nested$tags))
+    testthat::expect_true("status" %in% names(nested))
+
+    json <- suppressMessages(m$viewManifest(tags_format = "json"))
+    testthat::expect_true(is.character(json$tags))
+
+    wide <- suppressMessages(m$viewManifest(tags_format = "wide"))
+    testthat::expect_false("tags" %in% names(wide))
+  }
+
+  # the delimiter applies to the flattened form
+  shown <- suppressMessages(manifest$viewManifest(tags_format = "nested", tagDelimiter = " ; "))
+  testthat::expect_match(shown$tags[[1]], "class: biguanide ; route: oral", fixed = TRUE)
+})

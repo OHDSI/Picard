@@ -239,6 +239,31 @@ ConceptSetManifest <- R6::R6Class(
       return(existing_id)
     },
 
+    # Resolve a single manifest entry (1-row data.frame/tibble with id) to a
+    # concept set id. Mechanics in manifest_resolve_entry_id(); CohortManifest
+    # carries the same method with only its own table substituted.
+    resolve_single_entry_id = function(entry, arg_name) {
+      id <- manifest_resolve_entry_id(
+        entry = entry,
+        arg_name = arg_name,
+        table = "concept_set_manifest"
+      )
+
+      return(id)
+    },
+
+    # Resolve multi-row manifest entries to concept set ids.
+    resolve_multi_entry_ids = function(entries, arg_name, min_len = 1L) {
+      ids <- manifest_resolve_entry_ids(
+        entries = entries,
+        arg_name = arg_name,
+        table = "concept_set_manifest",
+        min_len = min_len
+      )
+
+      return(ids)
+    },
+
     # Abort if this label is already registered. Lockstep with
     # CohortManifest$validate_label_unique(): both own the "label in use"
     # message so the two classes fail the same way on the same mistake.
@@ -788,30 +813,39 @@ ConceptSetManifest <- R6::R6Class(
       return(man)
     },
 
-    #' @description View the concept set manifest in RStudio viewer
+    #' @description View the concept set manifest in an interactive table
     #'
-    #' Opens an interactive RStudio viewer showing key concept set metadata:
-    #' id, label, category, tags, and file_path. This is a convenience function
-    #' for exploring manifest contents without console clutter.
+    #' Opens a \code{DT::datatable()} showing key concept set metadata: id,
+    #' label, category, tags, status, and file_path. A convenience for exploring
+    #' the manifest without console clutter.
     #'
     #' @param filter Character. One of "active", "deleted", or "all".
     #'   Defaults to "active".
     #' @param tags_format Character. One of "nested", "json", or "wide".
-    #'   - "nested" (default): Tags as structured nested tibble
-    #'   - "json": Tags as raw JSON string
-    #'   - "wide": Tags expanded into individual columns
-    #'
+    #'   - "nested" (default): tags flattened to readable \code{key: value}
+    #'     pairs. A browser table cannot render the nested tibble that
+    #'     \code{tabulateManifest()} returns, so the viewer flattens it.
+    #'   - "json": tags as the raw stored JSON string
+    #'   - "wide": tags expanded into one column per tag key
+    #' @param tagDelimiter Character. Separator between tag pairs when
+    #'   \code{tags_format = "nested"}. Default \code{" | "}.
     #' @return Invisibly returns the tibble displayed in the viewer.
     viewManifest = function(filter = c("active", "deleted", "all"),
-                            tags_format = c("nested", "json", "wide")) {
+                            tags_format = c("nested", "json", "wide"),
+                            tagDelimiter = " | ") {
       filter <- match.arg(filter)
       tags_format <- match.arg(tags_format)
 
-      man <- self$tabulateManifest(filter = filter, tags_format = tags_format) |>
-        dplyr::select(id, label, category, tags, file_path)
+      man <- self$tabulateManifest(filter = filter, tags_format = "json")
+      shown <- manifest_view_table(
+        man = man,
+        tags_format = tags_format,
+        tag_delimiter = tagDelimiter
+      )
 
-      utils::View(man)
-      invisible(man)
+      print(DT::datatable(shown))
+
+      return(invisible(shown))
     },
 
     #' @description Generate a status report for the manifest
@@ -2190,6 +2224,12 @@ ConceptSetManifest <- R6::R6Class(
     #'   upsert path — it keeps its ID and file path, and `combinedCategory`/
     #'   `combinedTags` replace the registered metadata. Default: TRUE (fail-safe).
     #'
+    #' @param conceptSetEntries Data frame. Manifest entry rows (from a query
+    #'   method or `tabulateManifest()`) whose `id` column names the concept
+    #'   sets to combine. The preferred route: the rows carry their labels, so
+    #'   the log says what was combined rather than which ids. Provide this or
+    #'   `conceptSetIds`, not both.
+    #'
     #' @return Invisible integer. The ID of the newly created (or updated) combined concept set.
     #'
     #' @details
@@ -2211,11 +2251,12 @@ ConceptSetManifest <- R6::R6Class(
     #' - Capr package must be installed
     #' - All source concept sets must be active and have valid JSON files
     #'
-    combineConceptSets = function(conceptSetIds, 
+    combineConceptSets = function(conceptSetIds = NULL,
                                   combinedLabel,
                                   combinedCategory = "combined",
                                   combinedTags = list(),
-                                  stopIfExists = TRUE) {
+                                  stopIfExists = TRUE,
+                                  conceptSetEntries = NULL) {
       if (!requireNamespace("Capr", quietly = TRUE)) {
         cli::cli_abort(c(
           "Package {.pkg Capr} is required for combineConceptSets().",
@@ -2223,6 +2264,35 @@ ConceptSetManifest <- R6::R6Class(
         ))
       }
       
+      # Input route policy, matching the cohort builders:
+      # - Preferred: `conceptSetEntries`, rows from a query method, which carry
+      #   the labels so the log can name what was combined.
+      # - Backward compatible: raw `conceptSetIds`.
+      use_id_route <- !is.null(conceptSetIds)
+      use_entry_route <- !is.null(conceptSetEntries)
+
+      if (use_id_route && use_entry_route) {
+        cli::cli_abort("Provide either {.arg conceptSetIds} or {.arg conceptSetEntries}, not both.")
+      }
+
+      if (!use_id_route && !use_entry_route) {
+        cli::cli_abort("Provide one of {.arg conceptSetIds} or {.arg conceptSetEntries}.")
+      }
+
+      if (use_entry_route) {
+        conceptSetIds <- private$resolve_multi_entry_ids(
+          entries = conceptSetEntries,
+          arg_name = "conceptSetEntries",
+          min_len = 2L
+        )
+      } else if (!isTRUE(getOption("picard.suppressIdRouteWarning", FALSE))) {
+        cli::cli_warn(c(
+          "Using {.arg conceptSetIds} is supported for backward compatibility.",
+          i = "Prefer {.arg conceptSetEntries} from manifest query results.",
+          i = "Set {.code options(picard.suppressIdRouteWarning = TRUE)} to suppress this warning in automation."
+        ))
+      }
+
       # Validation
       checkmate::assert_integerish(conceptSetIds, min.len = 2)
       conceptSetIds <- as.integer(conceptSetIds)

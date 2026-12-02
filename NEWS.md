@@ -201,6 +201,23 @@
   fell through to the `depends_on` parse and assigned a list into a column of a
   zero-row frame. It now returns the documented six-column shape, so a caller
   gets the same columns whether or not the manifest holds cohorts.
+- **`combineConceptSets()` accepts `conceptSetEntries`** — manifest rows from a
+  query method — alongside `conceptSetIds` (#161). The entry route is preferred
+  and matches the cohort builders: the rows carry their labels, so a mistyped id
+  cannot silently select a different concept set. Passing `conceptSetIds` still
+  works but now warns, suppressible with
+  `options(picard.suppressIdRouteWarning = TRUE)`, as in the builders.
+- **`viewManifest()` takes the same arguments and uses the same renderer on both
+  manifests (#161).** Both are now
+  `viewManifest(filter, tags_format, tagDelimiter)` rendering through
+  `DT::datatable()`; the concept-set version previously took `tags_format` only
+  and opened `utils::View()`, and the cohort version took `tagDelimiter` only.
+  Both now show a `status` column. In the viewer `tags_format = "nested"` means
+  tags flattened to readable `key: value` pairs — a browser table cannot render
+  the nested tibble `tabulateManifest()` returns.
+- `ConceptSetManifest` gains the entry-tibble resolvers `CohortManifest` had, so
+  both validate a passed manifest row the same way and name their own query
+  methods in the error.
 - The "label is already in use" abort is written in one place for both
   manifests (#161). It had seven copies — each class's uniqueness validator, its
   metadata-update path, and the upsert gates — so the two classes could report
