@@ -1820,3 +1820,73 @@ testthat::test_that("addAtlasCohort still guards duplicates without a prebuilt i
     "already registered"
   )
 })
+
+# --- #177: the delete path (lockstep with the concept-set tests) ------------
+
+# Testing: a failed status UPDATE is reported as a failure, and leaves the cohort
+# whole (#177). The tryCatch handler only alerted, so execution fell through to
+# the closing cli_alert_success and a user whose delete failed was told it
+# succeeded. The file was also unlinked *before* the UPDATE, so a failure left
+# the file gone and the row still registered -- an entry claiming an input that
+# is not there. The row is now written first: a file with no row is inert (M11),
+# a row with no file breaks the next load.
+testthat::test_that("a failed cohort delete reports failure and leaves the cohort registered", {
+  setup <- cm_test_seed_manifest_for_queries("mgmt-delete-failure")
+  manifest <- setup$manifest
+
+  row <- manifest$queryCohortsByLabel("Custom SQL Cohort", matchType = "exact")
+  del_id <- as.integer(row$id[[1]])
+  file_path <- cm_test_resolve_path(manifest, row$file_path[[1]])
+  before <- manifest$nCohorts()
+
+  db <- manifest$getDbPath()
+  perms <- fs::file_info(db)$permissions
+  fs::file_chmod(db, "a-w")
+  withr::defer(fs::file_chmod(db, perms))
+
+  testthat::expect_message(
+    deleted <- manifest$deleteCohort(id = del_id, confirm = TRUE),
+    "was not marked as deleted"
+  )
+
+  testthat::expect_length(deleted, 0L)
+  testthat::expect_true(fs::file_exists(file_path))
+  testthat::expect_equal(manifest$nCohorts(), before)
+  testthat::expect_true(any(cm_test_all_rows(manifest)$id == del_id &
+                              cm_test_all_rows(manifest)$status == "active"))
+})
+
+# Testing: a successful delete returns the ids it marked, deepest dependent
+# first, so the call can sit mid-pipeline (#177). Previously both deletes
+# returned invisible(NULL), which tells a caller nothing about what happened --
+# and with cascade = TRUE "what happened" is a set, not a single id.
+# Built from circe fixtures rather than cm_test_seed_parent_with_union(), which
+# needs Capr: a cascade test that skips wherever Capr is absent is a test that
+# runs on nobody's machine but a developer's (§6.4's lesson).
+testthat::test_that("deleteCohort returns the ids it marked deleted", {
+  setup <- cm_test_seed_manifest_for_queries("mgmt-delete-returns")
+  manifest <- setup$manifest
+
+  parents <- manifest$queryCohortsByLabel(
+    labels = c("Chronic Kidney Disease", "Type 2 Diabetes"),
+    matchType = "exact"
+  )
+  manifest$buildUnionCohort(
+    label = "CKD_or_T2D",
+    category = "Derived Cohorts",
+    cohortEntries = parents
+  )
+
+  parent_id <- as.integer(parents$id[[1]])
+  child_id <- as.integer(
+    manifest$queryCohortsByLabel("CKD_or_T2D", matchType = "exact")$id[[1]]
+  )
+
+  deleted <- manifest$deleteCohort(id = parent_id, confirm = TRUE, cascade = TRUE)
+
+  # Deepest dependent first, then the target -- the order the rows were written.
+  testthat::expect_equal(deleted, c(child_id, parent_id))
+  testthat::expect_true(all(
+    cm_test_all_rows(manifest)$status[cm_test_all_rows(manifest)$id %in% deleted] == "deleted"
+  ))
+})

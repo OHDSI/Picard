@@ -1153,7 +1153,8 @@ Pass TRUE to skip the prompt (suitable for scripts).}
     \if{html}{\out{</div>}}
   }
   \subsection{Returns}{
-    Invisibly returns TRUE if successful, FALSE otherwise.
+    Invisibly, the integer id marked deleted; an empty integer vector
+when nothing was deleted (unknown id, cancelled prompt, failed update).
   }
 }
 

@@ -185,6 +185,48 @@
 
 ## Bug Fixes
 
+- **Both deletes soft-delete the manifest row *before* removing the file, and stop
+  on a failed UPDATE (#177).** `deleteCohort()` and `deleteConceptSet()` both ran
+  the file deletion first and reported success unconditionally afterwards: the
+  `tryCatch` handler around the status UPDATE only emitted an alert, so execution
+  fell through to `cli_alert_success()` and a user whose delete had failed was told
+  it succeeded. The concept-set handler's `return(invisible(NULL))` returned from
+  the handler closure, not from the method. The combination left a specific broken
+  state behind — the file gone and the row still registered, an entry claiming an
+  input that is not there, which is what breaks on the next load. The order is now
+  reversed, because the two failure modes are not equally bad: a file with no row
+  is inert (never hashed, generated or exported), while a row with no file is
+  broken. A failed UPDATE now reports the failure, leaves the file on disk and
+  returns without claiming anything was deleted.
+- **`deleteConceptSet()` refreshes the in-memory manifest (#177).** It soft-deleted
+  the row and removed the file but never called `load_manifest_from_db()`, so the
+  memory-backed readers (`nConceptSets()`, `getManifest()`, `getConceptSetById()`,
+  `getConceptSetsByTag()`, `getConceptSetsByLabel()`) kept reporting the deleted
+  entry while `tabulateManifest()` and the `query*()` methods — which read SQLite —
+  reported it gone. The sharp edge was `getConceptSetById()` handing back a live
+  `ConceptSetDef` whose file had just been deleted. `getManifestHash()` was never
+  affected: it takes its row set from SQLite, so task-rerun detection stayed
+  correct throughout. `deleteCohort()` already refreshed. CLAUDE.md now records the
+  rule the omission broke: a method that changes a manifest row leaves
+  `private$.manifest` in agreement with the database, either by refreshing or by
+  maintaining the list inline as `syncManifest()` does.
+- **Deleting an id that is not in the manifest no longer reports success (#177).**
+  `deleteConceptSet()`'s not-found branch was a bare `invisible(NULL)` with no
+  `return()`, so execution carried on with `label` and `file_path` as `NA`, ran the
+  UPDATE against no row, and printed the success message.
+- **`deleteCohort(cascade = TRUE)` no longer drops a cohort from the DBMS when its
+  manifest row could not be marked deleted (#177)**, and its closing message
+  reports what actually happened rather than naming the target unconditionally. The
+  DBMS cleanup iterated the full requested set; it now iterates only the ids whose
+  row actually flipped.
+- Both deletes return something usable: the ids they marked deleted, invisibly —
+  `deleteCohort()` an integer vector, deepest dependent first, `deleteConceptSet()`
+  the single id, and an empty integer vector when nothing was deleted. Both
+  previously returned `invisible(NULL)`, and the concept-set method documented a
+  `TRUE`/`FALSE` it never returned.
+- Both deletes remove the file with `fs::file_delete()` rather than `unlink()`.
+  `unlink()` signals failure with a return code and raises nothing, so the
+  `tryCatch` around it — and its "Could not delete file" warning — could never fire.
 - Internal helpers `cascadeStaleDownstream()` and `findTransitiveDependents()` are
   renamed `cascade_stale_downstream()` and `find_transitive_dependents()`, and
   `CohortManifest`'s private wrappers of the same names are gone — their call sites
