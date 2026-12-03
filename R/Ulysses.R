@@ -247,6 +247,22 @@ UlyssesStudy <- R6::R6Class(
       invisible(NULL)
     },
 
+    # Written as a scaffold file rather than through usethis (which has no
+    # .gitattributes verb), so .initExistingRepo()'s copy-only-what-is-missing
+    # pass picks it up and never overwrites one a study already has.
+    .addGitAttributes = function() {
+      repoPath <- private$.getRepoPath()
+      attributesPath <- fs::path(repoPath, ".gitattributes")
+
+      gitAttributes <- fs::path_package("picard", "templates/gitattributes.txt") |>
+        readr::read_file()
+
+      readr::write_file(x = gitAttributes, file = attributesPath)
+      cli::cli_alert_success("Created {.file {fs::path_rel(attributesPath, start = repoPath)}}")
+
+      return(invisible(attributesPath))
+    },
+
     .addGitIgnore = function() {
       usethis::use_git_ignore(
         c(".Rproj.user", ".Ruserdata", ".Rhistory", ".RData",
@@ -274,6 +290,7 @@ UlyssesStudy <- R6::R6Class(
         cli::cli_alert_success("Created {.file {fs::path_rel(projFile)}}")
         
         private$.addGitIgnore()
+        private$.addGitAttributes()
       }, error = function(e) {
         cli::cli_abort("Failed to initialize R project: {e$message}")
       })

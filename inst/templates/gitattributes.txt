@@ -1,0 +1,31 @@
+# Keep the working tree LF on every platform.
+#
+# picard stores a content hash of every cohort and concept-set definition in
+# the manifest and compares it against the file on disk. A CRLF checkout makes
+# the same definition hash differently, so a collaborator cloning on Windows
+# would see every input as drifted and every cohort as due for regeneration.
+# Windows clones default to core.autocrlf=true, which is what this prevents.
+* text=auto eol=lf
+
+# Definition, config and script files whose bytes feed a hash or a diff.
+*.json text eol=lf
+*.sql  text eol=lf
+*.R    text eol=lf
+*.Rmd  text eol=lf
+*.qmd  text eol=lf
+*.yml  text eol=lf
+*.yaml text eol=lf
+*.md   text eol=lf
+*.csv  text eol=lf
+*.css  text eol=lf
+*.txt  text eol=lf
+
+# Never newline-normalize a binary payload. The cohort and concept-set
+# manifests are committed SQLite databases: git's text heuristic would usually
+# spot them, but a committed database is not a thing to leave to a heuristic.
+*.sqlite binary
+*.rds    binary
+*.xlsx   binary
+*.pptx   binary
+*.png    binary
+*.jpg    binary

@@ -138,11 +138,23 @@ testthat::test_that("makeUlyssesStudySettings initializes a standard repository 
     testthat::expect_false(fs::dir_exists(fs::path(repo_path, rel_path)), info = rel_path)
   }
 
+  # .gitattributes pins LF in the working tree. Manifest hashes are computed by
+  # reading definition files back off disk, so a CRLF checkout would make every
+  # input hash differently and show every cohort as drifted (cf. M7, which fixed
+  # the same defect on the write side).
+  gitattributes <- readr::read_lines(fs::path(repo_path, ".gitattributes"))
+  testthat::expect_true(any(grepl("^\\* text=auto eol=lf", gitattributes)))
+  testthat::expect_true(any(grepl("^\\*\\.json text eol=lf", gitattributes)))
+  # The committed manifests are SQLite databases; newline normalization would
+  # corrupt them, so they are marked binary rather than left to git's heuristic.
+  testthat::expect_true(any(grepl("^\\*\\.sqlite binary", gitattributes)))
+
   expected_files <- c(
     "config.yml",
     "README.md",
     "NEWS.md",
     "main.R",
+    ".gitattributes",
     "AGENTS.md",
     ".agent/reference-docs/01-repository-structure.md",
     ".agent/skills/picard-capr-cohorts/SKILL.md",
