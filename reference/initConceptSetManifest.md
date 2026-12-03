@@ -13,9 +13,17 @@ initConceptSetManifest(path = "inputs/conceptSets")
 
 - path:
 
-  Character. Path to the conceptSets folder. Defaults to
-  `"inputs/conceptSets"`.
+  Character. Path to the conceptSets folder, or anywhere inside the
+  study repository. Defaults to `"inputs/conceptSets"`. The repository
+  root is discovered with
+  [`findStudyProjectRoot()`](https://ohdsi.github.io/Picard/reference/findStudyProjectRoot.md)
+  and the manifest is always created at
+  `<root>/inputs/conceptSets/conceptSetManifest.sqlite`.
 
 ## Value
 
 A `ConceptSetManifest` R6 object (empty, ready for `$add*()` calls).
+
+## See also
+
+[`findStudyProjectRoot()`](https://ohdsi.github.io/Picard/reference/findStudyProjectRoot.md)

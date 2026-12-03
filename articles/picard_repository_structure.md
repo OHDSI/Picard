@@ -419,6 +419,7 @@ that use them. In your task’s section B (Dependencies), source the
 helper files:
 
 ``` r
+
 # Section B. Dependencies
 source(here::here("analysis/src/cohortHelpers.R"))
 source(here::here("analysis/src/outputHelpers.R"))
@@ -813,6 +814,7 @@ Raw results from each pipeline execution, organized hierarchically:
 an output folder via:
 
 ``` r
+
 outputFolder <- setOutputFolder(
   executionSettings = executionSettings,
   pipelineVersion = pipelineVersion,

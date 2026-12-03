@@ -10,8 +10,8 @@ Before running your study pipeline you need two types of inputs:
   covariates, etc.
 
 Picard tracks both through *manifests* — SQLite databases that record
-every definition’s file path, MD5 hash, metadata, and provenance. Each
-session you load the manifest into memory; the SQLite file is the
+every definition’s file path, content hash, metadata, and provenance.
+Each session you load the manifest into memory; the SQLite file is the
 durable source of truth.
 
 This guide focuses on **loading and registering inputs** for day-to-day
@@ -131,6 +131,7 @@ Builder scripts can use it to create execution settings without
 hard-coding either value:
 
 ``` r
+
 executionSettings <- createExecutionSettingsFromConfig(
   configBlock = inputBuilderEnv$configBlock,
   pipelineVersion = inputBuilderEnv$pipelineVersion
@@ -161,6 +162,7 @@ Study](https://ohdsi.github.io/Picard/articles/launching_a_study.md).
 #### Step 1: Connect to ATLAS and import
 
 ``` r
+
 # Credentials are automatically read from ~/.picard/secrets.yml
 atlasConnection <- getAtlasConnection()
 
@@ -193,20 +195,29 @@ file, which is useful for programmatic workflows.
 #### Step 2: Load and review
 
 ``` r
+
 conceptSetManifest <- loadConceptSetManifest()
 conceptSetManifest$tabulateManifest()
 ```
 
 **Auto-sync:**
 [`loadConceptSetManifest()`](https://ohdsi.github.io/Picard/reference/loadConceptSetManifest.md)
-scans `inputs/conceptSets/json/` and reconciles it against the database
-— updated hashes are picked up, records whose file has disappeared are
-flagged as missing, and any `.json` file that isn’t already registered
-in the manifest is treated as an orphan and deleted. Register new
-concept sets explicitly (e.g. `$addConceptSetFile()`,
+scans the top level of `inputs/conceptSets/json/` and reconciles it
+against the database — updated hashes are picked up, and records whose
+file has disappeared are flagged as missing.
+
+Any `.json` file that isn’t registered is **reported, not deleted**.
+Nothing hashes, generates or exports it, so an unregistered file is
+inert rather than a problem to be fixed destructively. Still register
+concept sets explicitly (e.g. `$addConceptSetFile()`,
 `$addCaprConceptSet()`, or `importAtlasConceptSets()`) rather than
-dropping JSON files directly into `json/` — an unregistered file will be
-removed the next time the manifest is loaded.
+dropping JSON into `json/` — otherwise the study will not use it, and
+every load will remind you it is there.
+
+To delete unregistered files deliberately, call
+`conceptSetManifest$cleanupOrphans()`. Only the top level is considered:
+subfolders hold builder support material (a SQL fragment a builder
+reads, a draft) and are never reported or touched.
 
 ### Other import patterns for Concept Sets
 
@@ -215,6 +226,7 @@ with programmatic Capr definitions, then combine them into one manifest
 entry.
 
 ``` r
+
 library(Capr)
 
 conceptSetManifest <- loadConceptSetManifest()
@@ -270,6 +282,7 @@ Study](https://ohdsi.github.io/Picard/articles/launching_a_study.md).
 #### Step 1: Connect to ATLAS and import
 
 ``` r
+
 # Credentials are automatically read from ~/.picard/secrets.yml
 atlasConnection <- getAtlasConnection()
 
@@ -296,12 +309,18 @@ the study uses. By default, re-importing rows that are already
 registered is an error, so the import only adds new rows; pass
 `stopIfExists = FALSE` to update registered rows in place instead.
 
+Each `atlasId` and each `label` may appear **once** in the load file. A
+repeated value is rejected before anything is imported, rather than
+registering the same ATLAS cohort twice — remove or rename the duplicate
+row. The same applies to `conceptSetsLoad.csv`.
+
 **Tip:** You can also pass the dataframe directly without reading from a
 file, which is useful for programmatic workflows.
 
 #### Step 2: Load and review
 
 ``` r
+
 cohortManifest <- loadCohortManifest()
 cohortManifest$tabulateManifest()
 ```
@@ -322,6 +341,7 @@ source the script yourself.
 Capr provides a fluent interface for building cohort definitions in R:
 
 ``` r
+
 library(Capr)
 
 cohortManifest <- loadCohortManifest()
@@ -379,12 +399,17 @@ examples.
 This pattern uses `inputs/cohorts/R/import_sql_cohort.R`.
 
 Custom SQL cohorts let you define cohorts using hand-written SQL
-queries. Place your SQL files in `inputs/cohorts/sql/`:
+queries. `addSqlCohort()` **copies** the file you give it into
+`inputs/cohorts/sql/`, named after the `label`, and registers the copy —
+so the manifest always points at a file inside the study repository and
+stays portable across machines. Your original file is left untouched,
+and it does not need to be inside the repo:
 
 ``` r
+
 cohortManifest <- loadCohortManifest()
 
-# Add a custom SQL cohort (the file must already exist in inputs/cohorts/sql/)
+# Registered as inputs/cohorts/sql/my_custom_cohort.sql, whatever the source path
 cohortManifest$addSqlCohort(
   filePath = here::here("inputs/cohorts/sql/my_custom_cohort.sql"),
   label = "My Custom Cohort",
@@ -392,6 +417,20 @@ cohortManifest$addSqlCohort(
   tags = list(source = "sql")
 )
 ```
+
+Two points worth knowing:
+
+- The `label` fixes the filename at **first registration only**.
+  Renaming a cohort with `$updateCohortLabel()` never moves its file,
+  and re-registering with `stopIfExists = FALSE` restages over the
+  already-registered file rather than creating a second one.
+- Two labels that reduce to the same filename — `"T2D broad"` and
+  `"T2D (broad)"` both give `t_2_d_broad.sql` — are rejected rather than
+  overwriting each other. Give one a more distinct label.
+
+`$addCirceCohort()` and `$addConceptSetFile()` behave the same way,
+staging into `inputs/cohorts/json/` and `inputs/conceptSets/json/`
+respectively.
 
 SQL files must follow SqlRender conventions with parameters prefixed by
 `@`:
@@ -433,6 +472,7 @@ base cohorts must be imported first (via ATLAS, Capr, or SQL).
 Start by loading the cohort manifest.
 
 ``` r
+
 cohortManifest <- loadCohortManifest()
 ```
 
@@ -447,6 +487,7 @@ For derived builders, prefer passing manifest query rows (entries)
 instead of raw IDs.
 
 ``` r
+
 ckdEntry <- cohortManifest$queryCohortsByLabel(
   labels = "Chronic Kidney Disease",
   matchType = "exact"
@@ -474,6 +515,7 @@ Build a cohort of CKD patients with a T2D event in a start-date window
 from 365 days before to 0 days after the base cohort start date.
 
 ``` r
+
 startWindow <- createSubsetStartWindow(
   subsetCohortWindowAnchor = "cohort_start_date",
   startDays = -365,
@@ -495,6 +537,7 @@ cohortManifest$buildSubsetCohortTemporal(
 Build a cohort that includes anyone in either CKD or T2D.
 
 ``` r
+
 cohortManifest$buildUnionCohort(
   label = "CKD_or_T2D",
   category = "Derived Cohorts",
@@ -508,6 +551,7 @@ cohortManifest$buildUnionCohort(
 Build a CKD cohort that excludes patients in T2D.
 
 ``` r
+
 cohortManifest$buildComplementCohort(
   label = "CKD_Without_T2D",
   category = "Derived Cohorts",
@@ -522,6 +566,7 @@ Build a cohort requiring membership in multiple component cohorts
 (intersection style criteria).
 
 ``` r
+
 cohortManifest$buildCompositeCohort(
   label = "CKD_and_T2D_Composite",
   category = "Derived Cohorts",
@@ -537,6 +582,7 @@ Build a demographic subset of CKD patients (for example, age and sex
 criteria).
 
 ``` r
+
 cohortManifest$buildDemographicCohort(
   label = "CKD_Males_40_to_75",
   baseCohortEntry = ckdEntry,
@@ -553,6 +599,7 @@ Split one base cohort into multiple strata plus an automatic
 Unclassified cohort.
 
 ``` r
+
 strata <- list(
   "Female" = list(genderConceptIds = c(8532)),
   "Male" = list(genderConceptIds = c(8507)),
@@ -573,6 +620,7 @@ Filter outcome events to those with prior target exposure in a 30-day
 lookback window.
 
 ``` r
+
 cohortManifest$buildOPriorT(
   label = "Outcome_Prior_Target",
   category = "Derived Cohorts",
@@ -589,6 +637,7 @@ Filter target events to those with prior outcome occurrence in a 30-day
 lookback window.
 
 ``` r
+
 cohortManifest$buildTPriorO(
   label = "Target_Prior_Outcome",
   category = "Derived Cohorts",
@@ -605,6 +654,7 @@ Create a censored version of a target cohort using a censoring event
 cohort.
 
 ``` r
+
 cohortManifest$buildCensorCohort(
   label = "T2D_Censored_At_Death",
   category = "Derived Cohorts",
@@ -644,6 +694,7 @@ left unrendered, for
 to fill in at execution time.
 
 ``` r
+
 cohortManifest <- loadCohortManifest()
 
 # Preferred: entries from manifest query results
@@ -825,6 +876,7 @@ the manifest:
 
 ``` r
 
+
 buildCensoredComplement <- function(
   cohortManifest,
   inclusionEntry,
@@ -868,8 +920,8 @@ does *not* render or bake parameters into the file — keep the template
 in `inputs/cohorts/R/src/sql` and pre-render it yourself (for example
 with
 [`SqlRender::render()`](https://ohdsi.github.io/SqlRender/reference/render.html))
-before registering, since `addSqlCohort()` registers whatever file it’s
-given as-is.
+before registering. `addSqlCohort()` stages a byte-exact copy of
+whatever file it’s given, so anything left unrendered stays unrendered.
 
 ------------------------------------------------------------------------
 
@@ -879,6 +931,7 @@ After the first-time import, subsequent sessions only need the manifest
 load calls:
 
 ``` r
+
 conceptSetManifest <- loadConceptSetManifest()
 cohortManifest     <- loadCohortManifest()
 ```

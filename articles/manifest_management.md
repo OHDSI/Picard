@@ -45,7 +45,7 @@ mirrors loaded from SQLite at startup.
 | `cohort_type` | `circe`, `custom`, `custom_derived`, `union`, `subset`, `complement`, `composite`, `oprior`, `tprior`, `censor` |
 | `source_type` | `circe`, `sql`, `derived` |
 | `file_path` | Path to the SQL/JSON file, stored relative to the study repository root (e.g. `inputs/cohorts/json/mycohort.json`) |
-| `hash` | MD5 of the file **contents** — used by [`generateCohorts()`](https://ohdsi.github.io/Picard/reference/generateCohorts.md) to skip unchanged cohorts |
+| `hash` | SHA-256 of the file **contents**, stored prefixed (`sha256:…`) — used by `syncManifest()` to detect a file that changed on disk. Not the value [`generateCohorts()`](https://ohdsi.github.io/Picard/reference/generateCohorts.md) skips on; see [Hash-based skip logic](#hash-based-skip-logic) |
 | `depends_on` | JSON array of parent cohort IDs (derived cohorts only) |
 | `dependency_rule` | JSON object of build parameters (derived cohorts only) |
 | `status` | `active`, `stale`, `deleted`, or `purged` |
@@ -69,6 +69,7 @@ in-memory list. If you edit SQLite externally, call
 **Loading with automatic sync:**
 
 ``` r
+
 # Auto-sync manifest against disk files on load (default: TRUE)
 manifest <- loadCohortManifest(autoSync = TRUE, verbose = TRUE)
 
@@ -78,17 +79,61 @@ manifest <- loadCohortManifest(autoSync = FALSE)
 
 ### Hash-based skip logic
 
-Every cohort file has an MD5 hash stored in the manifest. At execution
-time,
-[`generateCohorts()`](https://ohdsi.github.io/Picard/reference/generateCohorts.md)
-compares the current file hash to the stored hash and skips cohorts
-whose files have not changed. For derived cohorts, a combined hash of
-parent hashes plus the `dependency_rule` is used.
+There are **two** hashes, and they answer different questions. Mixing
+them up is the usual source of confusion about why a cohort did or did
+not regenerate.
 
-**Stale cohorts** (`status = 'stale'`) bypass the hash check and are
-always re-executed. They are reset to `'active'` automatically after
-successful execution. See [Section 4](#mid-cycle-changes) for how
-cohorts become stale.
+|  | Over what | Stored | Decides |
+|----|----|----|----|
+| the manifest `hash` column | the definition file’s **bytes** | `cohortManifest.sqlite` | whether `syncManifest()` reports the file as changed on disk |
+| the cohort’s **SQL** hash | the **rendered SQL**, line endings normalized | a `_checksum` table in each database’s work schema | whether [`generateCohorts()`](https://ohdsi.github.io/Picard/reference/generateCohorts.md) regenerates the cohort |
+
+So
+[`generateCohorts()`](https://ohdsi.github.io/Picard/reference/generateCohorts.md)
+does **not** compare file hashes. It compares the SQL a cohort currently
+renders to against the checksum recorded in *this* database’s work
+schema, and skips when they match. Two consequences worth knowing:
+
+- The decision is **per database**. The same cohort can be skipped in
+  one database and regenerated in another, because each work schema
+  keeps its own checksum. This is deliberate — builders can make
+  database-specific changes.
+- Reformatting a cohort’s JSON moves the file hash but **not** the SQL
+  hash, because the renderer discards whitespace and key order.
+  `syncManifest()` reports the file as changed; the cohort is not
+  regenerated. That is correct: the definition file changed, the cohort
+  did not.
+
+For derived cohorts the checksum is a combined hash of the parent
+hashes, the `dependency_rule`, and the cohort’s own rendered SQL — so an
+edit to a custom derived SQL file is detected even when its parents are
+untouched.
+
+**Stale cohorts** (`status = 'stale'`) do *not* bypass the check. A
+stale cohort whose checksum still matches this database is skipped, and
+its status is reset to `'active'` — the per-database checksum is the
+authority, not the shared manifest flag. Marking a row stale is
+therefore **not** a way to force regeneration; there is currently no
+force option, so rebuilding means dropping the checksum table. See
+[Section 4](#mid-cycle-changes) for how cohorts become stale.
+
+#### When everything regenerates at once
+
+A cohort’s SQL hash covers the output of `CirceR`, which renders a CIRCE
+JSON definition into SQL. Upgrading `CirceR` can therefore change every
+JSON cohort’s SQL hash **with no definition file edited**, regenerating
+every cohort and rerunning every task. This is correct — the SQL really
+is different — and
+[`generateCohorts()`](https://ohdsi.github.io/Picard/reference/generateCohorts.md)
+now says so rather than leaving it looking like corruption:
+
+    ℹ 12 cohorts regenerated with no change to their definition files.
+      • The rendered SQL changed, which usually means the renderer was upgraded.
+      • Now: "CirceR 1.3.3; SqlRender 1.19.5"
+
+The renderer versions behind each run are recorded in the
+`renderer_versions` column of `exec/logs/task_run_history.csv`, so a
+rebuild can be attributed after the fact.
 
 ### File paths and portability
 
@@ -110,30 +155,31 @@ and resolve every stored path against it, so:
   of its path, so moving between path conventions never changes a hash
   or marks a cohort as changed.
 
-Manifests created with older picard versions may hold
-working-directory-relative or absolute paths. Those still load — a
-compatibility resolver tries the repo-root-relative location, then the
-manifest-folder-relative location, then the absolute path. To rewrite
-them to the current convention in one explicit pass:
+Manifests created with older picard versions held
+working-directory-relative or manifest-folder-relative paths
+(`json/mycohort.json`, written when the working directory was the
+manifest folder). **Opening such a manifest rewrites those once**, as
+part of the schema migration to v1, and reports how many it changed:
 
-``` r
-# Preview what would change
-normalizeCohortManifestPaths(dryRun = TRUE)
+    ℹ Normalized 4 stored file paths in "cohort_manifest" to the repo-root-relative convention.
 
-# Apply — rewrites file_path only; hashes, status and timestamps are untouched
-normalizeCohortManifestPaths()
+Nothing else about the row moves. Only `file_path` is rewritten —
+content hashes, `status` and the change-detection timestamps are
+untouched, and `getManifestHash()` excludes `file_path` entirely, so
+normalizing a path never marks a cohort stale and never reruns a task. A
+row whose file cannot be found under any convention is left exactly as
+it was and reported by `syncManifest()` as missing; a broken row is
+already broken, and refusing to open the manifest over one would be
+worse than opening it.
 
-# Concept-set equivalent
-normalizeConceptSetManifestPaths()
-```
-
-Rows whose file cannot be found are reported as `broken` and left
-unchanged. Ordinary
-[`loadCohortManifest()`](https://ohdsi.github.io/Picard/reference/loadCohortManifest.md)
-/ `syncManifest()` calls never rewrite stored paths — normalization is
-always something you run deliberately. Note that `autoSync = FALSE` only
-turns off file/row reconciliation; it is unrelated to path resolution
-and is not a fix for a manifest that will not load.
+The migration runs once per manifest. After it, a stored path means
+exactly one thing: either repo-root-relative, or absolute. There is no
+longer a compatibility resolver trying several locations and letting
+whichever one happens to exist win — which is what makes the `file_path`
+uniqueness guarantee real rather than decorative, since two spellings of
+the same file would both have satisfied it. Note that `autoSync = FALSE`
+only turns off file/row reconciliation; it is unrelated to path
+resolution and is not a fix for a manifest that will not load.
 
 ------------------------------------------------------------------------
 
@@ -149,6 +195,7 @@ For debugging and validation, you can also execute directly from
 ### Typical manual sequence
 
 ``` r
+
 # Load manifest and attach execution settings
 manifest <- loadCohortManifest()
 manifest$setExecutionSettings(execSettings)
@@ -192,6 +239,7 @@ crucially — **cascades a `stale` flag to all derived cohorts that depend
 on any changed file**.
 
 ``` r
+
 manifest$syncManifest()
 ```
 
@@ -209,10 +257,13 @@ portability](#file-paths-and-portability)) syncs cleanly with no
 spurious updates.
 
 Stale derived cohorts still have valid SQL — their parent data has
-changed but their build logic has not. They will be **re-executed
-automatically** the next time
+changed but their build logic has not. The next
 [`generateCohorts()`](https://ohdsi.github.io/Picard/reference/generateCohorts.md)
-runs (the hash-skip is bypassed for stale cohorts).
+run recomputes each one’s dependency checksum, which has moved because a
+parent’s has, so they are re-executed and reset to `'active'`. Note the
+stale flag itself does not force this: a stale cohort whose checksum
+still matches *this* database is skipped and reset anyway. See
+[Hash-based skip logic](#hash-based-skip-logic).
 
 ### Checking for ATLAS updates (mid-cycle)
 
@@ -223,6 +274,7 @@ in ATLAS have been updated. This is done in two phases:
 hashes:
 
 ``` r
+
 # For cohorts
 manifest$checkAtlasCohorts(atlasConnection)
 
@@ -236,6 +288,7 @@ This returns a report of which definitions have changed in ATLAS.
 files:
 
 ``` r
+
 # For cohorts
 manifest$updateAtlasCohorts(atlasConnection)
 
@@ -254,6 +307,7 @@ run
 ### Review stale cohorts
 
 ``` r
+
 # See which derived cohorts are waiting for re-execution
 manifest$reviewStaleCohorts()
 ```
@@ -265,8 +319,9 @@ union cohort, or change demographic filters), the derived cohort SQL
 needs to be re-rendered — not just re-executed. The workflow is:
 
 ``` r
+
 # 1. Clear all derived cohorts (keeps base cohort registrations)
-resetCohortManifest(manifest = manifest, scope = "derived")
+manifest$clearDerivedCohorts()
 
 # 2. Re-run your build script with corrected parameters
 manifest$buildUnionCohort(
@@ -281,6 +336,7 @@ manifest$buildUnionCohort(
 ### Update label, category, or tags
 
 ``` r
+
 # Update label
 manifest$updateCohortLabel(cohortId = 3L, newLabel = "Metformin Initiators (revised)")
 
@@ -298,6 +354,7 @@ delete). The cohort is excluded from generation but the record is
 preserved for audit trail.
 
 ``` r
+
 # Soft delete (default)
 manifest$deleteCohort(id = 3L, confirm = TRUE)
 
@@ -317,55 +374,70 @@ deletion from SQLite, use administrative database tools directly.
 
 ## Reset
 
-Use
-[`resetCohortManifest()`](https://ohdsi.github.io/Picard/reference/resetCohortManifest.md)
-when you need to clear cohort data. Choose the scope based on what you
-want to preserve:
+Clearing cohort data splits into two operations, because they are not
+two intensities of the same thing.
 
-| Scope | SQLite | `derived/` | `json/` + `sql/` | OMOP tables |
-|----|----|----|----|----|
-| `"derived"` | Updated (derived rows removed) | Deleted | Kept | Not touched |
-| `"manifest"` | Deleted | Deleted | Kept | Not touched |
-| `"full"` | Deleted | Deleted | Deleted | Dropped |
+**`manifest$clearDerivedCohorts()`** is part of the authoring loop. It
+drops the derived cohort rows and the generated SQL in `derived/`,
+leaving the manifest database and every base cohort in place. Safe to
+run repeatedly while iterating on build parameters.
 
-### Which scope do I need?
+**[`resetCohortManifest()`](https://ohdsi.github.io/Picard/reference/resetCohortManifest.md)**
+is a teardown. Both of its scopes delete the manifest database:
 
-- **Rebuilding derived pipeline with new parameters** → `"derived"`.
-  Your base cohort registrations and ATLAS imports are preserved; just
-  re-run the `$build*()` calls.
-- **Corrupt or restructured database** → `"manifest"`. Source files are
-  kept; call
+|  | SQLite | `derived/` | `json/` + `sql/` | `cohortsLoad.csv` | OMOP tables |
+|----|----|----|----|----|----|
+| `clearDerivedCohorts()` | Kept (derived rows removed) | Cleared | Kept | Kept | Not touched |
+| `scope = "manifest"` (default) | Deleted | Deleted | Deleted\* | Kept | Not touched |
+| `scope = "full"` | Deleted | Deleted | Deleted | Deleted | Dropped |
+
+\* Pass `archive = TRUE` to copy `json/` and `sql/` to a timestamped
+directory under `_archive/` first. Without it they are deleted outright.
+
+### Which do I need?
+
+- **Rebuilding the derived pipeline with new parameters** →
+  `manifest$clearDerivedCohorts()`. Base cohort registrations and ATLAS
+  imports are preserved; re-run the `$build*()` calls.
+- **Corrupt or restructured database** →
+  `resetCohortManifest(scope = "manifest", archive = TRUE)`, so the
+  source files survive. Then call
   [`initCohortManifest()`](https://ohdsi.github.io/Picard/reference/initCohortManifest.md)
-  then re-register via `$add*()` or `$importAtlasCohorts()`.
-- **Complete restart** → `"full"`. Requires `executionSettings` to drop
-  OMOP tables. Use with caution.
+  and re-register via `$add*()` or `$importAtlasCohorts()`.
+- **Complete restart** → `scope = "full"`. Requires `executionSettings`
+  to drop OMOP tables. Use with caution.
 
 ``` r
-# Rebuild derived pipeline only (keeps base cohorts)
-resetCohortManifest(manifest = manifest, scope = "derived")
 
-# Wipe manifest DB, keep json/ and sql/ source files
-# With archive: creates timestamped backup before deletion
+# Rebuild the derived tier only (keeps the manifest and base cohorts)
+manifest$clearDerivedCohorts()
+
+# Tear down the manifest DB, keeping json/ and sql/ in a timestamped archive
 resetCohortManifest(cohortsFolderPath = here::here("inputs/cohorts"),
-                    scope = "manifest",
-                    archive = TRUE)  # create backup at inputs/cohorts/.archive/
+                    scope             = "manifest",
+                    archive           = TRUE)
 
-# Full nuclear reset (also drops OMOP cohort tables)
-resetCohortManifest(manifest          = manifest,
-                    scope             = "full",
+# Full reset (also drops OMOP cohort tables)
+resetCohortManifest(scope             = "full",
                     executionSettings = execSettings,
                     archive           = TRUE)
 ```
 
-All scopes prompt for confirmation. Pass `confirm = FALSE` to skip in
-scripts.
+Both prompt for confirmation. Pass `confirm = FALSE` to skip in scripts
+— note that
+[`resetCohortManifest()`](https://ohdsi.github.io/Picard/reference/resetCohortManifest.md)
+takes a folder path rather than a manifest object, since it is a
+teardown of what is on disk.
 
-When `archive = TRUE`, the SQLite database is backed up to `.archive/`
-with a timestamp before being deleted, allowing recovery if needed.
+Any live `CohortManifest` object pointing at a torn-down manifest
+becomes unusable: its next method call aborts, rather than silently
+recreating an empty database. Create a fresh one with
+[`initCohortManifest()`](https://ohdsi.github.io/Picard/reference/initCohortManifest.md).
 
 ### Concept set manifest reset
 
 ``` r
+
 # Delete only the SQLite DB; json/ files are archived (or deleted, if archive = FALSE) —
 # re-register them explicitly with $addConceptSetFile() afterward, they are not auto-restored
 resetConceptSetManifest(scope = "manifest")
@@ -393,6 +465,7 @@ The manifest provides two methods for viewing cohort metadata:
 **Interactive Viewing (Recommended for Exploration)**
 
 ``` r
+
 # Open an interactive RStudio viewer with streamlined metadata
 # Shows: id, label, category, tags, file_path
 manifest$viewManifest()
@@ -413,6 +486,7 @@ manifest$viewManifest(tags_format = "wide")  # Excel-like view
 **Programmatic Tabulation (for pipelines/analysis)**
 
 ``` r
+
 # Full tabular view with all columns (id, label, category, tags, file_path, hash, source_type, cohort_type, status, depends_on, created_at, deleted_at)
 tbl <- manifest$tabulateManifest()
 
@@ -439,6 +513,7 @@ tbl_wide <- manifest$tabulateManifest(tags_format = "wide")
 #### Other Cohort Review Methods
 
 ``` r
+
 # Stale cohorts (files changed since last execution, need regeneration)
 manifest$reviewStaleCohorts()
 
@@ -452,6 +527,7 @@ plotCohortGraph(manifest)
 ### Concept set manifest
 
 ``` r
+
 csm <- loadConceptSetManifest(autoSync = TRUE, verbose = TRUE)
 
 # Interactive view (recommended for exploring)
@@ -482,6 +558,7 @@ processes every concept set in the manifest; narrow the output by
 `sourceVocabs`:
 
 ``` r
+
 csm$setExecutionSettings(execSettings)
 csm$extractSourceCodes(sourceVocabs = c("ICD10CM", "ICD9CM"))
 ```
@@ -514,6 +591,7 @@ reloads.
 #### Add or overwrite a tag
 
 ``` r
+
 # Add a single tag (non-destructive; existing tags are preserved)
 manifest$addCohortTag(cohortId = 5L, tagName = "status", tagValue = "approved")
 ```
@@ -521,6 +599,7 @@ manifest$addCohortTag(cohortId = 5L, tagName = "status", tagValue = "approved")
 #### Get all tags for a cohort
 
 ``` r
+
 # Retrieve all tags as a named list
 manifest$getCohortTags(cohortId = 5L)
 # Returns: list(status = "approved", owner = "alice")
@@ -529,6 +608,7 @@ manifest$getCohortTags(cohortId = 5L)
 #### Get a single tag value
 
 ``` r
+
 # Quick retrieval of one tag value (returns NULL if not found)
 manifest$getTagValue(cohortId = 5L, tagName = "status")
 # Returns: "approved"
@@ -537,6 +617,7 @@ manifest$getTagValue(cohortId = 5L, tagName = "status")
 #### Modify an existing tag value
 
 ``` r
+
 # Change the value of an existing tag
 manifest$modifyCohortTagValue(
   cohortId = 5L,
@@ -549,6 +630,7 @@ manifest$modifyCohortTagValue(
 #### Remove a tag
 
 ``` r
+
 # Delete a specific tag without affecting others
 manifest$removeCohortTag(cohortId = 5L, tagName = "owner")
 # Logs: Removed tag 'owner' from cohort 5
@@ -557,6 +639,7 @@ manifest$removeCohortTag(cohortId = 5L, tagName = "owner")
 #### Merge multiple tags (non-destructive)
 
 ``` r
+
 # Add or overwrite only specified tags; existing tags are preserved
 manifest$mergeTagsIntoCohort(
   cohortId = 5L,
@@ -573,6 +656,7 @@ manifest$mergeTagsIntoCohort(
 #### Rename a tag key across cohorts
 
 ``` r
+
 # Rename a tag name (e.g., "owner" → "responsible_party") across all cohorts
 # that have it, or a specific subset
 manifest$renameTagKey(
@@ -592,6 +676,7 @@ manifest$renameTagKey(
 #### Bulk modify a tag value
 
 ``` r
+
 # Find all cohorts where tagName = oldValue and update to newValue
 manifest$bulkModifyTagValue(
   tagName = "status",
@@ -606,6 +691,7 @@ manifest$bulkModifyTagValue(
 #### Query by tag name and value (string format)
 
 ``` r
+
 # Find cohorts with a specific tag name and value
 manifest$queryCohortsByTag(tagStrings = "status: approved")
 
@@ -627,6 +713,7 @@ Returns a tibble of matching cohorts or `NULL` if none found.
 #### Query by tag name only
 
 ``` r
+
 # Find all cohorts that have a specific tag (regardless of value)
 manifest$queryCohortsByTagName(tagName = "owner")
 ```
@@ -636,6 +723,7 @@ Returns a tibble of cohorts with that tag or `NULL`.
 #### Query by named list (cleaner syntax)
 
 ``` r
+
 # Cleaner syntax for AND-logic multi-tag queries
 manifest$queryCohortsWithTagValues(
   tagValueMapping = list(
@@ -655,6 +743,7 @@ Returns a tibble or `NULL`.
 #### Find cohorts missing a tag
 
 ``` r
+
 # Quality check: which cohorts don't have an owner tag?
 unowned <- manifest$queryCohortsMissingTag(tagName = "owner")
 
@@ -667,6 +756,7 @@ unowned <- manifest$queryCohortsMissingTag(tagName = "owner")
 #### Get all unique tag names
 
 ``` r
+
 # Discover all tag names in use across the manifest (sorted alphabetically)
 manifest$listAllUniqueTags()
 # Returns: c("owner", "qa_date", "qa_status", "status", "type")
@@ -675,6 +765,7 @@ manifest$listAllUniqueTags()
 #### Get summary of tag values
 
 ``` r
+
 # For a specific tag, see all unique values and which cohorts use them
 manifest$getTagValuesSummary(tagName = "status")
 
@@ -691,6 +782,7 @@ Sorted by count (descending). Useful for auditing tag usage patterns.
 ### Complete workflow example
 
 ``` r
+
 # 1. Load and inspect
 manifest <- loadCohortManifest()
 

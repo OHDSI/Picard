@@ -66,6 +66,12 @@ repository. It:
 Use `checkAtlasConceptSets()` first to identify which concept sets have
 changed, then call this method to apply updates.
 
+The mirror of `cleanupMissing()`: that repairs rows with no file, this
+removes files with no row. `syncManifest()` reports them but does not
+delete them – a file with no row is inert, so the invariant does not
+need enforcing by destruction. Only the top level of `json/` is
+considered; anything nested is support material.
+
 **Requirements:**
 
 - ExecutionSettings must be initialized with a valid database connection
@@ -222,6 +228,12 @@ concept set:
 
 - [`ConceptSetManifest$viewManifest()`](#method-ConceptSetManifest-viewManifest)
 
+- [`ConceptSetManifest$statusReport()`](#method-ConceptSetManifest-statusReport)
+
+- [`ConceptSetManifest$print()`](#method-ConceptSetManifest-print)
+
+- [`ConceptSetManifest$reloadFromDb()`](#method-ConceptSetManifest-reloadFromDb)
+
 - [`ConceptSetManifest$getDbPath()`](#method-ConceptSetManifest-getDbPath)
 
 - [`ConceptSetManifest$getProjectRoot()`](#method-ConceptSetManifest-getProjectRoot)
@@ -304,6 +316,8 @@ concept set:
 
 - [`ConceptSetManifest$updateAtlasConceptSets()`](#method-ConceptSetManifest-updateAtlasConceptSets)
 
+- [`ConceptSetManifest$cleanupOrphans()`](#method-ConceptSetManifest-cleanupOrphans)
+
 - [`ConceptSetManifest$cleanupMissing()`](#method-ConceptSetManifest-cleanupMissing)
 
 - [`ConceptSetManifest$syncManifest()`](#method-ConceptSetManifest-syncManifest)
@@ -369,11 +383,25 @@ sets that a task can depend on. Used by the study pipeline (via
 [`shouldRerunTask()`](https://ohdsi.github.io/Picard/reference/shouldRerunTask.md)):
 when it changes, tasks rerun.
 
-This is distinct from a concept set's *definition hash*
-(`ConceptSetDef$getHash()`), which covers only the expression JSON.
+This is distinct from a concept set's stored hash
+(`ConceptSetDef$getHash()`), which is the byte-exact hash of the JSON
+file on disk and is what the manifest `hash` column holds. The
+per-concept-set component folded in here is a different value: a SHA256
+over the *canonicalized* expression JSON, so a cosmetic reformat of the
+file does not rerun tasks even though it does register as file drift.
 Tasks also select or group concept sets by label, category, or tag, so a
 change to that metadata changes the analysis even when no definition
 changed.
+
+The cohort manifest reaches the same property by a different route: its
+per-cohort component is the hash of the *rendered SQL*, and rendering
+already discards JSON whitespace and key order, so it needs no explicit
+canonicalization. The asymmetry is required rather than drift — a
+concept set has no renderer, so canonicalizing the expression is the
+only way to get reformat-immunity. Measured: both sides are stable under
+a whitespace reformat and a key reorder. Do not "align" them by making
+the concept-set side hash its raw JSON; that would reintroduce spurious
+task reruns.
 
 For each concept set, ordered by id, the hash combines:
 
@@ -383,8 +411,12 @@ For each concept set, ordered by id, the hash combines:
   cosmetic reformat does not move the hash), or the sentinel
   `"<missing>"` when the file is absent from disk
 
-The stored file path is excluded, so path normalization does not force
-spurious reruns.
+JSON-valued columns are canonicalized before hashing: whitespace is
+normalized and object keys are sorted recursively, so supplying the same
+tags in a different order does not move the hash, while reordering a
+JSON array does – an array's order is part of its meaning. The stored
+file path is excluded, so path normalization does not force spurious
+reruns.
 
 #### Usage
 
@@ -434,17 +466,19 @@ tags_format parameter.
 
 ### `ConceptSetManifest$viewManifest()`
 
-View the concept set manifest in RStudio viewer
+View the concept set manifest in an interactive table
 
-Opens an interactive RStudio viewer showing key concept set metadata:
-id, label, category, tags, and file_path. This is a convenience function
-for exploring manifest contents without console clutter.
+Opens a [`DT::datatable()`](https://rdrr.io/pkg/DT/man/datatable.html)
+showing key concept set metadata: id, label, category, tags, status, and
+file_path. A convenience for exploring the manifest without console
+clutter.
 
 #### Usage
 
     ConceptSetManifest$viewManifest(
       filter = c("active", "deleted", "all"),
-      tags_format = c("nested", "json", "wide")
+      tags_format = c("nested", "json", "wide"),
+      tagDelimiter = " | "
     )
 
 #### Arguments
@@ -457,16 +491,75 @@ for exploring manifest contents without console clutter.
 
   Character. One of "nested", "json", or "wide".
 
-  - "nested" (default): Tags as structured nested tibble
+  - "nested" (default): tags flattened to readable `key: value` pairs. A
+    browser table cannot render the nested tibble that
+    `tabulateManifest()` returns, so the viewer flattens it.
 
-  - "json": Tags as raw JSON string
+  - "json": tags as the raw stored JSON string
 
-  - "wide": Tags expanded into individual columns
+  - "wide": tags expanded into one column per tag key
+
+- `tagDelimiter`:
+
+  Character. Separator between tag pairs when `tags_format = "nested"`.
+  Default `" | "`.
 
 #### Returns
 
-Invisibly returns the tibble displayed in the viewer. Get the manifest
-path
+Invisibly returns the tibble displayed in the viewer.
+
+------------------------------------------------------------------------
+
+### `ConceptSetManifest$statusReport()`
+
+Generate a status report for the manifest
+
+Prints a summary table of every registered concept set. The cohort
+manifest's report also carries the source route and the dependency
+graph; concept sets have neither, so this shows what there is rather
+than padding out empty columns.
+
+#### Usage
+
+    ConceptSetManifest$statusReport()
+
+#### Returns
+
+Invisible tibble with columns: id, label, category, status.
+
+------------------------------------------------------------------------
+
+### `ConceptSetManifest$print()`
+
+Print a friendly view of the ConceptSetManifest
+
+Displays key metadata about the manifest and its contents. There is no
+stale tier to report: nothing is generated into the CDM for a concept
+set, so there is nothing for it to go stale against.
+
+#### Usage
+
+    ConceptSetManifest$print()
+
+#### Returns
+
+Invisible self. Reload the in-memory manifest from the SQLite database
+
+------------------------------------------------------------------------
+
+### `ConceptSetManifest$reloadFromDb()`
+
+Re-reads all active concept set records from SQLite and rebuilds the
+in-memory list of ConceptSetDef objects. Useful after changes made to
+the database outside this object.
+
+#### Usage
+
+    ConceptSetManifest$reloadFromDb()
+
+#### Returns
+
+Invisible self. Get the manifest path
 
 ------------------------------------------------------------------------
 
@@ -580,7 +673,12 @@ Register a local CIRCE JSON file in the manifest
 
 - `filePath`:
 
-  Character. Absolute or relative path to a valid CIRCE JSON file.
+  Character. Path to the source concept set JSON file. Read and
+  **copied** into `inputs/conceptSets/json/` under a name derived from
+  `label`; the copy is what the manifest registers, so a row always
+  points at a file inside the study repository. The caller's original
+  file is left untouched. Two labels reducing to the same filename are
+  rejected rather than overwriting each other.
 
 - `label`:
 
@@ -613,7 +711,8 @@ Fetch a single concept set from ATLAS and register it in the manifest
       category = "init",
       tags = list(),
       atlasConnection = NULL,
-      stopIfExists = TRUE
+      stopIfExists = TRUE,
+      atlasIndex = NULL
     )
 
 #### Arguments
@@ -651,6 +750,17 @@ Fetch a single concept set from ATLAS and register it in the manifest
   — same ID and file path, hash refreshed, `category`/`tags`/atlasId
   replaced. An unchanged definition leaves the file untouched. Default:
   TRUE (fail-safe).
+
+- `atlasIndex`:
+
+  Named list or NULL. An optional prebuilt atlasId lookup from
+  `manifest_atlas_index()`, used instead of scanning the manifest.
+  `importAtlasConceptSets()` builds one once and passes it to every row,
+  which is what keeps a bulk import linear rather than quadratic. An
+  index is a snapshot taken before the first insert, so a caller reusing
+  one across several adds must ensure the atlasIds are distinct — which
+  is why `importAtlasConceptSets()` rejects a duplicate atlasId in the
+  load file. Leave `NULL` (default) for a standalone call.
 
 #### Returns
 
@@ -1204,7 +1314,8 @@ Soft delete a concept set (mark as deleted, preserve record)
 
 #### Returns
 
-Invisibly returns TRUE if successful, FALSE otherwise.
+Invisibly, the integer id marked deleted; an empty integer vector when
+nothing was deleted (unknown id, cancelled prompt, failed update).
 
 ------------------------------------------------------------------------
 
@@ -1220,11 +1331,12 @@ as JSON, and registers it in the manifest.
 #### Usage
 
     ConceptSetManifest$combineConceptSets(
-      conceptSetIds,
+      conceptSetIds = NULL,
       combinedLabel,
       combinedCategory = "combined",
       combinedTags = list(),
-      stopIfExists = TRUE
+      stopIfExists = TRUE,
+      conceptSetEntries = NULL
     )
 
 #### Arguments
@@ -1257,6 +1369,14 @@ as JSON, and registers it in the manifest.
   — it keeps its ID and file path, and `combinedCategory`/
   `combinedTags` replace the registered metadata. Default: TRUE
   (fail-safe).
+
+- `conceptSetEntries`:
+
+  Data frame. Manifest entry rows (from a query method or
+  `tabulateManifest()`) whose `id` column names the concept sets to
+  combine. The preferred route: the rows carry their labels, so the log
+  says what was combined rather than which ids. Provide this or
+  `conceptSetIds`, not both.
 
 #### Returns
 
@@ -1650,6 +1770,27 @@ label, atlasId, filePath, hasChanged, localHash, remoteHash
 
 ------------------------------------------------------------------------
 
+### `ConceptSetManifest$cleanupOrphans()`
+
+Delete concept-set files that have no manifest row
+
+#### Usage
+
+    ConceptSetManifest$cleanupOrphans(confirm = FALSE)
+
+#### Arguments
+
+- `confirm`:
+
+  Logical. If FALSE (default), list the files and ask for confirmation.
+  Pass TRUE to skip the prompt in automation.
+
+#### Returns
+
+Invisible character vector of the paths removed.
+
+------------------------------------------------------------------------
+
 ### `ConceptSetManifest$cleanupMissing()`
 
 Clean up missing concept sets from manifest
@@ -1690,27 +1831,32 @@ Stored file paths are resolved against the study repository root before
 any disk comparison, and hashes are computed from file contents only, so
 a row is reported as `"hash_updated"` only when the file's contents
 actually changed — never because its stored path used an older
-convention. To rewrite legacy stored paths to the current
-repo-root-relative form, run
-[`normalizeConceptSetManifestPaths()`](https://ohdsi.github.io/Picard/reference/normalizeConceptSetManifestPaths.md)
-once.
+convention, and never because its stored hash predates the current hash
+format. A row whose hash is merely in the older format, and which still
+describes its file exactly, is rewritten and reported as
+`"hash_rebaselined"` instead. To Legacy stored paths were rewritten to
+the repo-root-relative form when the manifest was migrated to schema v1,
+so every stored path is a single convention by the time this method sees
+it.
 
 #### Usage
 
-    ConceptSetManifest$syncManifest(strict_mode = TRUE)
+    ConceptSetManifest$syncManifest(orphanAction = c("warn", "remove"))
 
 #### Arguments
 
-- `strict_mode`:
+- `orphanAction`:
 
-  Logical. If TRUE (default), automatically removes orphaned files found
-  on disk. If FALSE, only warns about them without deletion. Default:
-  TRUE.
+  Character. What to do about concept-set files that have no manifest
+  row. `"warn"` (the default) reports them and leaves them alone;
+  `"remove"` deletes them. Prefer `$cleanupOrphans()`. Only the top
+  level of `json/` is scanned.
 
 #### Returns
 
 Data frame with columns: id, label, action (`"hash_updated"`,
-`"missing_flagged"`, `"unchanged"`, or `"auto_removed_orphan"`).
+`"hash_rebaselined"`, `"missing_flagged"`, `"unchanged"`, or
+`"auto_removed_orphan"`).
 
 ------------------------------------------------------------------------
 

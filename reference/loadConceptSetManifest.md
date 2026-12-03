@@ -11,6 +11,7 @@ loadConceptSetManifest(
   conceptSetsFolderPath = here::here("inputs/conceptSets"),
   executionSettings = NULL,
   autoSync = TRUE,
+  orphanAction = c("warn", "remove"),
   verbose = TRUE
 )
 ```
@@ -19,8 +20,12 @@ loadConceptSetManifest(
 
 - conceptSetsFolderPath:
 
-  Character. Path to the conceptSets folder. Defaults to
-  `here::here("inputs/conceptSets")`.
+  Character. Path to the conceptSets folder, or anywhere inside the
+  study repository. Defaults to `here::here("inputs/conceptSets")`. The
+  repository root is discovered with
+  [`findStudyProjectRoot()`](https://ohdsi.github.io/Picard/reference/findStudyProjectRoot.md)
+  and the manifest is always read from
+  `<root>/inputs/conceptSets/conceptSetManifest.sqlite`.
 
 - executionSettings:
 
@@ -34,6 +39,15 @@ loadConceptSetManifest(
   resolution, and FALSE is not a workaround for a manifest that fails to
   load.
 
+- orphanAction:
+
+  Character. What to do about definition files that have no manifest
+  row. `"warn"` (default) reports them and leaves them alone; `"remove"`
+  deletes them. A file with no row is inert — nothing hashes or exports
+  it — so loading a manifest does not destroy unregistered work. To
+  delete them deliberately, call `$cleanupOrphans()` rather than
+  reloading with `"remove"`.
+
 - verbose:
 
   Logical. If TRUE (default), prints informative messages.
@@ -46,14 +60,12 @@ ConceptSetManifest object.
 
 Concept-set file paths are stored **relative to the study repository
 root**, so a manifest loads identically on any machine and from any
-working directory. Manifests created before this convention may hold
+working directory. Manifests created before this convention held
 working-directory-relative, manifest-folder-relative, or absolute paths;
-those still resolve through a compatibility fallback, and
-[`normalizeConceptSetManifestPaths()`](https://ohdsi.github.io/Picard/reference/normalizeConceptSetManifestPaths.md)
-rewrites them to the current convention in one explicit pass. Ordinary
-loads never modify the SQLite file.
+opening one rewrites those to the repo-root-relative form once, as part
+of the schema migration to v1. Normalizing a path never moves a hash,
+because the `hash` column is over file contents.
 
 ## See also
 
-[`normalizeConceptSetManifestPaths()`](https://ohdsi.github.io/Picard/reference/normalizeConceptSetManifestPaths.md),
 [`findStudyProjectRoot()`](https://ohdsi.github.io/Picard/reference/findStudyProjectRoot.md)

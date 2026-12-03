@@ -59,7 +59,17 @@ workDatabaseSchema (where cohort results are written)
 cohortTable (destination table name)
 tempEmulationSchema if needed for the database platform
 
-"><meta property="og:description" content="An R6 class that manages a collection of CohortDef objects and maintains
+
+The mirror of cleanupMissing(): that repairs rows with no file,
+this removes files with no row.
+syncManifest() reports unregistered files but does not delete
+them, because a file with no row is inert – nothing hashes, generates or
+exports it – so the 1 row = 1 file invariant does not need enforcing by
+destruction. Deletion is therefore something you call, not something a
+load does on your behalf.
+Only the top level of json/, sql/ and derived/ is
+considered. Registered definitions are always written flat into those
+folders, so anything nested is builder support material and out of scope."><meta property="og:description" content="An R6 class that manages a collection of CohortDef objects and maintains
 metadata in a SQLite database.
 The CohortManifest class manages multiple cohort definitions and stores their
 metadata in a SQLite database located at inputs/cohorts/cohortManifest.sqlite.
@@ -119,7 +129,17 @@ workDatabaseSchema (where cohort results are written)
 cohortTable (destination table name)
 tempEmulationSchema if needed for the database platform
 
-"></head><body>
+
+The mirror of cleanupMissing(): that repairs rows with no file,
+this removes files with no row.
+syncManifest() reports unregistered files but does not delete
+them, because a file with no row is inert – nothing hashes, generates or
+exports it – so the 1 row = 1 file invariant does not need enforcing by
+destruction. Deletion is therefore something you call, not something a
+load does on your behalf.
+Only the top level of json/, sql/ and derived/ is
+considered. Registered definitions are always written flat into those
+folders, so anything nested is builder support material and out of scope."></head><body>
     <a href="#main" class="visually-hidden-focusable">Skip to contents</a>
 
 
@@ -127,7 +147,7 @@ tempEmulationSchema if needed for the database platform
 
     <a class="navbar-brand me-2" href="../index.html">picard</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Released version">0.0.8</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Released version">0.0.9</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -198,7 +218,17 @@ backward compatibility.</p>
 <li><p>workDatabaseSchema (where cohort results are written)</p></li>
 <li><p>cohortTable (destination table name)</p></li>
 <li><p>tempEmulationSchema if needed for the database platform</p></li>
-</ul></div>
+</ul><p>The mirror of <code>cleanupMissing()</code>: that repairs rows with no file,
+this removes files with no row.</p>
+<p><code>syncManifest()</code> reports unregistered files but does not delete
+them, because a file with no row is inert – nothing hashes, generates or
+exports it – so the 1 row = 1 file invariant does not need enforcing by
+destruction. Deletion is therefore something you call, not something a
+load does on your behalf.</p>
+<p>Only the top level of <code>json/</code>, <code>sql/</code> and <code>derived/</code> is
+considered. Registered definitions are always written flat into those
+folders, so anything nested is builder support material and out of scope.</p>
+    </div>
 
 
     <div class="section level2">
@@ -213,6 +243,7 @@ backward compatibility.</p>
 <li><p><a href="#method-CohortManifest-tabulateManifest"><code>CohortManifest$tabulateManifest()</code></a></p></li>
 <li><p><a href="#method-CohortManifest-viewManifest"><code>CohortManifest$viewManifest()</code></a></p></li>
 <li><p><a href="#method-CohortManifest-reviewStaleCohorts"><code>CohortManifest$reviewStaleCohorts()</code></a></p></li>
+<li><p><a href="#method-CohortManifest-clearDerivedCohorts"><code>CohortManifest$clearDerivedCohorts()</code></a></p></li>
 <li><p><a href="#method-CohortManifest-reloadFromDb"><code>CohortManifest$reloadFromDb()</code></a></p></li>
 <li><p><a href="#method-CohortManifest-getDbPath"><code>CohortManifest$getDbPath()</code></a></p></li>
 <li><p><a href="#method-CohortManifest-getProjectRoot"><code>CohortManifest$getProjectRoot()</code></a></p></li>
@@ -276,6 +307,7 @@ backward compatibility.</p>
 <li><p><a href="#method-CohortManifest-buildOPriorT"><code>CohortManifest$buildOPriorT()</code></a></p></li>
 <li><p><a href="#method-CohortManifest-buildTPriorO"><code>CohortManifest$buildTPriorO()</code></a></p></li>
 <li><p><a href="#method-CohortManifest-buildCensorCohort"><code>CohortManifest$buildCensorCohort()</code></a></p></li>
+<li><p><a href="#method-CohortManifest-cleanupOrphans"><code>CohortManifest$cleanupOrphans()</code></a></p></li>
 <li><p><a href="#method-CohortManifest-cleanupMissing"><code>CohortManifest$cleanupMissing()</code></a></p></li>
 <li><p><a href="#method-CohortManifest-clone"><code>CohortManifest$clone()</code></a></p></li>
 </ul></div><p></p><hr><a id="method-CohortManifest-initialize"></a><div class="section">
@@ -336,8 +368,12 @@ loaded cohort, or the sentinel <code>"&lt;missing&gt;"</code> when the cohort
 file is absent from disk</p></li>
 </ul><p>Because the definition hash is over the rendered SQL, a cosmetic
 reformat of a cohort's JSON that renders to identical SQL does not move
-the hash. The stored file path is excluded, so path normalization does
-not force spurious reruns.</p><div class="section">
+the hash. JSON-valued columns are canonicalized the same way: whitespace
+is normalized and object keys are sorted recursively, so supplying the
+same tags in a different order does not move the hash, while reordering
+a JSON array does – an array's order is part of its meaning. The stored
+file path is excluded, so path normalization does not force spurious
+reruns.</p><div class="section">
 <h4 id="usage-2">Usage<a class="anchor" aria-label="anchor" href="#usage-2"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">getManifestHash</span><span class="op">(</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
@@ -410,13 +446,14 @@ run. Use <code>filter = "stale"</code> to see just those, or read the
 
 <p></p><hr><a id="method-CohortManifest-viewManifest"></a><div class="section">
 <h3 id="cohortmanifest-viewmanifest-"><code>CohortManifest$viewManifest()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-viewmanifest-"></a></h3>
-<p>View the cohort manifest in RStudio viewer</p>
-<p>Opens an interactive RStudio viewer showing key cohort metadata:
-id, label, category, tags, status, and file_path. This is a convenience
-function for exploring manifest contents without console clutter.</p><div class="section">
+<p>View the cohort manifest in an interactive table</p>
+<p>Opens a <code><a href="https://rdrr.io/pkg/DT/man/datatable.html" class="external-link">DT::datatable()</a></code> showing key cohort metadata: id, label,
+category, tags, status, and file_path. A convenience for exploring the
+manifest without console clutter.</p><div class="section">
 <h4 id="usage-5">Usage<a class="anchor" aria-label="anchor" href="#usage-5"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">viewManifest</span><span class="op">(</span></span>
 <span>  filter <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"active"</span>, <span class="st">"deleted"</span>, <span class="st">"stale"</span>, <span class="st">"all"</span><span class="op">)</span>,</span>
+<span>  tags_format <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"nested"</span>, <span class="st">"json"</span>, <span class="st">"wide"</span><span class="op">)</span>,</span>
 <span>  tagDelimiter <span class="op">=</span> <span class="st">" | "</span></span>
 <span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
@@ -427,8 +464,17 @@ Defaults to "active", which shows every registered cohort — including
 ones marked <code>'stale'</code> (pending regeneration). See
 <code>tabulateManifest()</code> for the full filter semantics.</p></dd>
 
+      <dt><code>tags_format</code></dt>
+<dd><p>Character. One of "nested", "json", or "wide".</p><ul><li><p>"nested" (default): tags flattened to readable <code>key: value</code>
+pairs. A browser table cannot render the nested tibble that
+<code>tabulateManifest()</code> returns, so the viewer flattens it.</p></li>
+<li><p>"json": tags as the raw stored JSON string</p></li>
+<li><p>"wide": tags expanded into one column per tag key</p></li>
+</ul></dd>
+
       <dt><code>tagDelimiter</code></dt>
-<dd><p>a character used to seperate tags in the view. Default is |</p></dd>
+<dd><p>Character. Separator between tag pairs when
+<code>tags_format = "nested"</code>. Default <code>" | "</code>.</p></dd>
 
 
 </dl><p></p></div>
@@ -448,7 +494,7 @@ was last executed. Stale cohorts are still fully registered members of the study
 (they appear in <code>tabulateManifest()</code> and the query methods) and are still
 valid SQL; they just need to be re-executed. <code>executeCohortGeneration()</code>
 will run them automatically regardless of checksum state, and clear the flag.</p>
-<p>Use <code>resetCohortManifest(scope = "derived")</code> followed by re-running your build
+<p>Use <code>$clearDerivedCohorts()</code> followed by re-running your build
 script if you need to change build parameters rather than just re-execute.</p><div class="section">
 <h4 id="usage-6">Usage<a class="anchor" aria-label="anchor" href="#usage-6"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">reviewStaleCohorts</span><span class="op">(</span><span class="op">)</span></span></code></pre></div><p></p></div>
@@ -456,6 +502,42 @@ script if you need to change build parameters rather than just re-execute.</p><d
 <h4 id="returns-5">Returns<a class="anchor" aria-label="anchor" href="#returns-5"></a></h4>
 <p>A tibble with columns: id, label, cohort_type, category, depends_on, updated_at.
 Returns <code>NULL</code> invisibly if no stale cohorts exist.
+Clear the derived cohort tier</p>
+</div>
+
+</div>
+
+<p></p><hr><a id="method-CohortManifest-clearDerivedCohorts"></a><div class="section">
+<h3 id="cohortmanifest-clearderivedcohorts-"><code>CohortManifest$clearDerivedCohorts()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-clearderivedcohorts-"></a></h3>
+<p>Drops every derived cohort row and its generated SQL so the derived tier
+can be rebuilt with new parameters. Base cohorts (<code>circe</code>,
+<code>custom</code>) and their source files are untouched, and the manifest
+database itself survives – this is an authoring-loop operation, safe to
+run repeatedly, not a teardown.</p>
+<p>Derived cohorts are identified by exclusion (any <code>cohort_type</code> that
+is not <code>circe</code> or <code>custom</code>), so a cohort type added later is
+covered without this method having to know about it.</p>
+<p><code>inputs/cohorts/derived/</code> holds build output, not source: every file
+in it is regenerated from a manifest row plus a template, so clearing it
+loses nothing that cannot be rebuilt. Hand-written SQL belongs in
+<code>inputs/cohorts/sql/</code> and is untouched.</p>
+<p>Replaces <code>resetCohortManifest(scope = "derived")</code>, which has been
+removed: a routine authoring action should not sit one string literal away
+from <code>scope = "full"</code>, which also drops the study's OMOP cohort
+tables.</p><div class="section">
+<h4 id="usage-7">Usage<a class="anchor" aria-label="anchor" href="#usage-7"></a></h4>
+<p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">clearDerivedCohorts</span><span class="op">(</span>confirm <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></code></pre></div><p></p></div>
+</div><p></p><div class="section">
+<h4 id="arguments-3">Arguments<a class="anchor" aria-label="anchor" href="#arguments-3"></a></h4>
+<p></p><div class="arguments"><dl><dt><code>confirm</code></dt>
+<dd><p>Logical. If TRUE (default), the user must type "yes" to
+proceed. Set to FALSE for non-interactive use.</p></dd>
+
+
+</dl><p></p></div>
+</div><p></p><div class="section">
+<h4 id="returns-6">Returns<a class="anchor" aria-label="anchor" href="#returns-6"></a></h4>
+<p>Integer. The number of derived cohort records removed.
 Reload the in-memory manifest from the SQLite database</p>
 </div>
 
@@ -465,11 +547,11 @@ Reload the in-memory manifest from the SQLite database</p>
 <h3 id="cohortmanifest-reloadfromdb-"><code>CohortManifest$reloadFromDb()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-reloadfromdb-"></a></h3>
 <p>Re-reads all active cohort records from SQLite and rebuilds the in-memory
 list of CohortDef objects. Useful after external changes to the database
-(e.g., after <code>resetCohortManifest(scope = "derived")</code>).</p><div class="section">
-<h4 id="usage-7">Usage<a class="anchor" aria-label="anchor" href="#usage-7"></a></h4>
+(e.g., after <code>$clearDerivedCohorts()</code>).</p><div class="section">
+<h4 id="usage-8">Usage<a class="anchor" aria-label="anchor" href="#usage-8"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">reloadFromDb</span><span class="op">(</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-6">Returns<a class="anchor" aria-label="anchor" href="#returns-6"></a></h4>
+<h4 id="returns-7">Returns<a class="anchor" aria-label="anchor" href="#returns-7"></a></h4>
 <p>Invisible self.
 Get the manifest path</p>
 </div>
@@ -479,10 +561,10 @@ Get the manifest path</p>
 <p></p><hr><a id="method-CohortManifest-getDbPath"></a><div class="section">
 <h3 id="cohortmanifest-getdbpath-"><code>CohortManifest$getDbPath()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-getdbpath-"></a></h3>
 <p></p><div class="section">
-<h4 id="usage-8">Usage<a class="anchor" aria-label="anchor" href="#usage-8"></a></h4>
+<h4 id="usage-9">Usage<a class="anchor" aria-label="anchor" href="#usage-9"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">getDbPath</span><span class="op">(</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-7">Returns<a class="anchor" aria-label="anchor" href="#returns-7"></a></h4>
+<h4 id="returns-8">Returns<a class="anchor" aria-label="anchor" href="#returns-8"></a></h4>
 <p>Character. The path to the SQLite database.
 Get the study repository root</p>
 </div>
@@ -492,10 +574,10 @@ Get the study repository root</p>
 <p></p><hr><a id="method-CohortManifest-getProjectRoot"></a><div class="section">
 <h3 id="cohortmanifest-getprojectroot-"><code>CohortManifest$getProjectRoot()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-getprojectroot-"></a></h3>
 <p></p><div class="section">
-<h4 id="usage-9">Usage<a class="anchor" aria-label="anchor" href="#usage-9"></a></h4>
+<h4 id="usage-10">Usage<a class="anchor" aria-label="anchor" href="#usage-10"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">getProjectRoot</span><span class="op">(</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-8">Returns<a class="anchor" aria-label="anchor" href="#returns-8"></a></h4>
+<h4 id="returns-9">Returns<a class="anchor" aria-label="anchor" href="#returns-9"></a></h4>
 <p>Character. The cached study repository root used to resolve
 stored file paths.
 Get the execution settings</p>
@@ -506,10 +588,10 @@ Get the execution settings</p>
 <p></p><hr><a id="method-CohortManifest-getExecutionSettings"></a><div class="section">
 <h3 id="cohortmanifest-getexecutionsettings-"><code>CohortManifest$getExecutionSettings()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-getexecutionsettings-"></a></h3>
 <p></p><div class="section">
-<h4 id="usage-10">Usage<a class="anchor" aria-label="anchor" href="#usage-10"></a></h4>
+<h4 id="usage-11">Usage<a class="anchor" aria-label="anchor" href="#usage-11"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">getExecutionSettings</span><span class="op">(</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-9">Returns<a class="anchor" aria-label="anchor" href="#returns-9"></a></h4>
+<h4 id="returns-10">Returns<a class="anchor" aria-label="anchor" href="#returns-10"></a></h4>
 <p>Object. The execution settings object for DBMS cohort generation, or NULL if not set.
 Set the execution settings</p>
 </div>
@@ -519,10 +601,10 @@ Set the execution settings</p>
 <p></p><hr><a id="method-CohortManifest-setExecutionSettings"></a><div class="section">
 <h3 id="cohortmanifest-setexecutionsettings-"><code>CohortManifest$setExecutionSettings()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-setexecutionsettings-"></a></h3>
 <p></p><div class="section">
-<h4 id="usage-11">Usage<a class="anchor" aria-label="anchor" href="#usage-11"></a></h4>
+<h4 id="usage-12">Usage<a class="anchor" aria-label="anchor" href="#usage-12"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">setExecutionSettings</span><span class="op">(</span><span class="va">executionSettings</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-3">Arguments<a class="anchor" aria-label="anchor" href="#arguments-3"></a></h4>
+<h4 id="arguments-4">Arguments<a class="anchor" aria-label="anchor" href="#arguments-4"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>executionSettings</code></dt>
 <dd><p>Object. Execution settings for DBMS cohort generation.
 Get the stored ATLAS connection</p></dd>
@@ -536,10 +618,10 @@ Get the stored ATLAS connection</p></dd>
 <p></p><hr><a id="method-CohortManifest-getAtlasConnection"></a><div class="section">
 <h3 id="cohortmanifest-getatlasconnection-"><code>CohortManifest$getAtlasConnection()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-getatlasconnection-"></a></h3>
 <p></p><div class="section">
-<h4 id="usage-12">Usage<a class="anchor" aria-label="anchor" href="#usage-12"></a></h4>
+<h4 id="usage-13">Usage<a class="anchor" aria-label="anchor" href="#usage-13"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">getAtlasConnection</span><span class="op">(</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-10">Returns<a class="anchor" aria-label="anchor" href="#returns-10"></a></h4>
+<h4 id="returns-11">Returns<a class="anchor" aria-label="anchor" href="#returns-11"></a></h4>
 <p>The ATLAS connection object, or NULL if not set.
 Set an ATLAS connection for use by add/import methods</p>
 <p>Stores a connection so it does not need to be passed to
@@ -551,17 +633,17 @@ Set an ATLAS connection for use by add/import methods</p>
 <p></p><hr><a id="method-CohortManifest-setAtlasConnection"></a><div class="section">
 <h3 id="cohortmanifest-setatlasconnection-"><code>CohortManifest$setAtlasConnection()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-setatlasconnection-"></a></h3>
 <p></p><div class="section">
-<h4 id="usage-13">Usage<a class="anchor" aria-label="anchor" href="#usage-13"></a></h4>
+<h4 id="usage-14">Usage<a class="anchor" aria-label="anchor" href="#usage-14"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">setAtlasConnection</span><span class="op">(</span><span class="va">atlasConnection</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-4">Arguments<a class="anchor" aria-label="anchor" href="#arguments-4"></a></h4>
+<h4 id="arguments-5">Arguments<a class="anchor" aria-label="anchor" href="#arguments-5"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>atlasConnection</code></dt>
 <dd><p>An ATLAS connection object (from <code><a href="getAtlasConnection.html">getAtlasConnection()</a></code>).</p></dd>
 
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-11">Returns<a class="anchor" aria-label="anchor" href="#returns-11"></a></h4>
+<h4 id="returns-12">Returns<a class="anchor" aria-label="anchor" href="#returns-12"></a></h4>
 <p>Invisible self for method chaining.</p>
 </div>
 
@@ -572,17 +654,18 @@ Set an ATLAS connection for use by add/import methods</p>
 <p>Add a single cohort from ATLAS</p>
 <p>Fetches a cohort JSON from ATLAS, saves it to <code>json/</code>, and registers
 the cohort in the manifest.</p><div class="section">
-<h4 id="usage-14">Usage<a class="anchor" aria-label="anchor" href="#usage-14"></a></h4>
+<h4 id="usage-15">Usage<a class="anchor" aria-label="anchor" href="#usage-15"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">addAtlasCohort</span><span class="op">(</span></span>
 <span>  <span class="va">atlasId</span>,</span>
 <span>  <span class="va">label</span>,</span>
 <span>  <span class="va">category</span>,</span>
 <span>  tags <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span><span class="op">)</span>,</span>
 <span>  atlasConnection <span class="op">=</span> <span class="cn">NULL</span>,</span>
-<span>  stopIfExists <span class="op">=</span> <span class="cn">TRUE</span></span>
+<span>  stopIfExists <span class="op">=</span> <span class="cn">TRUE</span>,</span>
+<span>  atlasIndex <span class="op">=</span> <span class="cn">NULL</span></span>
 <span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-5">Arguments<a class="anchor" aria-label="anchor" href="#arguments-5"></a></h4>
+<h4 id="arguments-6">Arguments<a class="anchor" aria-label="anchor" href="#arguments-6"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>atlasId</code></dt>
 <dd><p>Integer. The ATLAS cohort definition ID.</p></dd>
 
@@ -608,10 +691,20 @@ place — same ID and file path, hash refreshed, <code>category</code>/<code>tag
 replaced, derived dependents marked 'stale'. An unchanged definition
 leaves the file untouched. Default: TRUE (fail-safe).</p></dd>
 
+      <dt><code>atlasIndex</code></dt>
+<dd><p>Named list or NULL. An optional prebuilt atlasId lookup
+from <code>manifest_atlas_index()</code>, used instead of scanning the manifest.
+<code>importAtlasCohorts()</code> builds one once and passes it to every row,
+which is what keeps a bulk import linear rather than quadratic. An
+index is a snapshot taken before the first insert, so a caller reusing
+one across several adds must ensure the atlasIds are distinct — which
+is why <code>importAtlasCohorts()</code> rejects a duplicate atlasId in the load
+file. Leave <code>NULL</code> (default) for a standalone call.</p></dd>
+
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-12">Returns<a class="anchor" aria-label="anchor" href="#returns-12"></a></h4>
+<h4 id="returns-13">Returns<a class="anchor" aria-label="anchor" href="#returns-13"></a></h4>
 <p>Invisible integer. The assigned cohort ID.</p>
 </div>
 
@@ -630,14 +723,14 @@ those rows in place (delegates to <code>addAtlasCohort(stopIfExists = FALSE)</co
 for each), which lets the whole load file be re-imported on every run.
 To sync registered cohorts with ATLAS without re-importing, use
 <code>updateAtlasCohorts()</code>.</p><div class="section">
-<h4 id="usage-15">Usage<a class="anchor" aria-label="anchor" href="#usage-15"></a></h4>
+<h4 id="usage-16">Usage<a class="anchor" aria-label="anchor" href="#usage-16"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">importAtlasCohorts</span><span class="op">(</span></span>
 <span>  <span class="va">cohortsLoad</span>,</span>
 <span>  atlasConnection <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  stopIfExists <span class="op">=</span> <span class="cn">TRUE</span></span>
 <span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-6">Arguments<a class="anchor" aria-label="anchor" href="#arguments-6"></a></h4>
+<h4 id="arguments-7">Arguments<a class="anchor" aria-label="anchor" href="#arguments-7"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>cohortsLoad</code></dt>
 <dd><p>a data frame requiring the columns atlasId, label and category used to bulk add cohorts to the manifest</p></dd>
 
@@ -655,7 +748,7 @@ Default: TRUE (fail-safe).</p></dd>
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-13">Returns<a class="anchor" aria-label="anchor" href="#returns-13"></a></h4>
+<h4 id="returns-14">Returns<a class="anchor" aria-label="anchor" href="#returns-14"></a></h4>
 <p>Invisible tibble of imported cohorts.</p>
 </div>
 
@@ -666,7 +759,7 @@ Default: TRUE (fail-safe).</p></dd>
 <p>Add a Capr cohort</p>
 <p>Takes a Capr Cohort object, exports it to JSON in <code>json/</code>, and registers
 the cohort in the manifest.</p><div class="section">
-<h4 id="usage-16">Usage<a class="anchor" aria-label="anchor" href="#usage-16"></a></h4>
+<h4 id="usage-17">Usage<a class="anchor" aria-label="anchor" href="#usage-17"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">addCaprCohort</span><span class="op">(</span></span>
 <span>  <span class="va">caprCohort</span>,</span>
 <span>  <span class="va">label</span>,</span>
@@ -675,7 +768,7 @@ the cohort in the manifest.</p><div class="section">
 <span>  stopIfExists <span class="op">=</span> <span class="cn">TRUE</span></span>
 <span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-7">Arguments<a class="anchor" aria-label="anchor" href="#arguments-7"></a></h4>
+<h4 id="arguments-8">Arguments<a class="anchor" aria-label="anchor" href="#arguments-8"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>caprCohort</code></dt>
 <dd><p>A Capr Cohort object (inherits from "Cohort").</p></dd>
 
@@ -699,7 +792,7 @@ Default: TRUE (fail-safe).</p></dd>
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-14">Returns<a class="anchor" aria-label="anchor" href="#returns-14"></a></h4>
+<h4 id="returns-15">Returns<a class="anchor" aria-label="anchor" href="#returns-15"></a></h4>
 <p>Invisible integer. The assigned cohort ID.</p>
 </div>
 
@@ -714,10 +807,10 @@ is overwritten in place and the manifest hash is refreshed, so the cohort
 keeps its ID and file path. Any derived cohorts that depend on it are
 marked 'stale'. If the new definition is identical to the registered one,
 nothing is changed.</p><div class="section">
-<h4 id="usage-17">Usage<a class="anchor" aria-label="anchor" href="#usage-17"></a></h4>
+<h4 id="usage-18">Usage<a class="anchor" aria-label="anchor" href="#usage-18"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">updateCaprCohort</span><span class="op">(</span><span class="va">caprCohort</span>, <span class="va">label</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-8">Arguments<a class="anchor" aria-label="anchor" href="#arguments-8"></a></h4>
+<h4 id="arguments-9">Arguments<a class="anchor" aria-label="anchor" href="#arguments-9"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>caprCohort</code></dt>
 <dd><p>A Capr Cohort object (inherits from "Cohort").</p></dd>
 
@@ -727,7 +820,7 @@ nothing is changed.</p><div class="section">
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-15">Returns<a class="anchor" aria-label="anchor" href="#returns-15"></a></h4>
+<h4 id="returns-16">Returns<a class="anchor" aria-label="anchor" href="#returns-16"></a></h4>
 <p>Invisible integer. The cohort ID.</p>
 </div>
 
@@ -736,9 +829,18 @@ nothing is changed.</p><div class="section">
 <p></p><hr><a id="method-CohortManifest-addSqlCohort"></a><div class="section">
 <h3 id="cohortmanifest-addsqlcohort-"><code>CohortManifest$addSqlCohort()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-addsqlcohort-"></a></h3>
 <p>Add a custom SQL cohort</p>
-<p>Registers an existing SQL file in the manifest. The file must already exist
-on disk (typically in <code>sql/</code>).</p><div class="section">
-<h4 id="usage-18">Usage<a class="anchor" aria-label="anchor" href="#usage-18"></a></h4>
+<p>Registers a SQL file in the manifest. The file is <strong>copied</strong> into
+<code>inputs/cohorts/sql/</code> under a name derived from <code>label</code>, and the copy is
+what the manifest registers - so a row always points at a file inside the
+study repository and the manifest stays portable across machines. The
+caller's original file is left untouched.</p>
+<p>The label fixes the filename at first registration only: a later
+<code>updateCohortLabel()</code> changes the label but never moves the file, and an
+upsert (<code>stopIfExists = FALSE</code>) restages over the already-registered file
+rather than creating a second one.</p>
+<p>Two labels that reduce to the same filename (e.g. <code>"T2D broad"</code> and
+<code>"T2D (broad)"</code>) are rejected rather than silently overwriting each other.</p><div class="section">
+<h4 id="usage-19">Usage<a class="anchor" aria-label="anchor" href="#usage-19"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">addSqlCohort</span><span class="op">(</span></span>
 <span>  <span class="va">filePath</span>,</span>
 <span>  <span class="va">label</span>,</span>
@@ -747,9 +849,10 @@ on disk (typically in <code>sql/</code>).</p><div class="section">
 <span>  stopIfExists <span class="op">=</span> <span class="cn">TRUE</span></span>
 <span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-9">Arguments<a class="anchor" aria-label="anchor" href="#arguments-9"></a></h4>
+<h4 id="arguments-10">Arguments<a class="anchor" aria-label="anchor" href="#arguments-10"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>filePath</code></dt>
-<dd><p>Character. Path to the SQL file.</p></dd>
+<dd><p>Character. Path to the source SQL file. Read and copied,
+not registered in place.</p></dd>
 
       <dt><code>label</code></dt>
 <dd><p>Character. Display name for the cohort.</p></dd>
@@ -772,7 +875,7 @@ marked 'stale' when the definition changed. Default: TRUE (fail-safe).</p></dd>
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-16">Returns<a class="anchor" aria-label="anchor" href="#returns-16"></a></h4>
+<h4 id="returns-17">Returns<a class="anchor" aria-label="anchor" href="#returns-17"></a></h4>
 <p>Invisible integer. The assigned cohort ID.</p>
 </div>
 
@@ -791,7 +894,7 @@ written to <code>inputs/cohorts/derived/&lt;label&gt;.sql</code> — the file re
 in the manifest — exactly like the built-in derived cohort types (subset,
 union, etc.). Only the connection/schema placeholders (<code>@target_cohort_id</code>
 and friends) are left for <code><a href="generateCohorts.html">generateCohorts()</a></code> to fill in at execution time.</p><div class="section">
-<h4 id="usage-19">Usage<a class="anchor" aria-label="anchor" href="#usage-19"></a></h4>
+<h4 id="usage-20">Usage<a class="anchor" aria-label="anchor" href="#usage-20"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">addDependentCustomCohort</span><span class="op">(</span></span>
 <span>  <span class="va">filePath</span>,</span>
 <span>  <span class="va">label</span>,</span>
@@ -802,7 +905,7 @@ and friends) are left for <code><a href="generateCohorts.html">generateCohorts()
 <span>  stopIfExists <span class="op">=</span> <span class="cn">TRUE</span></span>
 <span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-10">Arguments<a class="anchor" aria-label="anchor" href="#arguments-10"></a></h4>
+<h4 id="arguments-11">Arguments<a class="anchor" aria-label="anchor" href="#arguments-11"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>filePath</code></dt>
 <dd><p>Character. Path to the source SQL file/template.</p></dd>
 
@@ -845,7 +948,7 @@ inputs leaves the cohort exactly as it was. Default: TRUE (fail-safe).</p></dd>
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-17">Returns<a class="anchor" aria-label="anchor" href="#returns-17"></a></h4>
+<h4 id="returns-18">Returns<a class="anchor" aria-label="anchor" href="#returns-18"></a></h4>
 <p>Invisible integer. The assigned cohort ID.</p>
 </div>
 
@@ -854,15 +957,21 @@ inputs leaves the cohort exactly as it was. Default: TRUE (fail-safe).</p></dd>
 <p></p><hr><a id="method-CohortManifest-addCirceCohort"></a><div class="section">
 <h3 id="cohortmanifest-addcircecohort-"><code>CohortManifest$addCirceCohort()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-addcircecohort-"></a></h3>
 <p>Add a Circe JSON cohort from disk</p>
-<p>Registers an existing Circe-compatible JSON file in the manifest.
-The file must already exist on disk (typically in <code>json/</code>).
-Validates that the JSON is valid Circe format using CirceR.</p><div class="section">
-<h4 id="usage-20">Usage<a class="anchor" aria-label="anchor" href="#usage-20"></a></h4>
+<p>Registers a Circe-compatible JSON file in the manifest. The JSON is
+validated with CirceR first, then <strong>copied</strong> into <code>inputs/cohorts/json/</code>
+under a name derived from <code>label</code>; the copy is what gets registered, so a
+row always points at a file inside the study repository. The caller's
+original file is left untouched.</p>
+<p>As with <code>addSqlCohort()</code>, the label fixes the filename at first
+registration only, and two labels reducing to the same filename are
+rejected rather than overwriting each other.</p><div class="section">
+<h4 id="usage-21">Usage<a class="anchor" aria-label="anchor" href="#usage-21"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">addCirceCohort</span><span class="op">(</span><span class="va">filePath</span>, <span class="va">label</span>, <span class="va">category</span>, tags <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span><span class="op">)</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-11">Arguments<a class="anchor" aria-label="anchor" href="#arguments-11"></a></h4>
+<h4 id="arguments-12">Arguments<a class="anchor" aria-label="anchor" href="#arguments-12"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>filePath</code></dt>
-<dd><p>Character. Path to the Circe JSON file.</p></dd>
+<dd><p>Character. Path to the source Circe JSON file. Read and
+copied, not registered in place.</p></dd>
 
       <dt><code>label</code></dt>
 <dd><p>Character. Display name for the cohort.</p></dd>
@@ -876,7 +985,7 @@ Validates that the JSON is valid Circe format using CirceR.</p><div class="secti
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-18">Returns<a class="anchor" aria-label="anchor" href="#returns-18"></a></h4>
+<h4 id="returns-19">Returns<a class="anchor" aria-label="anchor" href="#returns-19"></a></h4>
 <p>Invisible integer. The assigned cohort ID.</p>
 </div>
 
@@ -891,7 +1000,7 @@ Delegates SQL generation to the internal builder function.</p>
 <li><p>Backward compatible: provide <code>cohortIds</code></p></li>
 <li><p>Exactly one route must be provided; passing both or neither is an error.</p></li>
 </ul><p></p><div class="section">
-<h4 id="usage-21">Usage<a class="anchor" aria-label="anchor" href="#usage-21"></a></h4>
+<h4 id="usage-22">Usage<a class="anchor" aria-label="anchor" href="#usage-22"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">buildUnionCohort</span><span class="op">(</span></span>
 <span>  <span class="va">label</span>,</span>
 <span>  <span class="va">category</span>,</span>
@@ -907,7 +1016,7 @@ Delegates SQL generation to the internal builder function.</p>
 <span>  stopIfExists <span class="op">=</span> <span class="cn">TRUE</span></span>
 <span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-12">Arguments<a class="anchor" aria-label="anchor" href="#arguments-12"></a></h4>
+<h4 id="arguments-13">Arguments<a class="anchor" aria-label="anchor" href="#arguments-13"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>label</code></dt>
 <dd><p>Character. Display name for the derived cohort.</p></dd>
 
@@ -962,7 +1071,7 @@ inputs is a no-op. Default: TRUE (fail-safe).</p></dd>
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-19">Returns<a class="anchor" aria-label="anchor" href="#returns-19"></a></h4>
+<h4 id="returns-20">Returns<a class="anchor" aria-label="anchor" href="#returns-20"></a></h4>
 <p>Invisible integer. The assigned cohort ID.</p>
 </div>
 
@@ -977,7 +1086,7 @@ relationship to a filter cohort.</p>
 <li><p>Backward compatible: provide <code>baseCohortId</code>/<code>filterCohortId</code></p></li>
 <li><p>Exactly one route per role must be provided; both/neither is an error.</p></li>
 </ul><p></p><div class="section">
-<h4 id="usage-22">Usage<a class="anchor" aria-label="anchor" href="#usage-22"></a></h4>
+<h4 id="usage-23">Usage<a class="anchor" aria-label="anchor" href="#usage-23"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">buildSubsetCohortTemporal</span><span class="op">(</span></span>
 <span>  <span class="va">label</span>,</span>
 <span>  <span class="va">category</span>,</span>
@@ -993,7 +1102,7 @@ relationship to a filter cohort.</p>
 <span>  stopIfExists <span class="op">=</span> <span class="cn">TRUE</span></span>
 <span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-13">Arguments<a class="anchor" aria-label="anchor" href="#arguments-13"></a></h4>
+<h4 id="arguments-14">Arguments<a class="anchor" aria-label="anchor" href="#arguments-14"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>label</code></dt>
 <dd><p>Character. Display name.</p></dd>
 
@@ -1046,7 +1155,7 @@ inputs is a no-op. Default: TRUE (fail-safe).</p></dd>
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-20">Returns<a class="anchor" aria-label="anchor" href="#returns-20"></a></h4>
+<h4 id="returns-21">Returns<a class="anchor" aria-label="anchor" href="#returns-21"></a></h4>
 <p>Invisible integer. The assigned cohort ID.</p>
 </div>
 
@@ -1061,7 +1170,7 @@ do NOT appear in any (or all) of the exclude cohorts.</p>
 <li><p>Backward compatible: provide <code>populationCohortId</code>/<code>excludeCohortIds</code></p></li>
 <li><p>Exactly one route per role must be provided; both/neither is an error.</p></li>
 </ul><p></p><div class="section">
-<h4 id="usage-23">Usage<a class="anchor" aria-label="anchor" href="#usage-23"></a></h4>
+<h4 id="usage-24">Usage<a class="anchor" aria-label="anchor" href="#usage-24"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">buildComplementCohort</span><span class="op">(</span></span>
 <span>  <span class="va">label</span>,</span>
 <span>  <span class="va">category</span>,</span>
@@ -1074,7 +1183,7 @@ do NOT appear in any (or all) of the exclude cohorts.</p>
 <span>  stopIfExists <span class="op">=</span> <span class="cn">TRUE</span></span>
 <span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-14">Arguments<a class="anchor" aria-label="anchor" href="#arguments-14"></a></h4>
+<h4 id="arguments-15">Arguments<a class="anchor" aria-label="anchor" href="#arguments-15"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>label</code></dt>
 <dd><p>Character. Display name.</p></dd>
 
@@ -1117,7 +1226,7 @@ inputs is a no-op. Default: TRUE (fail-safe).</p></dd>
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-21">Returns<a class="anchor" aria-label="anchor" href="#returns-21"></a></h4>
+<h4 id="returns-22">Returns<a class="anchor" aria-label="anchor" href="#returns-22"></a></h4>
 <p>Invisible integer. The assigned cohort ID.</p>
 </div>
 
@@ -1134,7 +1243,7 @@ every criteria cohort); lower values relax the requirement.</p>
 <li><p>Backward compatible: provide <code>criteriaCohortIds</code></p></li>
 <li><p>Exactly one route must be provided; passing both or neither is an error.</p></li>
 </ul><p></p><div class="section">
-<h4 id="usage-24">Usage<a class="anchor" aria-label="anchor" href="#usage-24"></a></h4>
+<h4 id="usage-25">Usage<a class="anchor" aria-label="anchor" href="#usage-25"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">buildCompositeCohort</span><span class="op">(</span></span>
 <span>  <span class="va">label</span>,</span>
 <span>  <span class="va">category</span>,</span>
@@ -1146,7 +1255,7 @@ every criteria cohort); lower values relax the requirement.</p>
 <span>  stopIfExists <span class="op">=</span> <span class="cn">TRUE</span></span>
 <span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-15">Arguments<a class="anchor" aria-label="anchor" href="#arguments-15"></a></h4>
+<h4 id="arguments-16">Arguments<a class="anchor" aria-label="anchor" href="#arguments-16"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>label</code></dt>
 <dd><p>Character. Display name.</p></dd>
 
@@ -1191,7 +1300,7 @@ inputs is a no-op. Default: TRUE (fail-safe).</p></dd>
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-22">Returns<a class="anchor" aria-label="anchor" href="#returns-22"></a></h4>
+<h4 id="returns-23">Returns<a class="anchor" aria-label="anchor" href="#returns-23"></a></h4>
 <p>Invisible integer. The assigned cohort ID.</p>
 </div>
 
@@ -1206,7 +1315,7 @@ person-level demographic attributes (age, gender, race, ethnicity).</p>
 <li><p>Backward compatible: provide <code>baseCohortId</code></p></li>
 <li><p>Exactly one route must be provided; passing both or neither is an error.</p></li>
 </ul><p></p><div class="section">
-<h4 id="usage-25">Usage<a class="anchor" aria-label="anchor" href="#usage-25"></a></h4>
+<h4 id="usage-26">Usage<a class="anchor" aria-label="anchor" href="#usage-26"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">buildDemographicCohort</span><span class="op">(</span></span>
 <span>  <span class="va">label</span>,</span>
 <span>  baseCohortId <span class="op">=</span> <span class="cn">NULL</span>,</span>
@@ -1221,7 +1330,7 @@ person-level demographic attributes (age, gender, race, ethnicity).</p>
 <span>  stopIfExists <span class="op">=</span> <span class="cn">TRUE</span></span>
 <span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-16">Arguments<a class="anchor" aria-label="anchor" href="#arguments-16"></a></h4>
+<h4 id="arguments-17">Arguments<a class="anchor" aria-label="anchor" href="#arguments-17"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>label</code></dt>
 <dd><p>Character. Display name (e.g., "CKD - Males 40-75").</p></dd>
 
@@ -1266,7 +1375,7 @@ inputs is a no-op. Default: TRUE (fail-safe).</p></dd>
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-23">Returns<a class="anchor" aria-label="anchor" href="#returns-23"></a></h4>
+<h4 id="returns-24">Returns<a class="anchor" aria-label="anchor" href="#returns-24"></a></h4>
 <p>Invisible integer. The assigned cohort ID.</p>
 </div>
 
@@ -1283,7 +1392,7 @@ strata. Each stratum is registered as a separate manifest entry with
 <li><p>Backward compatible: provide <code>baseCohortId</code></p></li>
 <li><p>Exactly one route must be provided; passing both or neither is an error.</p></li>
 </ul><p></p><div class="section">
-<h4 id="usage-26">Usage<a class="anchor" aria-label="anchor" href="#usage-26"></a></h4>
+<h4 id="usage-27">Usage<a class="anchor" aria-label="anchor" href="#usage-27"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">buildStratifiedCohorts</span><span class="op">(</span></span>
 <span>  baseCohortId <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  baseCohortEntry <span class="op">=</span> <span class="cn">NULL</span>,</span>
@@ -1294,7 +1403,7 @@ strata. Each stratum is registered as a separate manifest entry with
 <span>  stopIfExists <span class="op">=</span> <span class="cn">TRUE</span></span>
 <span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-17">Arguments<a class="anchor" aria-label="anchor" href="#arguments-17"></a></h4>
+<h4 id="arguments-18">Arguments<a class="anchor" aria-label="anchor" href="#arguments-18"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>baseCohortId</code></dt>
 <dd><p>Integer. Legacy ID route for the cohort definition ID to split.</p></dd>
 
@@ -1327,7 +1436,7 @@ creates any new strata.</p></dd>
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-24">Returns<a class="anchor" aria-label="anchor" href="#returns-24"></a></h4>
+<h4 id="returns-25">Returns<a class="anchor" aria-label="anchor" href="#returns-25"></a></h4>
 <p>Invisibly returns a named list of assigned cohort IDs, keyed by cohort label.
 Query cohorts by IDs</p>
 </div>
@@ -1337,13 +1446,13 @@ Query cohorts by IDs</p>
 <p></p><hr><a id="method-CohortManifest-queryCohortsByIds"></a><div class="section">
 <h3 id="cohortmanifest-querycohortsbyids-"><code>CohortManifest$queryCohortsByIds()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-querycohortsbyids-"></a></h3>
 <p></p><div class="section">
-<h4 id="usage-27">Usage<a class="anchor" aria-label="anchor" href="#usage-27"></a></h4>
+<h4 id="usage-28">Usage<a class="anchor" aria-label="anchor" href="#usage-28"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">queryCohortsByIds</span><span class="op">(</span></span>
 <span>  <span class="va">ids</span>,</span>
 <span>  tags_format <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"nested"</span>, <span class="st">"json"</span>, <span class="st">"wide"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-18">Arguments<a class="anchor" aria-label="anchor" href="#arguments-18"></a></h4>
+<h4 id="arguments-19">Arguments<a class="anchor" aria-label="anchor" href="#arguments-19"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>ids</code></dt>
 <dd><p>Integer vector. One or more cohort IDs.</p></dd>
 
@@ -1356,7 +1465,7 @@ Query cohorts by IDs</p>
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-25">Returns<a class="anchor" aria-label="anchor" href="#returns-25"></a></h4>
+<h4 id="returns-26">Returns<a class="anchor" aria-label="anchor" href="#returns-26"></a></h4>
 <p>Tibble with matching cohorts. Tag columns depend on
 <code>tags_format</code>. Returns NULL if no matches are found.
 Query cohorts by tag</p>
@@ -1367,14 +1476,14 @@ Query cohorts by tag</p>
 <p></p><hr><a id="method-CohortManifest-queryCohortsByTag"></a><div class="section">
 <h3 id="cohortmanifest-querycohortsbytag-"><code>CohortManifest$queryCohortsByTag()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-querycohortsbytag-"></a></h3>
 <p></p><div class="section">
-<h4 id="usage-28">Usage<a class="anchor" aria-label="anchor" href="#usage-28"></a></h4>
+<h4 id="usage-29">Usage<a class="anchor" aria-label="anchor" href="#usage-29"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">queryCohortsByTag</span><span class="op">(</span></span>
 <span>  <span class="va">tagStrings</span>,</span>
 <span>  match <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"any"</span>, <span class="st">"all"</span><span class="op">)</span>,</span>
 <span>  tags_format <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"nested"</span>, <span class="st">"json"</span>, <span class="st">"wide"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-19">Arguments<a class="anchor" aria-label="anchor" href="#arguments-19"></a></h4>
+<h4 id="arguments-20">Arguments<a class="anchor" aria-label="anchor" href="#arguments-20"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>tagStrings</code></dt>
 <dd><p>Character vector. One or more tags in the format "name: value"
 (e.g., "category: primary"). When multiple tags are supplied, the <code>match</code>
@@ -1393,7 +1502,7 @@ argument controls whether a cohort must satisfy any or all of them.</p></dd>
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-26">Returns<a class="anchor" aria-label="anchor" href="#returns-26"></a></h4>
+<h4 id="returns-27">Returns<a class="anchor" aria-label="anchor" href="#returns-27"></a></h4>
 <p>Tibble with matching cohorts. Tag columns depend on
 <code>tags_format</code>. Returns NULL if no matches are found.
 Query cohorts by label</p>
@@ -1404,53 +1513,17 @@ Query cohorts by label</p>
 <p></p><hr><a id="method-CohortManifest-queryCohortsByLabel"></a><div class="section">
 <h3 id="cohortmanifest-querycohortsbylabel-"><code>CohortManifest$queryCohortsByLabel()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-querycohortsbylabel-"></a></h3>
 <p></p><div class="section">
-<h4 id="usage-29">Usage<a class="anchor" aria-label="anchor" href="#usage-29"></a></h4>
+<h4 id="usage-30">Usage<a class="anchor" aria-label="anchor" href="#usage-30"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">queryCohortsByLabel</span><span class="op">(</span></span>
 <span>  <span class="va">labels</span>,</span>
 <span>  matchType <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"exact"</span>, <span class="st">"pattern"</span><span class="op">)</span>,</span>
 <span>  tags_format <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"nested"</span>, <span class="st">"json"</span>, <span class="st">"wide"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-20">Arguments<a class="anchor" aria-label="anchor" href="#arguments-20"></a></h4>
+<h4 id="arguments-21">Arguments<a class="anchor" aria-label="anchor" href="#arguments-21"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>labels</code></dt>
 <dd><p>Character vector. One or more labels to search for.
 A cohort is included when it matches at least one of the supplied labels (OR logic).</p></dd>
-
-      <dt><code>matchType</code></dt>
-<dd><p>Character. Either "exact" for exact match or "pattern" for pattern matching.
-Defaults to "exact".</p></dd>
-
-      <dt><code>tags_format</code></dt>
-<dd><p>Character. One of "nested", "json", or "wide".</p><ul><li><p>"nested" (default): Tags as nested tibble with tag_name/tag_value columns</p></li>
-<li><p>"json": Tags as raw JSON string</p></li>
-<li><p>"wide": Tags expanded into individual columns</p></li>
-</ul></dd>
-
-
-</dl><p></p></div>
-</div><p></p><div class="section">
-<h4 id="returns-27">Returns<a class="anchor" aria-label="anchor" href="#returns-27"></a></h4>
-<p>Tibble with matching cohorts. Tag columns depend on
-<code>tags_format</code>. Returns NULL if no matches are found.
-Query cohorts by tag name</p>
-</div>
-
-</div>
-
-<p></p><hr><a id="method-CohortManifest-queryCohortsByCategory"></a><div class="section">
-<h3 id="cohortmanifest-querycohortsbycategory-"><code>CohortManifest$queryCohortsByCategory()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-querycohortsbycategory-"></a></h3>
-<p></p><div class="section">
-<h4 id="usage-30">Usage<a class="anchor" aria-label="anchor" href="#usage-30"></a></h4>
-<p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">queryCohortsByCategory</span><span class="op">(</span></span>
-<span>  <span class="va">category</span>,</span>
-<span>  matchType <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"exact"</span>, <span class="st">"pattern"</span><span class="op">)</span>,</span>
-<span>  tags_format <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"nested"</span>, <span class="st">"json"</span>, <span class="st">"wide"</span><span class="op">)</span></span>
-<span><span class="op">)</span></span></code></pre></div><p></p></div>
-</div><p></p><div class="section">
-<h4 id="arguments-21">Arguments<a class="anchor" aria-label="anchor" href="#arguments-21"></a></h4>
-<p></p><div class="arguments"><dl><dt><code>category</code></dt>
-<dd><p>Character vector. One or more category to search for.
-A cohort is included when it matches at least one of the supplied category (OR logic).</p></dd>
 
       <dt><code>matchType</code></dt>
 <dd><p>Character. Either "exact" for exact match or "pattern" for pattern matching.
@@ -1468,23 +1541,29 @@ Defaults to "exact".</p></dd>
 <h4 id="returns-28">Returns<a class="anchor" aria-label="anchor" href="#returns-28"></a></h4>
 <p>Tibble with matching cohorts. Tag columns depend on
 <code>tags_format</code>. Returns NULL if no matches are found.
-Query cohorts by category</p>
+Query cohorts by tag name</p>
 </div>
 
 </div>
 
-<p></p><hr><a id="method-CohortManifest-queryCohortsByTagName"></a><div class="section">
-<h3 id="cohortmanifest-querycohortsbytagname-"><code>CohortManifest$queryCohortsByTagName()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-querycohortsbytagname-"></a></h3>
+<p></p><hr><a id="method-CohortManifest-queryCohortsByCategory"></a><div class="section">
+<h3 id="cohortmanifest-querycohortsbycategory-"><code>CohortManifest$queryCohortsByCategory()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-querycohortsbycategory-"></a></h3>
 <p></p><div class="section">
 <h4 id="usage-31">Usage<a class="anchor" aria-label="anchor" href="#usage-31"></a></h4>
-<p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">queryCohortsByTagName</span><span class="op">(</span></span>
-<span>  <span class="va">tagName</span>,</span>
+<p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">queryCohortsByCategory</span><span class="op">(</span></span>
+<span>  <span class="va">category</span>,</span>
+<span>  matchType <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"exact"</span>, <span class="st">"pattern"</span><span class="op">)</span>,</span>
 <span>  tags_format <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"nested"</span>, <span class="st">"json"</span>, <span class="st">"wide"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
 <h4 id="arguments-22">Arguments<a class="anchor" aria-label="anchor" href="#arguments-22"></a></h4>
-<p></p><div class="arguments"><dl><dt><code>tagName</code></dt>
-<dd><p>Character vector. The name of tags to query.</p></dd>
+<p></p><div class="arguments"><dl><dt><code>category</code></dt>
+<dd><p>Character vector. One or more category to search for.
+A cohort is included when it matches at least one of the supplied category (OR logic).</p></dd>
+
+      <dt><code>matchType</code></dt>
+<dd><p>Character. Either "exact" for exact match or "pattern" for pattern matching.
+Defaults to "exact".</p></dd>
 
       <dt><code>tags_format</code></dt>
 <dd><p>Character. One of "nested", "json", or "wide".</p><ul><li><p>"nested" (default): Tags as nested tibble with tag_name/tag_value columns</p></li>
@@ -1497,23 +1576,24 @@ Query cohorts by category</p>
 </div><p></p><div class="section">
 <h4 id="returns-29">Returns<a class="anchor" aria-label="anchor" href="#returns-29"></a></h4>
 <p>Tibble with matching cohorts. Tag columns depend on
-<code>tags_format</code>. Returns NULL if no matches are found.</p>
+<code>tags_format</code>. Returns NULL if no matches are found.
+Query cohorts by category</p>
 </div>
 
 </div>
 
-<p></p><hr><a id="method-CohortManifest-queryCohortsMissingTag"></a><div class="section">
-<h3 id="cohortmanifest-querycohortsmissingtag-"><code>CohortManifest$queryCohortsMissingTag()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-querycohortsmissingtag-"></a></h3>
-<p>Query cohorts missing a specific tag</p><div class="section">
+<p></p><hr><a id="method-CohortManifest-queryCohortsByTagName"></a><div class="section">
+<h3 id="cohortmanifest-querycohortsbytagname-"><code>CohortManifest$queryCohortsByTagName()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-querycohortsbytagname-"></a></h3>
+<p></p><div class="section">
 <h4 id="usage-32">Usage<a class="anchor" aria-label="anchor" href="#usage-32"></a></h4>
-<p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">queryCohortsMissingTag</span><span class="op">(</span></span>
+<p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">queryCohortsByTagName</span><span class="op">(</span></span>
 <span>  <span class="va">tagName</span>,</span>
 <span>  tags_format <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"nested"</span>, <span class="st">"json"</span>, <span class="st">"wide"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
 <h4 id="arguments-23">Arguments<a class="anchor" aria-label="anchor" href="#arguments-23"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>tagName</code></dt>
-<dd><p>Character. The name of the tag to check for absence.</p></dd>
+<dd><p>Character vector. The name of tags to query.</p></dd>
 
       <dt><code>tags_format</code></dt>
 <dd><p>Character. One of "nested", "json", or "wide".</p><ul><li><p>"nested" (default): Tags as nested tibble with tag_name/tag_value columns</p></li>
@@ -1526,6 +1606,35 @@ Query cohorts by category</p>
 </div><p></p><div class="section">
 <h4 id="returns-30">Returns<a class="anchor" aria-label="anchor" href="#returns-30"></a></h4>
 <p>Tibble with matching cohorts. Tag columns depend on
+<code>tags_format</code>. Returns NULL if no matches are found.</p>
+</div>
+
+</div>
+
+<p></p><hr><a id="method-CohortManifest-queryCohortsMissingTag"></a><div class="section">
+<h3 id="cohortmanifest-querycohortsmissingtag-"><code>CohortManifest$queryCohortsMissingTag()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-querycohortsmissingtag-"></a></h3>
+<p>Query cohorts missing a specific tag</p><div class="section">
+<h4 id="usage-33">Usage<a class="anchor" aria-label="anchor" href="#usage-33"></a></h4>
+<p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">queryCohortsMissingTag</span><span class="op">(</span></span>
+<span>  <span class="va">tagName</span>,</span>
+<span>  tags_format <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"nested"</span>, <span class="st">"json"</span>, <span class="st">"wide"</span><span class="op">)</span></span>
+<span><span class="op">)</span></span></code></pre></div><p></p></div>
+</div><p></p><div class="section">
+<h4 id="arguments-24">Arguments<a class="anchor" aria-label="anchor" href="#arguments-24"></a></h4>
+<p></p><div class="arguments"><dl><dt><code>tagName</code></dt>
+<dd><p>Character. The name of the tag to check for absence.</p></dd>
+
+      <dt><code>tags_format</code></dt>
+<dd><p>Character. One of "nested", "json", or "wide".</p><ul><li><p>"nested" (default): Tags as nested tibble with tag_name/tag_value columns</p></li>
+<li><p>"json": Tags as raw JSON string</p></li>
+<li><p>"wide": Tags expanded into individual columns</p></li>
+</ul></dd>
+
+
+</dl><p></p></div>
+</div><p></p><div class="section">
+<h4 id="returns-31">Returns<a class="anchor" aria-label="anchor" href="#returns-31"></a></h4>
+<p>Tibble with matching cohorts. Tag columns depend on
 <code>tags_format</code>. Returns NULL if all cohorts have the tag.</p>
 </div>
 
@@ -1534,13 +1643,13 @@ Query cohorts by category</p>
 <p></p><hr><a id="method-CohortManifest-queryCohortsWithTagValues"></a><div class="section">
 <h3 id="cohortmanifest-querycohortswithtagvalues-"><code>CohortManifest$queryCohortsWithTagValues()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-querycohortswithtagvalues-"></a></h3>
 <p>Query cohorts by tag value mapping</p><div class="section">
-<h4 id="usage-33">Usage<a class="anchor" aria-label="anchor" href="#usage-33"></a></h4>
+<h4 id="usage-34">Usage<a class="anchor" aria-label="anchor" href="#usage-34"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">queryCohortsWithTagValues</span><span class="op">(</span></span>
 <span>  <span class="va">tagValueMapping</span>,</span>
 <span>  tags_format <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"nested"</span>, <span class="st">"json"</span>, <span class="st">"wide"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-24">Arguments<a class="anchor" aria-label="anchor" href="#arguments-24"></a></h4>
+<h4 id="arguments-25">Arguments<a class="anchor" aria-label="anchor" href="#arguments-25"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>tagValueMapping</code></dt>
 <dd><p>Named list. Keys are tag names, values are tag values to match.
 Example: <code>list(status = "approved", type = "primary")</code> requires both conditions (AND logic).</p></dd>
@@ -1554,7 +1663,7 @@ Example: <code>list(status = "approved", type = "primary")</code> requires both 
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-31">Returns<a class="anchor" aria-label="anchor" href="#returns-31"></a></h4>
+<h4 id="returns-32">Returns<a class="anchor" aria-label="anchor" href="#returns-32"></a></h4>
 <p>Tibble with matching cohorts. Tag columns depend on
 <code>tags_format</code>. Returns NULL if no cohorts match all tag conditions.</p>
 </div>
@@ -1564,17 +1673,17 @@ Example: <code>list(status = "approved", type = "primary")</code> requires both 
 <p></p><hr><a id="method-CohortManifest-getTagValuesSummary"></a><div class="section">
 <h3 id="cohortmanifest-gettagvaluessummary-"><code>CohortManifest$getTagValuesSummary()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-gettagvaluessummary-"></a></h3>
 <p>Get a summary of all unique values for a specific tag</p><div class="section">
-<h4 id="usage-34">Usage<a class="anchor" aria-label="anchor" href="#usage-34"></a></h4>
+<h4 id="usage-35">Usage<a class="anchor" aria-label="anchor" href="#usage-35"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">getTagValuesSummary</span><span class="op">(</span><span class="va">tagName</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-25">Arguments<a class="anchor" aria-label="anchor" href="#arguments-25"></a></h4>
+<h4 id="arguments-26">Arguments<a class="anchor" aria-label="anchor" href="#arguments-26"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>tagName</code></dt>
 <dd><p>Character. The name of the tag to summarize.</p></dd>
 
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-32">Returns<a class="anchor" aria-label="anchor" href="#returns-32"></a></h4>
+<h4 id="returns-33">Returns<a class="anchor" aria-label="anchor" href="#returns-33"></a></h4>
 <p>Tibble with columns: value, count, cohorts (comma-separated IDs).
 Returns NULL if no cohorts have the tag.</p>
 </div>
@@ -1584,10 +1693,10 @@ Returns NULL if no cohorts have the tag.</p>
 <p></p><hr><a id="method-CohortManifest-nCohorts"></a><div class="section">
 <h3 id="cohortmanifest-ncohorts-"><code>CohortManifest$nCohorts()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-ncohorts-"></a></h3>
 <p>Get number of cohorts in manifest</p><div class="section">
-<h4 id="usage-35">Usage<a class="anchor" aria-label="anchor" href="#usage-35"></a></h4>
+<h4 id="usage-36">Usage<a class="anchor" aria-label="anchor" href="#usage-36"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">nCohorts</span><span class="op">(</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-33">Returns<a class="anchor" aria-label="anchor" href="#returns-33"></a></h4>
+<h4 id="returns-34">Returns<a class="anchor" aria-label="anchor" href="#returns-34"></a></h4>
 <p>Integer. The number of cohorts.
 Get a specific cohort by ID</p>
 </div>
@@ -1597,17 +1706,17 @@ Get a specific cohort by ID</p>
 <p></p><hr><a id="method-CohortManifest-getCohortById"></a><div class="section">
 <h3 id="cohortmanifest-getcohortbyid-"><code>CohortManifest$getCohortById()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-getcohortbyid-"></a></h3>
 <p></p><div class="section">
-<h4 id="usage-36">Usage<a class="anchor" aria-label="anchor" href="#usage-36"></a></h4>
+<h4 id="usage-37">Usage<a class="anchor" aria-label="anchor" href="#usage-37"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">getCohortById</span><span class="op">(</span><span class="va">id</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-26">Arguments<a class="anchor" aria-label="anchor" href="#arguments-26"></a></h4>
+<h4 id="arguments-27">Arguments<a class="anchor" aria-label="anchor" href="#arguments-27"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>id</code></dt>
 <dd><p>Integer. The cohort ID.</p></dd>
 
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-34">Returns<a class="anchor" aria-label="anchor" href="#returns-34"></a></h4>
+<h4 id="returns-35">Returns<a class="anchor" aria-label="anchor" href="#returns-35"></a></h4>
 <p>CohortDef. The CohortDef object with matching ID, or NULL if not found.
 Get cohorts by tag</p>
 </div>
@@ -1617,10 +1726,10 @@ Get cohorts by tag</p>
 <p></p><hr><a id="method-CohortManifest-getCohortsByTag"></a><div class="section">
 <h3 id="cohortmanifest-getcohortsbytag-"><code>CohortManifest$getCohortsByTag()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-getcohortsbytag-"></a></h3>
 <p></p><div class="section">
-<h4 id="usage-37">Usage<a class="anchor" aria-label="anchor" href="#usage-37"></a></h4>
+<h4 id="usage-38">Usage<a class="anchor" aria-label="anchor" href="#usage-38"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">getCohortsByTag</span><span class="op">(</span><span class="va">tagStrings</span>, match <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"any"</span>, <span class="st">"all"</span><span class="op">)</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-27">Arguments<a class="anchor" aria-label="anchor" href="#arguments-27"></a></h4>
+<h4 id="arguments-28">Arguments<a class="anchor" aria-label="anchor" href="#arguments-28"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>tagStrings</code></dt>
 <dd><p>Character vector. One or more tags in the format "name: value"
 (e.g., "category: primary"). When multiple tags are supplied, the <code>match</code>
@@ -1633,7 +1742,7 @@ argument controls whether a cohort must satisfy any or all of them.</p></dd>
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-35">Returns<a class="anchor" aria-label="anchor" href="#returns-35"></a></h4>
+<h4 id="returns-36">Returns<a class="anchor" aria-label="anchor" href="#returns-36"></a></h4>
 <p>List. A list of CohortDef objects with matching tags, or NULL if none found.
 Get cohorts by label</p>
 </div>
@@ -1643,10 +1752,10 @@ Get cohorts by label</p>
 <p></p><hr><a id="method-CohortManifest-getCohortsByLabel"></a><div class="section">
 <h3 id="cohortmanifest-getcohortsbylabel-"><code>CohortManifest$getCohortsByLabel()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-getcohortsbylabel-"></a></h3>
 <p></p><div class="section">
-<h4 id="usage-38">Usage<a class="anchor" aria-label="anchor" href="#usage-38"></a></h4>
+<h4 id="usage-39">Usage<a class="anchor" aria-label="anchor" href="#usage-39"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">getCohortsByLabel</span><span class="op">(</span><span class="va">labels</span>, matchType <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"exact"</span>, <span class="st">"pattern"</span><span class="op">)</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-28">Arguments<a class="anchor" aria-label="anchor" href="#arguments-28"></a></h4>
+<h4 id="arguments-29">Arguments<a class="anchor" aria-label="anchor" href="#arguments-29"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>labels</code></dt>
 <dd><p>Character vector. One or more labels to search for.
 A cohort is included when it matches at least one of the supplied labels (OR logic).</p></dd>
@@ -1658,7 +1767,7 @@ Defaults to "exact".</p></dd>
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-36">Returns<a class="anchor" aria-label="anchor" href="#returns-36"></a></h4>
+<h4 id="returns-37">Returns<a class="anchor" aria-label="anchor" href="#returns-37"></a></h4>
 <p>List. A list of CohortDef objects with matching labels, or NULL if none found.</p>
 </div>
 
@@ -1667,37 +1776,15 @@ Defaults to "exact".</p></dd>
 <p></p><hr><a id="method-CohortManifest-updateCohortLabel"></a><div class="section">
 <h3 id="cohortmanifest-updatecohortlabel-"><code>CohortManifest$updateCohortLabel()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-updatecohortlabel-"></a></h3>
 <p>Update a cohort label</p><div class="section">
-<h4 id="usage-39">Usage<a class="anchor" aria-label="anchor" href="#usage-39"></a></h4>
-<p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">updateCohortLabel</span><span class="op">(</span><span class="va">cohortId</span>, <span class="va">newLabel</span><span class="op">)</span></span></code></pre></div><p></p></div>
-</div><p></p><div class="section">
-<h4 id="arguments-29">Arguments<a class="anchor" aria-label="anchor" href="#arguments-29"></a></h4>
-<p></p><div class="arguments"><dl><dt><code>cohortId</code></dt>
-<dd><p>Integer. The cohort ID to update.</p></dd>
-
-      <dt><code>newLabel</code></dt>
-<dd><p>Character. The new label for the cohort.</p></dd>
-
-
-</dl><p></p></div>
-</div><p></p><div class="section">
-<h4 id="returns-37">Returns<a class="anchor" aria-label="anchor" href="#returns-37"></a></h4>
-<p>Invisible NULL.</p>
-</div>
-
-</div>
-
-<p></p><hr><a id="method-CohortManifest-updateCohortCategory"></a><div class="section">
-<h3 id="cohortmanifest-updatecohortcategory-"><code>CohortManifest$updateCohortCategory()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-updatecohortcategory-"></a></h3>
-<p>Update a cohort category</p><div class="section">
 <h4 id="usage-40">Usage<a class="anchor" aria-label="anchor" href="#usage-40"></a></h4>
-<p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">updateCohortCategory</span><span class="op">(</span><span class="va">cohortId</span>, <span class="va">newCategory</span><span class="op">)</span></span></code></pre></div><p></p></div>
+<p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">updateCohortLabel</span><span class="op">(</span><span class="va">cohortId</span>, <span class="va">newLabel</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
 <h4 id="arguments-30">Arguments<a class="anchor" aria-label="anchor" href="#arguments-30"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>cohortId</code></dt>
 <dd><p>Integer. The cohort ID to update.</p></dd>
 
-      <dt><code>newCategory</code></dt>
-<dd><p>Character. The new category for the cohort.</p></dd>
+      <dt><code>newLabel</code></dt>
+<dd><p>Character. The new label for the cohort.</p></dd>
 
 
 </dl><p></p></div>
@@ -1708,18 +1795,18 @@ Defaults to "exact".</p></dd>
 
 </div>
 
-<p></p><hr><a id="method-CohortManifest-updateCohortTags"></a><div class="section">
-<h3 id="cohortmanifest-updatecohorttags-"><code>CohortManifest$updateCohortTags()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-updatecohorttags-"></a></h3>
-<p>Update cohort tags</p><div class="section">
+<p></p><hr><a id="method-CohortManifest-updateCohortCategory"></a><div class="section">
+<h3 id="cohortmanifest-updatecohortcategory-"><code>CohortManifest$updateCohortCategory()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-updatecohortcategory-"></a></h3>
+<p>Update a cohort category</p><div class="section">
 <h4 id="usage-41">Usage<a class="anchor" aria-label="anchor" href="#usage-41"></a></h4>
-<p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">updateCohortTags</span><span class="op">(</span><span class="va">cohortId</span>, <span class="va">newTags</span><span class="op">)</span></span></code></pre></div><p></p></div>
+<p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">updateCohortCategory</span><span class="op">(</span><span class="va">cohortId</span>, <span class="va">newCategory</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
 <h4 id="arguments-31">Arguments<a class="anchor" aria-label="anchor" href="#arguments-31"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>cohortId</code></dt>
 <dd><p>Integer. The cohort ID to update.</p></dd>
 
-      <dt><code>newTags</code></dt>
-<dd><p>Named list. The new tags for the cohort.</p></dd>
+      <dt><code>newCategory</code></dt>
+<dd><p>Character. The new category for the cohort.</p></dd>
 
 
 </dl><p></p></div>
@@ -1730,13 +1817,35 @@ Defaults to "exact".</p></dd>
 
 </div>
 
+<p></p><hr><a id="method-CohortManifest-updateCohortTags"></a><div class="section">
+<h3 id="cohortmanifest-updatecohorttags-"><code>CohortManifest$updateCohortTags()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-updatecohorttags-"></a></h3>
+<p>Update cohort tags</p><div class="section">
+<h4 id="usage-42">Usage<a class="anchor" aria-label="anchor" href="#usage-42"></a></h4>
+<p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">updateCohortTags</span><span class="op">(</span><span class="va">cohortId</span>, <span class="va">newTags</span><span class="op">)</span></span></code></pre></div><p></p></div>
+</div><p></p><div class="section">
+<h4 id="arguments-32">Arguments<a class="anchor" aria-label="anchor" href="#arguments-32"></a></h4>
+<p></p><div class="arguments"><dl><dt><code>cohortId</code></dt>
+<dd><p>Integer. The cohort ID to update.</p></dd>
+
+      <dt><code>newTags</code></dt>
+<dd><p>Named list. The new tags for the cohort.</p></dd>
+
+
+</dl><p></p></div>
+</div><p></p><div class="section">
+<h4 id="returns-40">Returns<a class="anchor" aria-label="anchor" href="#returns-40"></a></h4>
+<p>Invisible NULL.</p>
+</div>
+
+</div>
+
 <p></p><hr><a id="method-CohortManifest-removeCohortTag"></a><div class="section">
 <h3 id="cohortmanifest-removecohorttag-"><code>CohortManifest$removeCohortTag()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-removecohorttag-"></a></h3>
 <p>Remove a specific tag from a cohort</p><div class="section">
-<h4 id="usage-42">Usage<a class="anchor" aria-label="anchor" href="#usage-42"></a></h4>
+<h4 id="usage-43">Usage<a class="anchor" aria-label="anchor" href="#usage-43"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">removeCohortTag</span><span class="op">(</span><span class="va">cohortId</span>, <span class="va">tagName</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-32">Arguments<a class="anchor" aria-label="anchor" href="#arguments-32"></a></h4>
+<h4 id="arguments-33">Arguments<a class="anchor" aria-label="anchor" href="#arguments-33"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>cohortId</code></dt>
 <dd><p>Integer. The cohort ID to update.</p></dd>
 
@@ -1746,7 +1855,7 @@ Defaults to "exact".</p></dd>
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-40">Returns<a class="anchor" aria-label="anchor" href="#returns-40"></a></h4>
+<h4 id="returns-41">Returns<a class="anchor" aria-label="anchor" href="#returns-41"></a></h4>
 <p>Invisible NULL. Emits success message if tag was removed, warning if tag was not found.</p>
 </div>
 
@@ -1755,10 +1864,10 @@ Defaults to "exact".</p></dd>
 <p></p><hr><a id="method-CohortManifest-modifyCohortTagValue"></a><div class="section">
 <h3 id="cohortmanifest-modifycohorttagvalue-"><code>CohortManifest$modifyCohortTagValue()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-modifycohorttagvalue-"></a></h3>
 <p>Modify the value of an existing tag</p><div class="section">
-<h4 id="usage-43">Usage<a class="anchor" aria-label="anchor" href="#usage-43"></a></h4>
+<h4 id="usage-44">Usage<a class="anchor" aria-label="anchor" href="#usage-44"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">modifyCohortTagValue</span><span class="op">(</span><span class="va">cohortId</span>, <span class="va">tagName</span>, <span class="va">newValue</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-33">Arguments<a class="anchor" aria-label="anchor" href="#arguments-33"></a></h4>
+<h4 id="arguments-34">Arguments<a class="anchor" aria-label="anchor" href="#arguments-34"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>cohortId</code></dt>
 <dd><p>Integer. The cohort ID to update.</p></dd>
 
@@ -1771,7 +1880,7 @@ Defaults to "exact".</p></dd>
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-41">Returns<a class="anchor" aria-label="anchor" href="#returns-41"></a></h4>
+<h4 id="returns-42">Returns<a class="anchor" aria-label="anchor" href="#returns-42"></a></h4>
 <p>Invisible NULL. Emits success message if tag was modified, error if tag does not exist.</p>
 </div>
 
@@ -1780,10 +1889,10 @@ Defaults to "exact".</p></dd>
 <p></p><hr><a id="method-CohortManifest-addCohortTag"></a><div class="section">
 <h3 id="cohortmanifest-addcohorttag-"><code>CohortManifest$addCohortTag()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-addcohorttag-"></a></h3>
 <p>Add a single tag to a cohort (non-destructive)</p><div class="section">
-<h4 id="usage-44">Usage<a class="anchor" aria-label="anchor" href="#usage-44"></a></h4>
+<h4 id="usage-45">Usage<a class="anchor" aria-label="anchor" href="#usage-45"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">addCohortTag</span><span class="op">(</span><span class="va">cohortId</span>, <span class="va">tagName</span>, <span class="va">tagValue</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-34">Arguments<a class="anchor" aria-label="anchor" href="#arguments-34"></a></h4>
+<h4 id="arguments-35">Arguments<a class="anchor" aria-label="anchor" href="#arguments-35"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>cohortId</code></dt>
 <dd><p>Integer. The cohort ID to update.</p></dd>
 
@@ -1796,7 +1905,7 @@ Defaults to "exact".</p></dd>
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-42">Returns<a class="anchor" aria-label="anchor" href="#returns-42"></a></h4>
+<h4 id="returns-43">Returns<a class="anchor" aria-label="anchor" href="#returns-43"></a></h4>
 <p>Invisible NULL. Emits success message if tag was added.</p>
 </div>
 
@@ -1805,17 +1914,17 @@ Defaults to "exact".</p></dd>
 <p></p><hr><a id="method-CohortManifest-getCohortTags"></a><div class="section">
 <h3 id="cohortmanifest-getcohorttags-"><code>CohortManifest$getCohortTags()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-getcohorttags-"></a></h3>
 <p>Get all tags for a specific cohort</p><div class="section">
-<h4 id="usage-45">Usage<a class="anchor" aria-label="anchor" href="#usage-45"></a></h4>
+<h4 id="usage-46">Usage<a class="anchor" aria-label="anchor" href="#usage-46"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">getCohortTags</span><span class="op">(</span><span class="va">cohortId</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-35">Arguments<a class="anchor" aria-label="anchor" href="#arguments-35"></a></h4>
+<h4 id="arguments-36">Arguments<a class="anchor" aria-label="anchor" href="#arguments-36"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>cohortId</code></dt>
 <dd><p>Integer. The cohort ID to query.</p></dd>
 
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-43">Returns<a class="anchor" aria-label="anchor" href="#returns-43"></a></h4>
+<h4 id="returns-44">Returns<a class="anchor" aria-label="anchor" href="#returns-44"></a></h4>
 <p>Named list of tags, or NULL if cohort not found.</p>
 </div>
 
@@ -1824,10 +1933,10 @@ Defaults to "exact".</p></dd>
 <p></p><hr><a id="method-CohortManifest-mergeTagsIntoCohort"></a><div class="section">
 <h3 id="cohortmanifest-mergetagsintocohort-"><code>CohortManifest$mergeTagsIntoCohort()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-mergetagsintocohort-"></a></h3>
 <p>Merge multiple tags into a cohort (non-destructive, additive)</p><div class="section">
-<h4 id="usage-46">Usage<a class="anchor" aria-label="anchor" href="#usage-46"></a></h4>
+<h4 id="usage-47">Usage<a class="anchor" aria-label="anchor" href="#usage-47"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">mergeTagsIntoCohort</span><span class="op">(</span><span class="va">cohortId</span>, <span class="va">newTags</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-36">Arguments<a class="anchor" aria-label="anchor" href="#arguments-36"></a></h4>
+<h4 id="arguments-37">Arguments<a class="anchor" aria-label="anchor" href="#arguments-37"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>cohortId</code></dt>
 <dd><p>Integer. The cohort ID to update.</p></dd>
 
@@ -1837,7 +1946,7 @@ Defaults to "exact".</p></dd>
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-44">Returns<a class="anchor" aria-label="anchor" href="#returns-44"></a></h4>
+<h4 id="returns-45">Returns<a class="anchor" aria-label="anchor" href="#returns-45"></a></h4>
 <p>Invisible NULL. Emits success message.</p>
 </div>
 
@@ -1846,10 +1955,10 @@ Defaults to "exact".</p></dd>
 <p></p><hr><a id="method-CohortManifest-listAllUniqueTags"></a><div class="section">
 <h3 id="cohortmanifest-listalluniquetags-"><code>CohortManifest$listAllUniqueTags()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-listalluniquetags-"></a></h3>
 <p>Get all unique tag names used across the manifest</p><div class="section">
-<h4 id="usage-47">Usage<a class="anchor" aria-label="anchor" href="#usage-47"></a></h4>
+<h4 id="usage-48">Usage<a class="anchor" aria-label="anchor" href="#usage-48"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">listAllUniqueTags</span><span class="op">(</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-45">Returns<a class="anchor" aria-label="anchor" href="#returns-45"></a></h4>
+<h4 id="returns-46">Returns<a class="anchor" aria-label="anchor" href="#returns-46"></a></h4>
 <p>Character vector of unique tag names, sorted alphabetically.</p>
 </div>
 
@@ -1858,10 +1967,10 @@ Defaults to "exact".</p></dd>
 <p></p><hr><a id="method-CohortManifest-getTagValue"></a><div class="section">
 <h3 id="cohortmanifest-gettagvalue-"><code>CohortManifest$getTagValue()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-gettagvalue-"></a></h3>
 <p>Get value of a single tag for a cohort</p><div class="section">
-<h4 id="usage-48">Usage<a class="anchor" aria-label="anchor" href="#usage-48"></a></h4>
+<h4 id="usage-49">Usage<a class="anchor" aria-label="anchor" href="#usage-49"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">getTagValue</span><span class="op">(</span><span class="va">cohortId</span>, <span class="va">tagName</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-37">Arguments<a class="anchor" aria-label="anchor" href="#arguments-37"></a></h4>
+<h4 id="arguments-38">Arguments<a class="anchor" aria-label="anchor" href="#arguments-38"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>cohortId</code></dt>
 <dd><p>Integer. The cohort ID to query.</p></dd>
 
@@ -1871,7 +1980,7 @@ Defaults to "exact".</p></dd>
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-46">Returns<a class="anchor" aria-label="anchor" href="#returns-46"></a></h4>
+<h4 id="returns-47">Returns<a class="anchor" aria-label="anchor" href="#returns-47"></a></h4>
 <p>Character. The tag value, or NULL if tag or cohort not found.</p>
 </div>
 
@@ -1880,10 +1989,10 @@ Defaults to "exact".</p></dd>
 <p></p><hr><a id="method-CohortManifest-renameTagKey"></a><div class="section">
 <h3 id="cohortmanifest-renametagkey-"><code>CohortManifest$renameTagKey()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-renametagkey-"></a></h3>
 <p>Rename a tag key across specified cohorts (or all cohorts)</p><div class="section">
-<h4 id="usage-49">Usage<a class="anchor" aria-label="anchor" href="#usage-49"></a></h4>
+<h4 id="usage-50">Usage<a class="anchor" aria-label="anchor" href="#usage-50"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">renameTagKey</span><span class="op">(</span><span class="va">oldTagName</span>, <span class="va">newTagName</span>, cohortIds <span class="op">=</span> <span class="cn">NULL</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-38">Arguments<a class="anchor" aria-label="anchor" href="#arguments-38"></a></h4>
+<h4 id="arguments-39">Arguments<a class="anchor" aria-label="anchor" href="#arguments-39"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>oldTagName</code></dt>
 <dd><p>Character. The current tag name to rename.</p></dd>
 
@@ -1896,7 +2005,7 @@ Defaults to "exact".</p></dd>
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-47">Returns<a class="anchor" aria-label="anchor" href="#returns-47"></a></h4>
+<h4 id="returns-48">Returns<a class="anchor" aria-label="anchor" href="#returns-48"></a></h4>
 <p>Invisible tibble with id, label, old_value showing what was renamed.</p>
 </div>
 
@@ -1905,10 +2014,10 @@ Defaults to "exact".</p></dd>
 <p></p><hr><a id="method-CohortManifest-bulkModifyTagValue"></a><div class="section">
 <h3 id="cohortmanifest-bulkmodifytagvalue-"><code>CohortManifest$bulkModifyTagValue()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-bulkmodifytagvalue-"></a></h3>
 <p>Bulk modify a tag value across cohorts matching an old value</p><div class="section">
-<h4 id="usage-50">Usage<a class="anchor" aria-label="anchor" href="#usage-50"></a></h4>
+<h4 id="usage-51">Usage<a class="anchor" aria-label="anchor" href="#usage-51"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">bulkModifyTagValue</span><span class="op">(</span><span class="va">tagName</span>, <span class="va">oldValue</span>, <span class="va">newValue</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-39">Arguments<a class="anchor" aria-label="anchor" href="#arguments-39"></a></h4>
+<h4 id="arguments-40">Arguments<a class="anchor" aria-label="anchor" href="#arguments-40"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>tagName</code></dt>
 <dd><p>Character. The name of the tag to modify.</p></dd>
 
@@ -1921,7 +2030,7 @@ Defaults to "exact".</p></dd>
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-48">Returns<a class="anchor" aria-label="anchor" href="#returns-48"></a></h4>
+<h4 id="returns-49">Returns<a class="anchor" aria-label="anchor" href="#returns-49"></a></h4>
 <p>Invisible tibble with id, label showing what was modified.</p>
 </div>
 
@@ -1934,10 +2043,10 @@ Defaults to "exact".</p></dd>
 fetches their current definitions from ATLAS, computes hashes, and compares against
 the stored local hash. Provides a read-only summary of which cohorts have changed
 in ATLAS since import. No modifications are made.</p><div class="section">
-<h4 id="usage-51">Usage<a class="anchor" aria-label="anchor" href="#usage-51"></a></h4>
+<h4 id="usage-52">Usage<a class="anchor" aria-label="anchor" href="#usage-52"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">checkAtlasCohorts</span><span class="op">(</span>atlasConnection <span class="op">=</span> <span class="cn">NULL</span>, stopOnError <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-40">Arguments<a class="anchor" aria-label="anchor" href="#arguments-40"></a></h4>
+<h4 id="arguments-41">Arguments<a class="anchor" aria-label="anchor" href="#arguments-41"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>atlasConnection</code></dt>
 <dd><p>An ATLAS connection object  with a method <code>getCohortDefinition(cohortId)</code>
 that returns a list with an <code>expression</code> element.
@@ -1952,7 +2061,7 @@ remaining cohorts are still synced.</p></dd>
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-49">Returns<a class="anchor" aria-label="anchor" href="#returns-49"></a></h4>
+<h4 id="returns-50">Returns<a class="anchor" aria-label="anchor" href="#returns-50"></a></h4>
 <p>Invisible tibble with columns:</p><ul><li><p><code>id</code> - Cohort ID in manifest</p></li>
 <li><p><code>label</code> - Cohort label</p></li>
 <li><p><code>atlasId</code> - ATLAS cohort definition ID</p></li>
@@ -1969,10 +2078,10 @@ remaining cohorts are still synced.</p></dd>
 <p>Update ATLAS cohorts with remote definitions</p>
 <p>Fetches current definitions from ATLAS for specified cohorts and updates the stored JSON files
 and manifest entries. This is the modification phase that applies changes detected by checkAtlasChanges().</p><div class="section">
-<h4 id="usage-52">Usage<a class="anchor" aria-label="anchor" href="#usage-52"></a></h4>
+<h4 id="usage-53">Usage<a class="anchor" aria-label="anchor" href="#usage-53"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">updateAtlasCohorts</span><span class="op">(</span>atlasConnection <span class="op">=</span> <span class="cn">NULL</span>, stopOnError <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-41">Arguments<a class="anchor" aria-label="anchor" href="#arguments-41"></a></h4>
+<h4 id="arguments-42">Arguments<a class="anchor" aria-label="anchor" href="#arguments-42"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>atlasConnection</code></dt>
 <dd><p>An ATLAS connection object with a method <code>getCohortDefinition(cohortId)</code>.
 If <code>NULL</code> (default), uses the connection stored via <code>$setAtlasConnection()</code>.</p></dd>
@@ -1985,7 +2094,7 @@ remaining cohorts are still synced.</p></dd>
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-50">Returns<a class="anchor" aria-label="anchor" href="#returns-50"></a></h4>
+<h4 id="returns-51">Returns<a class="anchor" aria-label="anchor" href="#returns-51"></a></h4>
 <p>invisible of the tibble of atlas changes to update</p>
 </div>
 
@@ -1998,10 +2107,10 @@ remaining cohorts are still synced.</p></dd>
 dependencies and source types. Cohorts marked <code>'stale'</code> (pending
 regeneration) are included — the <code>status</code> column tells them apart.
 Useful for auditing the manifest structure.</p><div class="section">
-<h4 id="usage-53">Usage<a class="anchor" aria-label="anchor" href="#usage-53"></a></h4>
+<h4 id="usage-54">Usage<a class="anchor" aria-label="anchor" href="#usage-54"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">statusReport</span><span class="op">(</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-51">Returns<a class="anchor" aria-label="anchor" href="#returns-51"></a></h4>
+<h4 id="returns-52">Returns<a class="anchor" aria-label="anchor" href="#returns-52"></a></h4>
 <p>Invisible tibble with columns: id, label, category, source_type, depends_on, status.</p>
 </div>
 
@@ -2012,7 +2121,7 @@ Useful for auditing the manifest structure.</p><div class="section">
 <p>Print a friendly view of the CohortManifest</p>
 <p>Displays key metadata about the manifest and its contents.
 Check cohort tables in the database</p><div class="section">
-<h4 id="usage-54">Usage<a class="anchor" aria-label="anchor" href="#usage-54"></a></h4>
+<h4 id="usage-55">Usage<a class="anchor" aria-label="anchor" href="#usage-55"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">print</span><span class="op">(</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div>
 
@@ -2021,10 +2130,10 @@ Check cohort tables in the database</p><div class="section">
 <p></p><hr><a id="method-CohortManifest-checkCohortTables"></a><div class="section">
 <h3 id="cohortmanifest-checkcohorttables-"><code>CohortManifest$checkCohortTables()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-checkcohorttables-"></a></h3>
 <p>Checks if necessary tables have been created for execution</p><div class="section">
-<h4 id="usage-55">Usage<a class="anchor" aria-label="anchor" href="#usage-55"></a></h4>
+<h4 id="usage-56">Usage<a class="anchor" aria-label="anchor" href="#usage-56"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">checkCohortTables</span><span class="op">(</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-52">Returns<a class="anchor" aria-label="anchor" href="#returns-52"></a></h4>
+<h4 id="returns-53">Returns<a class="anchor" aria-label="anchor" href="#returns-53"></a></h4>
 <p>tibble with cohort tables and there exist status
 Create a single cohort table in the database</p>
 </div>
@@ -2034,10 +2143,10 @@ Create a single cohort table in the database</p>
 <p></p><hr><a id="method-CohortManifest-createCohortTable"></a><div class="section">
 <h3 id="cohortmanifest-createcohorttable-"><code>CohortManifest$createCohortTable()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-createcohorttable-"></a></h3>
 <p>Creates one required cohort table by type using the current execution settings.</p><div class="section">
-<h4 id="usage-56">Usage<a class="anchor" aria-label="anchor" href="#usage-56"></a></h4>
+<h4 id="usage-57">Usage<a class="anchor" aria-label="anchor" href="#usage-57"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">createCohortTable</span><span class="op">(</span><span class="va">type</span>, tableName <span class="op">=</span> <span class="cn">NULL</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-42">Arguments<a class="anchor" aria-label="anchor" href="#arguments-42"></a></h4>
+<h4 id="arguments-43">Arguments<a class="anchor" aria-label="anchor" href="#arguments-43"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>type</code></dt>
 <dd><p>Character. One of "main", "inclusion", "inclusion_result",
 "inclusion_stats", "summary_stats", "censor_stats", or "checksum".</p></dd>
@@ -2049,7 +2158,7 @@ the name derived from execution settings for the selected type.</p></dd>
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-53">Returns<a class="anchor" aria-label="anchor" href="#returns-53"></a></h4>
+<h4 id="returns-54">Returns<a class="anchor" aria-label="anchor" href="#returns-54"></a></h4>
 <p>Invisible NULL.
 Create cohort tables in the database</p>
 </div>
@@ -2062,10 +2171,10 @@ Create cohort tables in the database</p>
 First checks if tables already exist before attempting creation.
 This is an advanced/manual setup function. Most users should run
 <code>executeCohortGeneration()</code> and let it create missing tables automatically.</p><div class="section">
-<h4 id="usage-57">Usage<a class="anchor" aria-label="anchor" href="#usage-57"></a></h4>
+<h4 id="usage-58">Usage<a class="anchor" aria-label="anchor" href="#usage-58"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">createAllCohortTables</span><span class="op">(</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-54">Returns<a class="anchor" aria-label="anchor" href="#returns-54"></a></h4>
+<h4 id="returns-55">Returns<a class="anchor" aria-label="anchor" href="#returns-55"></a></h4>
 <p>Invisible NULL. Creates tables in the database and prints status messages.</p>
 </div>
 
@@ -2074,10 +2183,10 @@ This is an advanced/manual setup function. Most users should run
 <p></p><hr><a id="method-CohortManifest-createCohortTables"></a><div class="section">
 <h3 id="cohortmanifest-createcohorttables-"><code>CohortManifest$createCohortTables()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-createcohorttables-"></a></h3>
 <p>Deprecated alias for createAllCohortTables</p><div class="section">
-<h4 id="usage-58">Usage<a class="anchor" aria-label="anchor" href="#usage-58"></a></h4>
+<h4 id="usage-59">Usage<a class="anchor" aria-label="anchor" href="#usage-59"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">createCohortTables</span><span class="op">(</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-55">Returns<a class="anchor" aria-label="anchor" href="#returns-55"></a></h4>
+<h4 id="returns-56">Returns<a class="anchor" aria-label="anchor" href="#returns-56"></a></h4>
 <p>Invisible NULL.
 Drop cohort tables from the database</p>
 </div>
@@ -2088,10 +2197,10 @@ Drop cohort tables from the database</p>
 <h3 id="cohortmanifest-dropcohorttables-"><code>CohortManifest$dropCohortTables()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-dropcohorttables-"></a></h3>
 <p>Drops cohort tables from the target database. Can drop all standard cohort tables or specific tables.
 This is useful for cleaning up or resetting the cohort generation environment.</p><div class="section">
-<h4 id="usage-59">Usage<a class="anchor" aria-label="anchor" href="#usage-59"></a></h4>
+<h4 id="usage-60">Usage<a class="anchor" aria-label="anchor" href="#usage-60"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">dropCohortTables</span><span class="op">(</span>tableTypes <span class="op">=</span> <span class="cn">NULL</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-43">Arguments<a class="anchor" aria-label="anchor" href="#arguments-43"></a></h4>
+<h4 id="arguments-44">Arguments<a class="anchor" aria-label="anchor" href="#arguments-44"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>tableTypes</code></dt>
 <dd><p>Character vector. Types of tables to drop. Options: "cohort", "inclusion",
 "inclusion_result", "inclusion_stats", "summary_stats", "censor_stats", "checksum".
@@ -2100,7 +2209,7 @@ If NULL (default), drops all table types.</p></dd>
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-56">Returns<a class="anchor" aria-label="anchor" href="#returns-56"></a></h4>
+<h4 id="returns-57">Returns<a class="anchor" aria-label="anchor" href="#returns-57"></a></h4>
 <p>Invisible NULL. Drops tables from the database and prints status messages.
 Sync the manifest against cohort files on disk</p>
 </div>
@@ -2109,34 +2218,50 @@ Sync the manifest against cohort files on disk</p>
 
 <p></p><hr><a id="method-CohortManifest-syncManifest"></a><div class="section">
 <h3 id="cohortmanifest-syncmanifest-"><code>CohortManifest$syncManifest()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-syncmanifest-"></a></h3>
-<p>Scans the <code>json/</code> and <code>sql/</code> subdirectories of the cohorts folder, reconciles
-them against the SQLite manifest, and updates both the database and the in-memory list:</p><ul><li><p>Active manifest records whose file no longer exists are soft-deleted,
+<p>Scans the top level of <code>json/</code>, <code>sql/</code> and <code>derived/</code>,
+reconciles them against the SQLite manifest, and updates both the database
+and the in-memory list:</p><ul><li><p>Registered records whose file no longer exists are soft-deleted,
 along with their derived dependents (which cannot generate without the parent).</p></li>
-<li><p>Existing files whose SQL hash has changed are updated in the manifest.</p></li>
-<li><p>Orphaned files on disk not in manifest are automatically deleted.</p></li>
-</ul><p>Only the <code>json/</code> and <code>sql/</code> source directories are scanned — derived cohorts
-managed via <code>build*()</code> methods are not touched.</p>
+<li><p>Existing files whose contents have changed are rehashed in the manifest.</p></li>
+<li><p>Files with no manifest row are <strong>reported, not deleted</strong> — see
+<code>orphanAction</code> and <code>$cleanupOrphans()</code>.</p></li>
+</ul><p>The folders scanned and the <code>cohort_type</code> rows they are compared
+against both come from one declaration, so all ten cohort types are
+reconciled — including the <code>build*()</code> types, which were previously
+invisible to this method in both directions.</p>
+<p>Only the <strong>top level</strong> of those folders is scanned. Registered definitions
+are always written flat, so anything nested is builder support material
+and is neither reported nor touched.</p>
 <p>Stored file paths are resolved against the study repository root before
 any disk comparison, and hashes are computed from file contents only, so a
 row is reported as <code>"hash_updated"</code> only when the file's contents
-actually changed — never because its stored path used an older convention.
-To rewrite legacy stored paths to the current repo-root-relative form, run
-<code><a href="normalizeCohortManifestPaths.html">normalizeCohortManifestPaths()</a></code> once; <code>syncManifest()</code> does not
-do this.</p><div class="section">
-<h4 id="usage-60">Usage<a class="anchor" aria-label="anchor" href="#usage-60"></a></h4>
-<p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">syncManifest</span><span class="op">(</span>strict_mode <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></code></pre></div><p></p></div>
+actually changed — never because its stored path used an older convention,
+and never because its stored hash predates the current hash format. A row
+whose hash is merely in the older format, and which still describes its
+file exactly, is rewritten and reported as <code>"hash_rebaselined"</code>
+instead: no cascade, no staleness, no rerun.
+Legacy stored paths were rewritten to the repo-root-relative form when
+the manifest was migrated to schema v1, so every stored path is a single
+convention by the time <code>syncManifest()</code> sees it.</p><div class="section">
+<h4 id="usage-61">Usage<a class="anchor" aria-label="anchor" href="#usage-61"></a></h4>
+<p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">syncManifest</span><span class="op">(</span>orphanAction <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"warn"</span>, <span class="st">"remove"</span><span class="op">)</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-44">Arguments<a class="anchor" aria-label="anchor" href="#arguments-44"></a></h4>
-<p></p><div class="arguments"><dl><dt><code>strict_mode</code></dt>
-<dd><p>Logical. If TRUE (default), automatically removes orphaned files found
-on disk. If FALSE, only warns about them without deletion. Default: TRUE.</p></dd>
+<h4 id="arguments-45">Arguments<a class="anchor" aria-label="anchor" href="#arguments-45"></a></h4>
+<p></p><div class="arguments"><dl><dt><code>orphanAction</code></dt>
+<dd><p>Character. What to do about definition files that have
+no manifest row. <code>"warn"</code> (the default) reports them and leaves them
+alone; <code>"remove"</code> deletes them. A row with no file is broken — it
+claims an input that is not there — but a file with no row is inert, so
+the invariant does not need enforcing by destruction. Prefer
+<code>$cleanupOrphans()</code> over re-syncing with <code>"remove"</code>.</p></dd>
 
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-57">Returns<a class="anchor" aria-label="anchor" href="#returns-57"></a></h4>
+<h4 id="returns-58">Returns<a class="anchor" aria-label="anchor" href="#returns-58"></a></h4>
 <p>Data frame with columns: id, label, action
-(<code>"hash_updated"</code>, <code>"missing_flagged"</code>, <code>"cascade_deleted"</code>,
+(<code>"hash_updated"</code>, <code>"hash_rebaselined"</code>,
+<code>"missing_flagged"</code>, <code>"cascade_deleted"</code>,
 <code>"unchanged"</code>, <code>"auto_removed_orphan"</code>).
 Clean cohort data from the DBMS for deleted manifest entries</p>
 </div>
@@ -2148,10 +2273,10 @@ Clean cohort data from the DBMS for deleted manifest entries</p>
 <p>For every cohort with <code>status = 'deleted'</code> in the SQLite manifest, deletes
 the corresponding rows from the DBMS cohort table and checksum table, then marks
 the manifest record as <code>status = 'purged'</code> so it is not processed again.</p><div class="section">
-<h4 id="usage-61">Usage<a class="anchor" aria-label="anchor" href="#usage-61"></a></h4>
+<h4 id="usage-62">Usage<a class="anchor" aria-label="anchor" href="#usage-62"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">cleanCohortTable</span><span class="op">(</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-58">Returns<a class="anchor" aria-label="anchor" href="#returns-58"></a></h4>
+<h4 id="returns-59">Returns<a class="anchor" aria-label="anchor" href="#returns-59"></a></h4>
 <p>Data frame with columns: id, label.</p>
 </div>
 
@@ -2164,10 +2289,10 @@ Checks dependency ordering and regenerates dependent cohorts when parents change
 Checks the hash of each cohort definition and skips generation if the hash matches what's
 already stored in the cohort_checksum table. If hashes differ or the cohort is not yet in
 the checksum table, regenerates and updates the hash.</p><div class="section">
-<h4 id="usage-62">Usage<a class="anchor" aria-label="anchor" href="#usage-62"></a></h4>
+<h4 id="usage-63">Usage<a class="anchor" aria-label="anchor" href="#usage-63"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">executeCohortGeneration</span><span class="op">(</span>confirm <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-45">Arguments<a class="anchor" aria-label="anchor" href="#arguments-45"></a></h4>
+<h4 id="arguments-46">Arguments<a class="anchor" aria-label="anchor" href="#arguments-46"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>confirm</code></dt>
 <dd><p>Logical. If TRUE and interactive, asks for confirmation before
 creating missing tables. If FALSE, missing tables are created without prompting.
@@ -2176,7 +2301,7 @@ In non-interactive sessions, missing tables are not created automatically.</p></
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-59">Returns<a class="anchor" aria-label="anchor" href="#returns-59"></a></h4>
+<h4 id="returns-60">Returns<a class="anchor" aria-label="anchor" href="#returns-60"></a></h4>
 <p>Data frame with execution results including:</p><ul><li><p>cohort_id: ID of the generated cohort</p></li>
 <li><p>label: Label of the cohort</p></li>
 <li><p>cohort_type: 'circe', 'subset', 'union', or 'complement'</p></li>
@@ -2195,10 +2320,10 @@ In non-interactive sessions, missing tables are not created automatically.</p></
 <p>Retrieves entry and subject counts for registered cohorts from the cohort table in the target database.
 Can retrieve counts for all active/stale manifest cohorts or a specific subset. Enriches the results with metadata
 (label and tags) from the CohortDef objects in the manifest.</p><div class="section">
-<h4 id="usage-63">Usage<a class="anchor" aria-label="anchor" href="#usage-63"></a></h4>
+<h4 id="usage-64">Usage<a class="anchor" aria-label="anchor" href="#usage-64"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">retrieveCohortCounts</span><span class="op">(</span>cohortIds <span class="op">=</span> <span class="cn">NULL</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-46">Arguments<a class="anchor" aria-label="anchor" href="#arguments-46"></a></h4>
+<h4 id="arguments-47">Arguments<a class="anchor" aria-label="anchor" href="#arguments-47"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>cohortIds</code></dt>
 <dd><p>Integer vector. Optional. Specific registered cohort IDs to retrieve counts for.
 If NULL (default), returns counts for all active/stale cohorts in the manifest.</p></dd>
@@ -2206,7 +2331,7 @@ If NULL (default), returns counts for all active/stale cohorts in the manifest.<
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-60">Returns<a class="anchor" aria-label="anchor" href="#returns-60"></a></h4>
+<h4 id="returns-61">Returns<a class="anchor" aria-label="anchor" href="#returns-61"></a></h4>
 <p>Data frame with columns:</p><ul><li><p>cohort_id: The cohort definition ID</p></li>
 <li><p>label: The cohort label from the CohortDef object</p></li>
 <li><p>tags: The cohort tags formatted as a string</p></li>
@@ -2220,10 +2345,10 @@ If NULL (default), returns counts for all active/stale cohorts in the manifest.<
 <p></p><hr><a id="method-CohortManifest-validateManifest"></a><div class="section">
 <h3 id="cohortmanifest-validatemanifest-"><code>CohortManifest$validateManifest()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-validatemanifest-"></a></h3>
 <p>Validate manifest and return status of all cohorts</p><div class="section">
-<h4 id="usage-64">Usage<a class="anchor" aria-label="anchor" href="#usage-64"></a></h4>
+<h4 id="usage-65">Usage<a class="anchor" aria-label="anchor" href="#usage-65"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">validateManifest</span><span class="op">(</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-61">Returns<a class="anchor" aria-label="anchor" href="#returns-61"></a></h4>
+<h4 id="returns-62">Returns<a class="anchor" aria-label="anchor" href="#returns-62"></a></h4>
 <p>A tibble with columns: id, label, status (active/missing/deleted), deleted_at, file_exists</p>
 </div>
 
@@ -2232,10 +2357,10 @@ If NULL (default), returns counts for all active/stale cohorts in the manifest.<
 <p></p><hr><a id="method-CohortManifest-getManifestStatus"></a><div class="section">
 <h3 id="cohortmanifest-getmanifeststatus-"><code>CohortManifest$getManifestStatus()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-getmanifeststatus-"></a></h3>
 <p>Get summary status of manifest</p><div class="section">
-<h4 id="usage-65">Usage<a class="anchor" aria-label="anchor" href="#usage-65"></a></h4>
+<h4 id="usage-66">Usage<a class="anchor" aria-label="anchor" href="#usage-66"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">getManifestStatus</span><span class="op">(</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-62">Returns<a class="anchor" aria-label="anchor" href="#returns-62"></a></h4>
+<h4 id="returns-63">Returns<a class="anchor" aria-label="anchor" href="#returns-63"></a></h4>
 <p>List with elements: active_count (registered cohorts, including
 stale ones), stale_count, missing_count, deleted_count, next_available_id</p>
 </div>
@@ -2251,7 +2376,7 @@ status='deleted' for audit trail purposes.</p>
 <p>When a manifest is loaded, only active cohorts are loaded into memory.
 This enforces strict 1:1 correspondence between active manifest entries
 and files on disk.</p><div class="section">
-<h4 id="usage-66">Usage<a class="anchor" aria-label="anchor" href="#usage-66"></a></h4>
+<h4 id="usage-67">Usage<a class="anchor" aria-label="anchor" href="#usage-67"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">deleteCohort</span><span class="op">(</span></span>
 <span>  <span class="va">id</span>,</span>
 <span>  confirm <span class="op">=</span> <span class="cn">FALSE</span>,</span>
@@ -2259,7 +2384,7 @@ and files on disk.</p><div class="section">
 <span>  cascade <span class="op">=</span> <span class="cn">FALSE</span></span>
 <span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-47">Arguments<a class="anchor" aria-label="anchor" href="#arguments-47"></a></h4>
+<h4 id="arguments-48">Arguments<a class="anchor" aria-label="anchor" href="#arguments-48"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>id</code></dt>
 <dd><p>Integer. The cohort ID to delete.</p></dd>
 
@@ -2281,8 +2406,10 @@ deepest-first. Default: FALSE (fail-safe).</p></dd>
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-63">Returns<a class="anchor" aria-label="anchor" href="#returns-63"></a></h4>
-<p>Invisible NULL.</p>
+<h4 id="returns-64">Returns<a class="anchor" aria-label="anchor" href="#returns-64"></a></h4>
+<p>Invisibly, an integer vector of the ids marked deleted, deepest
+dependent first; empty when nothing was deleted (unknown id, cancelled
+prompt, failed update).</p>
 </div>
 
 </div>
@@ -2299,7 +2426,7 @@ have (or lack) a prior target event, optionally within a time window.</p>
 <li><p>Backward compatible: provide <code>outcomeCohortId</code>/<code>targetCohortId</code></p></li>
 <li><p>Exactly one route per role must be provided; both/neither is an error.</p></li>
 </ul><p></p><div class="section">
-<h4 id="usage-67">Usage<a class="anchor" aria-label="anchor" href="#usage-67"></a></h4>
+<h4 id="usage-68">Usage<a class="anchor" aria-label="anchor" href="#usage-68"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">buildOPriorT</span><span class="op">(</span></span>
 <span>  <span class="va">label</span>,</span>
 <span>  <span class="va">category</span>,</span>
@@ -2314,7 +2441,7 @@ have (or lack) a prior target event, optionally within a time window.</p>
 <span>  stopIfExists <span class="op">=</span> <span class="cn">TRUE</span></span>
 <span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-48">Arguments<a class="anchor" aria-label="anchor" href="#arguments-48"></a></h4>
+<h4 id="arguments-49">Arguments<a class="anchor" aria-label="anchor" href="#arguments-49"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>label</code></dt>
 <dd><p>Character. Display name (e.g., "GI Bleed - Prior NSAID").</p></dd>
 
@@ -2375,7 +2502,7 @@ If FALSE, permanently removes from database (hard delete). Defaults to TRUE.</p>
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-64">Returns<a class="anchor" aria-label="anchor" href="#returns-64"></a></h4>
+<h4 id="returns-65">Returns<a class="anchor" aria-label="anchor" href="#returns-65"></a></h4>
 <p>Invisible integer. The assigned cohort ID.</p>
 </div>
 
@@ -2393,7 +2520,7 @@ filtering outcome by prior target, filter target by prior outcome.</p>
 <li><p>Backward compatible: provide <code>targetCohortId</code>/<code>outcomeCohortId</code></p></li>
 <li><p>Exactly one route per role must be provided; both/neither is an error.</p></li>
 </ul><p></p><div class="section">
-<h4 id="usage-68">Usage<a class="anchor" aria-label="anchor" href="#usage-68"></a></h4>
+<h4 id="usage-69">Usage<a class="anchor" aria-label="anchor" href="#usage-69"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">buildTPriorO</span><span class="op">(</span></span>
 <span>  <span class="va">label</span>,</span>
 <span>  <span class="va">category</span>,</span>
@@ -2408,7 +2535,7 @@ filtering outcome by prior target, filter target by prior outcome.</p>
 <span>  stopIfExists <span class="op">=</span> <span class="cn">TRUE</span></span>
 <span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-49">Arguments<a class="anchor" aria-label="anchor" href="#arguments-49"></a></h4>
+<h4 id="arguments-50">Arguments<a class="anchor" aria-label="anchor" href="#arguments-50"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>label</code></dt>
 <dd><p>Character. Display name (e.g., "NSAID - Prior GI Bleed").</p></dd>
 
@@ -2465,7 +2592,7 @@ inputs is a no-op. Default: TRUE (fail-safe).</p></dd>
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-65">Returns<a class="anchor" aria-label="anchor" href="#returns-65"></a></h4>
+<h4 id="returns-66">Returns<a class="anchor" aria-label="anchor" href="#returns-66"></a></h4>
 <p>Invisible integer. The assigned cohort ID.</p>
 </div>
 
@@ -2484,7 +2611,7 @@ If no censoring event occurs, the original cohort_end_date is preserved.</p>
 <li><p>Backward compatible: provide <code>targetCohortId</code>/<code>censorCohortId</code></p></li>
 <li><p>Exactly one route per role must be provided; both/neither is an error.</p></li>
 </ul><p></p><div class="section">
-<h4 id="usage-69">Usage<a class="anchor" aria-label="anchor" href="#usage-69"></a></h4>
+<h4 id="usage-70">Usage<a class="anchor" aria-label="anchor" href="#usage-70"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">buildCensorCohort</span><span class="op">(</span></span>
 <span>  <span class="va">label</span>,</span>
 <span>  <span class="va">category</span>,</span>
@@ -2496,7 +2623,7 @@ If no censoring event occurs, the original cohort_end_date is preserved.</p>
 <span>  stopIfExists <span class="op">=</span> <span class="cn">TRUE</span></span>
 <span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-50">Arguments<a class="anchor" aria-label="anchor" href="#arguments-50"></a></h4>
+<h4 id="arguments-51">Arguments<a class="anchor" aria-label="anchor" href="#arguments-51"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>label</code></dt>
 <dd><p>Character. Display name (e.g., "NSAID Use - Censored at Death").</p></dd>
 
@@ -2532,8 +2659,29 @@ inputs is a no-op. Default: TRUE (fail-safe).</p></dd>
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-66">Returns<a class="anchor" aria-label="anchor" href="#returns-66"></a></h4>
+<h4 id="returns-67">Returns<a class="anchor" aria-label="anchor" href="#returns-67"></a></h4>
 <p>Invisible integer. The assigned cohort ID.</p>
+</div>
+
+</div>
+
+<p></p><hr><a id="method-CohortManifest-cleanupOrphans"></a><div class="section">
+<h3 id="cohortmanifest-cleanuporphans-"><code>CohortManifest$cleanupOrphans()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-cleanuporphans-"></a></h3>
+<p>Delete definition files that have no manifest row</p><div class="section">
+<h4 id="usage-71">Usage<a class="anchor" aria-label="anchor" href="#usage-71"></a></h4>
+<p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">cleanupOrphans</span><span class="op">(</span>confirm <span class="op">=</span> <span class="cn">FALSE</span><span class="op">)</span></span></code></pre></div><p></p></div>
+</div><p></p><div class="section">
+<h4 id="arguments-52">Arguments<a class="anchor" aria-label="anchor" href="#arguments-52"></a></h4>
+<p></p><div class="arguments"><dl><dt><code>confirm</code></dt>
+<dd><p>Logical. If FALSE (default) the files to be deleted are
+listed and confirmation is requested. Pass TRUE to skip the prompt in
+automation.</p></dd>
+
+
+</dl><p></p></div>
+</div><p></p><div class="section">
+<h4 id="returns-68">Returns<a class="anchor" aria-label="anchor" href="#returns-68"></a></h4>
+<p>Invisible character vector of the paths removed.</p>
 </div>
 
 </div>
@@ -2541,17 +2689,17 @@ inputs is a no-op. Default: TRUE (fail-safe).</p></dd>
 <p></p><hr><a id="method-CohortManifest-cleanupMissing"></a><div class="section">
 <h3 id="cohortmanifest-cleanupmissing-"><code>CohortManifest$cleanupMissing()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-cleanupmissing-"></a></h3>
 <p>clean up missing files from manifest</p><div class="section">
-<h4 id="usage-70">Usage<a class="anchor" aria-label="anchor" href="#usage-70"></a></h4>
+<h4 id="usage-72">Usage<a class="anchor" aria-label="anchor" href="#usage-72"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">cleanupMissing</span><span class="op">(</span>keep_trace <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-51">Arguments<a class="anchor" aria-label="anchor" href="#arguments-51"></a></h4>
+<h4 id="arguments-53">Arguments<a class="anchor" aria-label="anchor" href="#arguments-53"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>keep_trace</code></dt>
 <dd><p>Logical. soft delete with trace</p></dd>
 
 
 </dl><p></p></div>
 </div><p></p><div class="section">
-<h4 id="returns-67">Returns<a class="anchor" aria-label="anchor" href="#returns-67"></a></h4>
+<h4 id="returns-69">Returns<a class="anchor" aria-label="anchor" href="#returns-69"></a></h4>
 <p>Invisibly returns NULL. Displays summary of cleanup actions.</p>
 </div>
 
@@ -2560,10 +2708,10 @@ inputs is a no-op. Default: TRUE (fail-safe).</p></dd>
 <p></p><hr><a id="method-CohortManifest-clone"></a><div class="section">
 <h3 id="cohortmanifest-clone-"><code>CohortManifest$clone()</code><a class="anchor" aria-label="anchor" href="#cohortmanifest-clone-"></a></h3>
 <p>The objects of this class are cloneable with this method.</p><div class="section">
-<h4 id="usage-71">Usage<a class="anchor" aria-label="anchor" href="#usage-71"></a></h4>
+<h4 id="usage-73">Usage<a class="anchor" aria-label="anchor" href="#usage-73"></a></h4>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">CohortManifest</span><span class="op">$</span><span class="fu">clone</span><span class="op">(</span>deep <span class="op">=</span> <span class="cn">FALSE</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
-<h4 id="arguments-52">Arguments<a class="anchor" aria-label="anchor" href="#arguments-52"></a></h4>
+<h4 id="arguments-54">Arguments<a class="anchor" aria-label="anchor" href="#arguments-54"></a></h4>
 <p></p><div class="arguments"><dl><dt><code>deep</code></dt>
 <dd><p>Whether to make a deep clone.</p></dd>
 

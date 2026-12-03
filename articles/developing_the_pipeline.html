@@ -19,7 +19,7 @@
 
     <a class="navbar-brand me-2" href="../index.html">picard</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Released version">0.0.8</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Released version">0.0.9</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -152,12 +152,14 @@ ATLAS cohorts from a load dataframe (atlasId/label/category + optional
 tags).</li>
 </ul>
 </li>
-<li>Circe cohorts from file <code>$addCirceCohort()</code> - Register a
-circe-compatible JSON on disk into the manifest.</li>
+<li>Circe cohorts from file <code>$addCirceCohort()</code> - Stage a
+circe-compatible JSON into <code>inputs/cohorts/json/</code> and
+register the copy.</li>
 <li>Capr Cohorts <code>$addCaprCohort()</code> - Registers a Capr cohort
 object by exporting it to JSON and adding it to the manifest.</li>
-<li>Sql Cohorts <code>$addSqlCohort()</code> - Registers a hand-written
-SQL cohort file as a base cohort in the manifest.</li>
+<li>Sql Cohorts <code>$addSqlCohort()</code> - Stages a hand-written SQL
+cohort file into <code>inputs/cohorts/sql/</code> and registers the copy
+as a base cohort.</li>
 <li>Templated Dependent Cohorts:
 <ul>
 <li>

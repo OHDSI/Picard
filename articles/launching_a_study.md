@@ -52,6 +52,7 @@ customization). You’ll need to restore them using
 [`initAgentMode()`](https://ohdsi.github.io/Picard/reference/initAgentMode.md):
 
 ``` r
+
 library(picard)
 
 # Restore agent mode configuration (if not already present)
@@ -179,6 +180,7 @@ object with your project information using
 [`makeStudyMeta()`](https://ohdsi.github.io/Picard/reference/makeStudyMeta.md):
 
 ``` r
+
 library(picard)
 
 sm <- makeStudyMeta(
@@ -221,6 +223,7 @@ If analyzing a database, create a database configuration block using
 [`makeBlock()`](https://ohdsi.github.io/Picard/reference/makeBlock.md):
 
 ``` r
+
 db <- makeBlock(
   configBlockName = "my_cdm",
   dbServer = "my_cdm",
@@ -250,6 +253,7 @@ Credentials](#setting-up-database-credentials) below).
 **For multiple databases**, create multiple blocks:
 
 ``` r
+
 db1 <- makeBlock(
   configBlockName = "my_cdm",
   dbServer = "my_cdm",
@@ -278,6 +282,7 @@ Bundle study metadata and database configuration blocks into
 [`makeUlyssesStudySettings()`](https://ohdsi.github.io/Picard/reference/makeUlyssesStudySettings.md):
 
 ``` r
+
 ulySt <- makeUlyssesStudySettings(
   repoName = "diabetes_study",
   repoFolder = "~/studies",
@@ -297,6 +302,7 @@ DBMS/schema info is contained in these blocks)
 You can also specify Git and renv configuration at setup time:
 
 ``` r
+
 ulySt <- makeUlyssesStudySettings(
   repoName = "diabetes_study",
   repoFolder = "~/studies",
@@ -317,6 +323,7 @@ environments)
 Finally, initialize the repository with `initUlyssesRepo()`:
 
 ``` r
+
 ulySt$initUlyssesRepo(verbose = TRUE, openProject = FALSE)
 ```
 
@@ -335,6 +342,7 @@ rather than risk overwriting them. To convert an existing project folder
 into a Ulysses repository, set `allowExisting = TRUE`:
 
 ``` r
+
 ulySt$initUlyssesRepo(verbose = TRUE, openProject = FALSE, allowExisting = TRUE)
 ```
 
@@ -414,6 +422,7 @@ is automatically copied to the project root - Run
 in the project to install the locked packages
 
 ``` r
+
 renv::restore(project = "~/studies/diabetes_study")
 ```
 
@@ -421,6 +430,7 @@ renv::restore(project = "~/studies/diabetes_study")
 in your project:
 
 ``` r
+
 renv::init(project = "~/studies/diabetes_study")
 ```
 
@@ -436,6 +446,7 @@ Set up database server credentials interactively using
 [`setupDbSecretsKeyring()`](https://ohdsi.github.io/Picard/reference/setupDbSecretsKeyring.md):
 
 ``` r
+
 picard::setupDbSecretsKeyring(dbServerName = "my_cdm")
 ```
 
@@ -455,6 +466,7 @@ after setup so you can review the saved configuration.
 If you prefer to manually edit your secrets file:
 
 ``` r
+
 picard::editSecrets()
 ```
 
@@ -482,6 +494,7 @@ If you plan to use ATLAS import builder scripts for cohorts or concept
 sets, configure ATLAS credentials in `~/.picard/secrets.yml`.
 
 ``` r
+
 # Interactive setup for ATLAS credentials (stores secrets in keyring)
 picard::setupAtlasSecretsKeyring()
 
@@ -507,6 +520,7 @@ Use these helpers to inspect and maintain credential configuration over
 time.
 
 ``` r
+
 # Optional template helper for ATLAS credential structure
 picard::templateAtlasCredentials()
 
@@ -526,6 +540,7 @@ or update values via
 Here’s the full workflow combining all steps:
 
 ``` r
+
 library(picard)
 
 # 1. Create study metadata

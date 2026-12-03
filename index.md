@@ -70,6 +70,7 @@ analyst-ready deliverables.
 ## Install
 
 ``` r
+
 # install.packages("remotes")
 remotes::install_github("OHDSI/Picard")
 library(picard)
@@ -78,6 +79,7 @@ library(picard)
 ## Quick Start (Minimal)
 
 ``` r
+
 library(picard)
 
 sm <- makeStudyMeta(

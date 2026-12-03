@@ -34,5 +34,5 @@ filesystem root without finding them.
 
 ## See also
 
-[`normalizeCohortManifestPaths()`](https://ohdsi.github.io/Picard/reference/normalizeCohortManifestPaths.md),
-[`normalizeConceptSetManifestPaths()`](https://ohdsi.github.io/Picard/reference/normalizeConceptSetManifestPaths.md)
+[`loadCohortManifest()`](https://ohdsi.github.io/Picard/reference/loadCohortManifest.md),
+[`loadConceptSetManifest()`](https://ohdsi.github.io/Picard/reference/loadConceptSetManifest.md)

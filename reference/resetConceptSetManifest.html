@@ -11,7 +11,7 @@ operations require the user to type &quot;yes&quot; at a confirmation prompt
 
     <a class="navbar-brand me-2" href="../index.html">picard</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Released version">0.0.8</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Released version">0.0.9</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -48,7 +48,6 @@ operations require the user to type <code>"yes"</code> at a confirmation prompt
     <div class="section level2">
     <h2 id="ref-usage">Usage<a class="anchor" aria-label="anchor" href="#ref-usage"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span><span class="fu">resetConceptSetManifest</span><span class="op">(</span></span>
-<span>  manifest <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  conceptSetsFolderPath <span class="op">=</span> <span class="fu">here</span><span class="fu">::</span><span class="fu"><a href="https://here.r-lib.org/reference/here.html" class="external-link">here</a></span><span class="op">(</span><span class="st">"inputs/conceptSets"</span><span class="op">)</span>,</span>
 <span>  scope <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"manifest"</span>, <span class="st">"full"</span><span class="op">)</span>,</span>
 <span>  archive <span class="op">=</span> <span class="cn">FALSE</span>,</span>
@@ -60,12 +59,7 @@ operations require the user to type <code>"yes"</code> at a confirmation prompt
     <h2 id="arguments">Arguments<a class="anchor" aria-label="anchor" href="#arguments"></a></h2>
 
 
-<dl><dt id="arg-manifest">manifest<a class="anchor" aria-label="anchor" href="#arg-manifest"></a></dt>
-<dd><p>A <code>ConceptSetManifest</code> R6 object. Optional; when
-provided the folder path is inferred automatically.</p></dd>
-
-
-<dt id="arg-conceptsetsfolderpath">conceptSetsFolderPath<a class="anchor" aria-label="anchor" href="#arg-conceptsetsfolderpath"></a></dt>
+<dl><dt id="arg-conceptsetsfolderpath">conceptSetsFolderPath<a class="anchor" aria-label="anchor" href="#arg-conceptsetsfolderpath"></a></dt>
 <dd><p>Character. Path to the conceptSets folder.
 Inferred from <code>manifest</code> when provided; otherwise defaults to
 <code>here::here("inputs/conceptSets")</code>.</p></dd>
@@ -77,9 +71,10 @@ Inferred from <code>manifest</code> when provided; otherwise defaults to
 
 
 <dt id="arg-archive">archive<a class="anchor" aria-label="anchor" href="#arg-archive"></a></dt>
-<dd><p>Logical. For <code>scope = "manifest"</code>, if <code>TRUE</code> (default),
-archives JSON files in <code>json/</code> to a timestamped directory instead of
-deleting them. Set to <code>FALSE</code> to delete without archiving.</p></dd>
+<dd><p>Logical. For <code>scope = "manifest"</code>. Defaults to
+<code>FALSE</code>: JSON files in <code>json/</code> are deleted outright. Set to
+<code>TRUE</code> to copy them to a timestamped directory under
+<code>_archive/</code> first, so they can be restored.</p></dd>
 
 
 <dt id="arg-confirm">confirm<a class="anchor" aria-label="anchor" href="#arg-confirm"></a></dt>
@@ -101,10 +96,10 @@ deleting them. Set to <code>FALSE</code> to delete without archiving.</p></dd>
 
 
 <dl><dt><code>"manifest"</code> (default)</dt>
-<dd><p>Deletes only the SQLite database.
-JSON files in <code>json/</code> are archived to a timestamped directory
-(unless <code>archive = FALSE</code>) and can be restored after
-<code><a href="initConceptSetManifest.html">initConceptSetManifest()</a></code> using <code>$addConceptSetFile()</code>.</p></dd>
+<dd><p>Deletes the SQLite database and the
+JSON files in <code>json/</code>. Pass <code>archive = TRUE</code> to copy the JSON
+files to a timestamped directory first, from which they can be restored
+after <code><a href="initConceptSetManifest.html">initConceptSetManifest()</a></code> using <code>$addConceptSetFile()</code>.</p></dd>
 
 <dt><code>"full"</code></dt>
 <dd><p>Deletes the SQLite database, the <code>json/</code>

@@ -154,14 +154,6 @@ Other utility and helper functions
   : Generate Cohorts for Pipeline Execution
 - [`importAndBind()`](https://ohdsi.github.io/Picard/reference/importAndBind.md)
   : Import and Bind Results by Version and Task
-- [`migrateCohortManifest()`](https://ohdsi.github.io/Picard/reference/migrateCohortManifest.md)
-  : Migrate Old CohortManifest SQLite to New Schema
-- [`migrateConceptSetManifest()`](https://ohdsi.github.io/Picard/reference/migrateConceptSetManifest.md)
-  : Migrate Old ConceptSetManifest SQLite to New Schema
-- [`normalizeCohortManifestPaths()`](https://ohdsi.github.io/Picard/reference/normalizeCohortManifestPaths.md)
-  : Normalize Legacy Cohort Manifest File Paths
-- [`normalizeConceptSetManifestPaths()`](https://ohdsi.github.io/Picard/reference/normalizeConceptSetManifestPaths.md)
-  : Normalize Legacy Concept Set Manifest File Paths
 - [`pivotForComparison()`](https://ohdsi.github.io/Picard/reference/pivotForComparison.md)
   : Pivot Data Wide for Comparison
 - [`plotCohortGraph()`](https://ohdsi.github.io/Picard/reference/plotCohortGraph.md)

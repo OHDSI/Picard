@@ -18,7 +18,6 @@ runPreflightChecks(
   ignoreUncommittedPaths = NULL,
   skipCodeStateCheck = FALSE,
   skipInputBuilders = TRUE,
-  resultsPath = here::here("exec/results"),
   tasksFolderPath = here::here("analysis/tasks")
 )
 ```
@@ -65,10 +64,6 @@ runPreflightChecks(
   Logical. If FALSE, the pipeline sources the input builder scripts,
   which create the cohort manifest, so a missing manifest is only a
   warning. If TRUE (default), a missing manifest fails.
-
-- resultsPath:
-
-  Character. Path to the results root folder for collision check.
 
 - tasksFolderPath:
 

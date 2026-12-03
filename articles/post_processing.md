@@ -28,6 +28,7 @@ After your production pipeline completes, call
 to orchestrate the merge:
 
 ``` r
+
 library(picard)
 
 # Merge results for version 1.0.0 across databases
@@ -63,6 +64,7 @@ Pass `testMode = TRUE` for development versions (e.g., “dev”, “test”) to
 skip non-fatal QC checks:
 
 ``` r
+
 runPostProcessing(
   pipelineVersion = "dev",
   dbIds = c("database_1"),
@@ -79,6 +81,7 @@ combined. Pass `compress = TRUE` to write the merged per-task result
 files as gzip-compressed `.csv.gz` instead of plain `.csv`:
 
 ``` r
+
 runPostProcessing(
   pipelineVersion = "1.0.0",
   dbIds = c("database_1", "database_2"),
@@ -183,6 +186,7 @@ After results are merged, format them for dissemination using numbered
 scripts in `dissemination/pretty/R/`:
 
 ``` r
+
 # Create a new dissemination script
 makeDisseminationScript(
   name = "format_results",
@@ -209,6 +213,7 @@ the script. Build the same object yourself with
 so you can run the script line by line:
 
 ``` r
+
 disseminationEnv <- createDisseminationEnv(
   projectPath = here::here(),
   pipelineVersion = "1.0.0",
@@ -223,6 +228,7 @@ returned object is identical to the one injected by
 ### Example Dissemination Script
 
 ``` r
+
 # Access metadata from disseminationEnv
 cat("Pipeline version:", disseminationEnv$pipelineVersion, "\n")
 cat("Databases:", paste(disseminationEnv$databaseIds, collapse = ", "), "\n")
@@ -245,6 +251,7 @@ formatted <- results |>
 After creating scripts, source them all:
 
 ``` r
+
 sourceDisseminationScripts(
   projectPath = here::here(),
   pipelineVersion = "1.0.0",
@@ -266,6 +273,7 @@ instead; the errors are returned in `error_summary`.
 The typical workflow in `main.R`:
 
 ``` r
+
 # Phase 2: Execute pipeline
 execStudyPipeline(pipelineVersion = "1.0.0", ...)
 
@@ -292,6 +300,7 @@ If you need to merge results for a specific task only, use
 [`importAndBind()`](https://ohdsi.github.io/Picard/reference/importAndBind.md):
 
 ``` r
+
 library(picard)
 
 # Merge just the descriptive statistics task across all databases
@@ -312,6 +321,7 @@ This combines all CSV files from that task across databases and adds a
 To examine file structure without full orchestration:
 
 ``` r
+
 library(picard)
 
 # Review schema of exported files
@@ -328,6 +338,7 @@ character_cols <- schema[schema$dataType == "character", ]
 To validate cohort results independently:
 
 ``` r
+
 library(picard)
 
 # Validate cohorts in exported results

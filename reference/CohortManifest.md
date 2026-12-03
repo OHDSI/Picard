@@ -94,6 +94,19 @@ Requires that executionSettings has been set and includes:
 
 - tempEmulationSchema if needed for the database platform
 
+The mirror of `cleanupMissing()`: that repairs rows with no file, this
+removes files with no row.
+
+`syncManifest()` reports unregistered files but does not delete them,
+because a file with no row is inert – nothing hashes, generates or
+exports it – so the 1 row = 1 file invariant does not need enforcing by
+destruction. Deletion is therefore something you call, not something a
+load does on your behalf.
+
+Only the top level of `json/`, `sql/` and `derived/` is considered.
+Registered definitions are always written flat into those folders, so
+anything nested is builder support material and out of scope.
+
 ## Methods
 
 ### Public methods
@@ -111,6 +124,8 @@ Requires that executionSettings has been set and includes:
 - [`CohortManifest$viewManifest()`](#method-CohortManifest-viewManifest)
 
 - [`CohortManifest$reviewStaleCohorts()`](#method-CohortManifest-reviewStaleCohorts)
+
+- [`CohortManifest$clearDerivedCohorts()`](#method-CohortManifest-clearDerivedCohorts)
 
 - [`CohortManifest$reloadFromDb()`](#method-CohortManifest-reloadFromDb)
 
@@ -238,6 +253,8 @@ Requires that executionSettings has been set and includes:
 
 - [`CohortManifest$buildCensorCohort()`](#method-CohortManifest-buildCensorCohort)
 
+- [`CohortManifest$cleanupOrphans()`](#method-CohortManifest-cleanupOrphans)
+
 - [`CohortManifest$cleanupMissing()`](#method-CohortManifest-cleanupMissing)
 
 - [`CohortManifest$clone()`](#method-CohortManifest-clone)
@@ -312,8 +329,12 @@ For each cohort, ordered by id, the hash combines:
 
 Because the definition hash is over the rendered SQL, a cosmetic
 reformat of a cohort's JSON that renders to identical SQL does not move
-the hash. The stored file path is excluded, so path normalization does
-not force spurious reruns.
+the hash. JSON-valued columns are canonicalized the same way: whitespace
+is normalized and object keys are sorted recursively, so supplying the
+same tags in a different order does not move the hash, while reordering
+a JSON array does – an array's order is part of its meaning. The stored
+file path is excluded, so path normalization does not force spurious
+reruns.
 
 #### Usage
 
@@ -407,16 +428,18 @@ parameter.
 
 ### `CohortManifest$viewManifest()`
 
-View the cohort manifest in RStudio viewer
+View the cohort manifest in an interactive table
 
-Opens an interactive RStudio viewer showing key cohort metadata: id,
-label, category, tags, status, and file_path. This is a convenience
-function for exploring manifest contents without console clutter.
+Opens a [`DT::datatable()`](https://rdrr.io/pkg/DT/man/datatable.html)
+showing key cohort metadata: id, label, category, tags, status, and
+file_path. A convenience for exploring the manifest without console
+clutter.
 
 #### Usage
 
     CohortManifest$viewManifest(
       filter = c("active", "deleted", "stale", "all"),
+      tags_format = c("nested", "json", "wide"),
       tagDelimiter = " | "
     )
 
@@ -429,9 +452,22 @@ function for exploring manifest contents without console clutter.
   `'stale'` (pending regeneration). See `tabulateManifest()` for the
   full filter semantics.
 
+- `tags_format`:
+
+  Character. One of "nested", "json", or "wide".
+
+  - "nested" (default): tags flattened to readable `key: value` pairs. A
+    browser table cannot render the nested tibble that
+    `tabulateManifest()` returns, so the viewer flattens it.
+
+  - "json": tags as the raw stored JSON string
+
+  - "wide": tags expanded into one column per tag key
+
 - `tagDelimiter`:
 
-  a character used to seperate tags in the view. Default is \|
+  Character. Separator between tag pairs when `tags_format = "nested"`.
+  Default `" | "`.
 
 #### Returns
 
@@ -450,9 +486,8 @@ the query methods) and are still valid SQL; they just need to be
 re-executed. `executeCohortGeneration()` will run them automatically
 regardless of checksum state, and clear the flag.
 
-Use `resetCohortManifest(scope = "derived")` followed by re-running your
-build script if you need to change build parameters rather than just
-re-execute.
+Use `$clearDerivedCohorts()` followed by re-running your build script if
+you need to change build parameters rather than just re-execute.
 
 #### Usage
 
@@ -461,8 +496,48 @@ re-execute.
 #### Returns
 
 A tibble with columns: id, label, cohort_type, category, depends_on,
-updated_at. Returns `NULL` invisibly if no stale cohorts exist. Reload
-the in-memory manifest from the SQLite database
+updated_at. Returns `NULL` invisibly if no stale cohorts exist. Clear
+the derived cohort tier
+
+------------------------------------------------------------------------
+
+### `CohortManifest$clearDerivedCohorts()`
+
+Drops every derived cohort row and its generated SQL so the derived tier
+can be rebuilt with new parameters. Base cohorts (`circe`, `custom`) and
+their source files are untouched, and the manifest database itself
+survives – this is an authoring-loop operation, safe to run repeatedly,
+not a teardown.
+
+Derived cohorts are identified by exclusion (any `cohort_type` that is
+not `circe` or `custom`), so a cohort type added later is covered
+without this method having to know about it.
+
+`inputs/cohorts/derived/` holds build output, not source: every file in
+it is regenerated from a manifest row plus a template, so clearing it
+loses nothing that cannot be rebuilt. Hand-written SQL belongs in
+`inputs/cohorts/sql/` and is untouched.
+
+Replaces `resetCohortManifest(scope = "derived")`, which has been
+removed: a routine authoring action should not sit one string literal
+away from `scope = "full"`, which also drops the study's OMOP cohort
+tables.
+
+#### Usage
+
+    CohortManifest$clearDerivedCohorts(confirm = TRUE)
+
+#### Arguments
+
+- `confirm`:
+
+  Logical. If TRUE (default), the user must type "yes" to proceed. Set
+  to FALSE for non-interactive use.
+
+#### Returns
+
+Integer. The number of derived cohort records removed. Reload the
+in-memory manifest from the SQLite database
 
 ------------------------------------------------------------------------
 
@@ -470,7 +545,7 @@ the in-memory manifest from the SQLite database
 
 Re-reads all active cohort records from SQLite and rebuilds the
 in-memory list of CohortDef objects. Useful after external changes to
-the database (e.g., after `resetCohortManifest(scope = "derived")`).
+the database (e.g., after `$clearDerivedCohorts()`).
 
 #### Usage
 
@@ -586,7 +661,8 @@ cohort in the manifest.
       category,
       tags = list(),
       atlasConnection = NULL,
-      stopIfExists = TRUE
+      stopIfExists = TRUE,
+      atlasIndex = NULL
     )
 
 #### Arguments
@@ -623,6 +699,17 @@ cohort in the manifest.
   same ID and file path, hash refreshed, `category`/`tags`/atlasId
   replaced, derived dependents marked 'stale'. An unchanged definition
   leaves the file untouched. Default: TRUE (fail-safe).
+
+- `atlasIndex`:
+
+  Named list or NULL. An optional prebuilt atlasId lookup from
+  `manifest_atlas_index()`, used instead of scanning the manifest.
+  `importAtlasCohorts()` builds one once and passes it to every row,
+  which is what keeps a bulk import linear rather than quadratic. An
+  index is a snapshot taken before the first insert, so a caller reusing
+  one across several adds must ensure the atlasIds are distinct — which
+  is why `importAtlasCohorts()` rejects a duplicate atlasId in the load
+  file. Leave `NULL` (default) for a standalone call.
 
 #### Returns
 
@@ -767,8 +854,20 @@ Invisible integer. The cohort ID.
 
 Add a custom SQL cohort
 
-Registers an existing SQL file in the manifest. The file must already
-exist on disk (typically in `sql/`).
+Registers a SQL file in the manifest. The file is **copied** into
+`inputs/cohorts/sql/` under a name derived from `label`, and the copy is
+what the manifest registers - so a row always points at a file inside
+the study repository and the manifest stays portable across machines.
+The caller's original file is left untouched.
+
+The label fixes the filename at first registration only: a later
+`updateCohortLabel()` changes the label but never moves the file, and an
+upsert (`stopIfExists = FALSE`) restages over the already-registered
+file rather than creating a second one.
+
+Two labels that reduce to the same filename (e.g. `"T2D broad"` and
+`"T2D (broad)"`) are rejected rather than silently overwriting each
+other.
 
 #### Usage
 
@@ -784,7 +883,8 @@ exist on disk (typically in `sql/`).
 
 - `filePath`:
 
-  Character. Path to the SQL file.
+  Character. Path to the source SQL file. Read and copied, not
+  registered in place.
 
 - `label`:
 
@@ -905,9 +1005,15 @@ Invisible integer. The assigned cohort ID.
 
 Add a Circe JSON cohort from disk
 
-Registers an existing Circe-compatible JSON file in the manifest. The
-file must already exist on disk (typically in `json/`). Validates that
-the JSON is valid Circe format using CirceR.
+Registers a Circe-compatible JSON file in the manifest. The JSON is
+validated with CirceR first, then **copied** into `inputs/cohorts/json/`
+under a name derived from `label`; the copy is what gets registered, so
+a row always points at a file inside the study repository. The caller's
+original file is left untouched.
+
+As with `addSqlCohort()`, the label fixes the filename at first
+registration only, and two labels reducing to the same filename are
+rejected rather than overwriting each other.
 
 #### Usage
 
@@ -917,7 +1023,8 @@ the JSON is valid Circe format using CirceR.
 
 - `filePath`:
 
-  Character. Path to the Circe JSON file.
+  Character. Path to the source Circe JSON file. Read and copied, not
+  registered in place.
 
 - `label`:
 
@@ -2371,48 +2478,62 @@ messages. Sync the manifest against cohort files on disk
 
 ### `CohortManifest$syncManifest()`
 
-Scans the `json/` and `sql/` subdirectories of the cohorts folder,
-reconciles them against the SQLite manifest, and updates both the
-database and the in-memory list:
+Scans the top level of `json/`, `sql/` and `derived/`, reconciles them
+against the SQLite manifest, and updates both the database and the
+in-memory list:
 
-- Active manifest records whose file no longer exists are soft-deleted,
-  along with their derived dependents (which cannot generate without the
+- Registered records whose file no longer exists are soft-deleted, along
+  with their derived dependents (which cannot generate without the
   parent).
 
-- Existing files whose SQL hash has changed are updated in the manifest.
+- Existing files whose contents have changed are rehashed in the
+  manifest.
 
-- Orphaned files on disk not in manifest are automatically deleted.
+- Files with no manifest row are **reported, not deleted** — see
+  `orphanAction` and `$cleanupOrphans()`.
 
-Only the `json/` and `sql/` source directories are scanned — derived
-cohorts managed via `build*()` methods are not touched.
+The folders scanned and the `cohort_type` rows they are compared against
+both come from one declaration, so all ten cohort types are reconciled —
+including the `build*()` types, which were previously invisible to this
+method in both directions.
+
+Only the **top level** of those folders is scanned. Registered
+definitions are always written flat, so anything nested is builder
+support material and is neither reported nor touched.
 
 Stored file paths are resolved against the study repository root before
 any disk comparison, and hashes are computed from file contents only, so
 a row is reported as `"hash_updated"` only when the file's contents
 actually changed — never because its stored path used an older
-convention. To rewrite legacy stored paths to the current
-repo-root-relative form, run
-[`normalizeCohortManifestPaths()`](https://ohdsi.github.io/Picard/reference/normalizeCohortManifestPaths.md)
-once; `syncManifest()` does not do this.
+convention, and never because its stored hash predates the current hash
+format. A row whose hash is merely in the older format, and which still
+describes its file exactly, is rewritten and reported as
+`"hash_rebaselined"` instead: no cascade, no staleness, no rerun. Legacy
+stored paths were rewritten to the repo-root-relative form when the
+manifest was migrated to schema v1, so every stored path is a single
+convention by the time `syncManifest()` sees it.
 
 #### Usage
 
-    CohortManifest$syncManifest(strict_mode = TRUE)
+    CohortManifest$syncManifest(orphanAction = c("warn", "remove"))
 
 #### Arguments
 
-- `strict_mode`:
+- `orphanAction`:
 
-  Logical. If TRUE (default), automatically removes orphaned files found
-  on disk. If FALSE, only warns about them without deletion. Default:
-  TRUE.
+  Character. What to do about definition files that have no manifest
+  row. `"warn"` (the default) reports them and leaves them alone;
+  `"remove"` deletes them. A row with no file is broken — it claims an
+  input that is not there — but a file with no row is inert, so the
+  invariant does not need enforcing by destruction. Prefer
+  `$cleanupOrphans()` over re-syncing with `"remove"`.
 
 #### Returns
 
 Data frame with columns: id, label, action (`"hash_updated"`,
-`"missing_flagged"`, `"cascade_deleted"`, `"unchanged"`,
-`"auto_removed_orphan"`). Clean cohort data from the DBMS for deleted
-manifest entries
+`"hash_rebaselined"`, `"missing_flagged"`, `"cascade_deleted"`,
+`"unchanged"`, `"auto_removed_orphan"`). Clean cohort data from the DBMS
+for deleted manifest entries
 
 ------------------------------------------------------------------------
 
@@ -2593,7 +2714,9 @@ and files on disk.
 
 #### Returns
 
-Invisible NULL.
+Invisibly, an integer vector of the ids marked deleted, deepest
+dependent first; empty when nothing was deleted (unknown id, cancelled
+prompt, failed update).
 
 ------------------------------------------------------------------------
 
@@ -2912,6 +3035,27 @@ Input route policy:
 #### Returns
 
 Invisible integer. The assigned cohort ID.
+
+------------------------------------------------------------------------
+
+### `CohortManifest$cleanupOrphans()`
+
+Delete definition files that have no manifest row
+
+#### Usage
+
+    CohortManifest$cleanupOrphans(confirm = FALSE)
+
+#### Arguments
+
+- `confirm`:
+
+  Logical. If FALSE (default) the files to be deleted are listed and
+  confirmation is requested. Pass TRUE to skip the prompt in automation.
+
+#### Returns
+
+Invisible character vector of the paths removed.
 
 ------------------------------------------------------------------------
 

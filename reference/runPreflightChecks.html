@@ -15,7 +15,7 @@ inline validators that stopped on first failure."></head><body>
 
     <a class="navbar-brand me-2" href="../index.html">picard</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Released version">0.0.8</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Released version">0.0.9</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -62,7 +62,6 @@ inline validators that stopped on first failure.</p>
 <span>  ignoreUncommittedPaths <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  skipCodeStateCheck <span class="op">=</span> <span class="cn">FALSE</span>,</span>
 <span>  skipInputBuilders <span class="op">=</span> <span class="cn">TRUE</span>,</span>
-<span>  resultsPath <span class="op">=</span> <span class="fu">here</span><span class="fu">::</span><span class="fu"><a href="https://here.r-lib.org/reference/here.html" class="external-link">here</a></span><span class="op">(</span><span class="st">"exec/results"</span><span class="op">)</span>,</span>
 <span>  tasksFolderPath <span class="op">=</span> <span class="fu">here</span><span class="fu">::</span><span class="fu"><a href="https://here.r-lib.org/reference/here.html" class="external-link">here</a></span><span class="op">(</span><span class="st">"analysis/tasks"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
@@ -111,10 +110,6 @@ the run history record that the working tree was never verified.</p></dd>
 <dd><p>Logical. If FALSE, the pipeline sources the input
 builder scripts, which create the cohort manifest, so a missing manifest
 is only a warning. If TRUE (default), a missing manifest fails.</p></dd>
-
-
-<dt id="arg-resultspath">resultsPath<a class="anchor" aria-label="anchor" href="#arg-resultspath"></a></dt>
-<dd><p>Character. Path to the results root folder for collision check.</p></dd>
 
 
 <dt id="arg-tasksfolderpath">tasksFolderPath<a class="anchor" aria-label="anchor" href="#arg-tasksfolderpath"></a></dt>

@@ -13,7 +13,7 @@ suggesting the appropriate $add*() method."></head><body>
 
     <a class="navbar-brand me-2" href="../index.html">picard</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Released version">0.0.8</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Released version">0.0.9</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -54,6 +54,7 @@ suggesting the appropriate <code>$add*()</code> method.</p>
 <span>  cohortsFolderPath <span class="op">=</span> <span class="fu">here</span><span class="fu">::</span><span class="fu"><a href="https://here.r-lib.org/reference/here.html" class="external-link">here</a></span><span class="op">(</span><span class="st">"inputs/cohorts"</span><span class="op">)</span>,</span>
 <span>  executionSettings <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  autoSync <span class="op">=</span> <span class="cn">TRUE</span>,</span>
+<span>  orphanAction <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"warn"</span>, <span class="st">"remove"</span><span class="op">)</span>,</span>
 <span>  verbose <span class="op">=</span> <span class="cn">TRUE</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
@@ -81,6 +82,15 @@ file/row reconciliation — it is <strong>not</strong> related to path resolutio
 setting it to FALSE is not a workaround for a manifest that fails to load.</p></dd>
 
 
+<dt id="arg-orphanaction">orphanAction<a class="anchor" aria-label="anchor" href="#arg-orphanaction"></a></dt>
+<dd><p>Character. What to do about definition files that have no
+manifest row. <code>"warn"</code> (default) reports them and leaves them alone;
+<code>"remove"</code> deletes them. A file with no row is inert — nothing hashes,
+generates or exports it — so loading a manifest no longer destroys
+unregistered work. To delete them deliberately, call
+<code>$cleanupOrphans()</code> rather than reloading with <code>"remove"</code>.</p></dd>
+
+
 <dt id="arg-verbose">verbose<a class="anchor" aria-label="anchor" href="#arg-verbose"></a></dt>
 <dd><p>Logical. If TRUE, prints informative messages. Defaults to TRUE.</p></dd>
 
@@ -103,17 +113,20 @@ but NOT auto-added (because <code>category</code> is required and cannot be gues
 <code>inputs/cohorts/json/mycohort.json</code>). Loading resolves them against that root,
 so a manifest loads identically on any machine and from any working
 directory — you do not need to <code><a href="https://rdrr.io/r/base/getwd.html" class="external-link">setwd()</a></code> into the study repo first.</p>
-<p>Manifests created before this convention may hold working-directory-relative,
-manifest-folder-relative, or absolute paths. Those still resolve through a
-compatibility fallback, but you can rewrite them to the current convention
-once with <code><a href="normalizeCohortManifestPaths.html">normalizeCohortManifestPaths()</a></code>. Ordinary loads never modify the
-SQLite file.</p>
+<p>Manifests created before this convention held working-directory-relative,
+manifest-folder-relative, or absolute paths. Opening one rewrites those to
+the repo-root-relative form once, as part of the schema migration to v1, and
+reports how many it changed. Nothing else about the row moves: the <code>hash</code>
+column is over file contents and <code>getManifestHash()</code> excludes <code>file_path</code>, so
+normalizing a path neither marks a cohort stale nor reruns a task. A row whose
+file cannot be found under any convention is left alone and reported by
+<code>syncManifest()</code> as missing.</p>
 </div>
 
     </div>
     <div class="section level2">
     <h2 id="see-also">See also<a class="anchor" aria-label="anchor" href="#see-also"></a></h2>
-    <div class="dont-index"><p><code><a href="normalizeCohortManifestPaths.html">normalizeCohortManifestPaths()</a></code>, <code><a href="findStudyProjectRoot.html">findStudyProjectRoot()</a></code></p></div>
+    <div class="dont-index"><p><code><a href="findStudyProjectRoot.html">findStudyProjectRoot()</a></code></p></div>
     </div>
 
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>

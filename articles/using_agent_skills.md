@@ -48,6 +48,7 @@ Picard automatically set up agent files:
 If you haven’t initialized agent mode yet:
 
 ``` r
+
 library(picard)
 initAgentMode(projectPath = here::here(), verbose = TRUE)
 ```
@@ -195,6 +196,7 @@ manifest
 Once you have the Capr definition, the agent helps you call:
 
 ``` r
+
 manifest$addCaprCohort(
   caprCohort = your_cohort_def,
   label = "T2D on Metformin",
@@ -254,6 +256,7 @@ The agent generates builder code into `build_dependent_cohorts.R` and
 shows you a summary on top of the code added:
 
 ``` r
+
 # ============================================================================
 # Builder: T2D on Metformin at Baseline
 # ============================================================================

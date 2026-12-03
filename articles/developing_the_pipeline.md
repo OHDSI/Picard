@@ -36,6 +36,7 @@ in the launching vignette to push your code to a remote.
 this up immediately:
 
 ``` r
+
 renv::init() # done in the project root directory
 ```
 
@@ -93,12 +94,14 @@ inputs to the manifest such as:
     - Bulk Import `$importAtlasCohorts()` - Imports multiple ATLAS
       cohorts from a load dataframe (atlasId/label/category + optional
       tags).
-  - Circe cohorts from file `$addCirceCohort()` - Register a
-    circe-compatible JSON on disk into the manifest.
+  - Circe cohorts from file `$addCirceCohort()` - Stage a
+    circe-compatible JSON into `inputs/cohorts/json/` and register the
+    copy.
   - Capr Cohorts `$addCaprCohort()` - Registers a Capr cohort object by
     exporting it to JSON and adding it to the manifest.
-  - Sql Cohorts `$addSqlCohort()` - Registers a hand-written SQL cohort
-    file as a base cohort in the manifest.
+  - Sql Cohorts `$addSqlCohort()` - Stages a hand-written SQL cohort
+    file into `inputs/cohorts/sql/` and registers the copy as a base
+    cohort.
   - Templated Dependent Cohorts:
     - `$buildCensorCohort()` - Censors a target cohort at a censoring
       event cohort.
@@ -130,6 +133,7 @@ inputs to the manifest such as:
     existing in the manifest to make a new concept set
 
 ``` r
+
 # create a new manifest
 cohortManifest <- initCohortManifest()
 
@@ -174,6 +178,7 @@ Use
 to scaffold a new task:
 
 ``` r
+
 makeTaskFile(
   nameOfTask = "DescriptiveStats",
   author = "Jane Doe",
@@ -206,6 +211,7 @@ For reusable utility functions, create files in `analysis/src/` using
 [`makeSrcFile()`](https://ohdsi.github.io/Picard/reference/makeSrcFile.md):
 
 ``` r
+
 makeSrcFile(
   fileName = "custom_analysis_functions",
   author = "Jane Doe",
@@ -229,6 +235,7 @@ become `custom_analysis_functions.R`.
   [`library()`](https://rdrr.io/r/base/library.html) calls:
 
   ``` r
+
   # Good: Use explicit namespace
   result <- dplyr::filter(data, age > 18)
 
@@ -248,6 +255,7 @@ become `custom_analysis_functions.R`.
   Example:
 
   ``` r
+
   # Purpose: Calculate age in years from birth date
   # Inputs: birth_date (Date or character in YYYY-MM-DD format)
   # Returns: Numeric age in years
@@ -262,6 +270,7 @@ Then source these files from your tasks in the **B. Dependencies**
 section at the top of the task file:
 
 ``` r
+
 # B. Dependencies ---------------
 
 library(picard)
@@ -279,6 +288,7 @@ For parameterized SQL queries used with SqlRender, create files in
 [`makeSrcSqlFile()`](https://ohdsi.github.io/Picard/reference/makeSrcSqlFile.md):
 
 ``` r
+
 makeSrcSqlFile(
   fileName = "drug_exposure_summary",
   author = "Jane Doe",
@@ -359,6 +369,7 @@ SELECT * FROM person_summary;
 keeps SQL execution logic organized and reusable:
 
 ``` r
+
 # Example utility function in analysis/src/execute_sql_queries.R
 
 get_drug_exposure_summary <- function(executionSettings,
@@ -428,6 +439,7 @@ get_drug_exposure_summary <- function(executionSettings,
 Then call this function from your task file:
 
 ``` r
+
 # In your task file (e.g., 02_drug_exposure_analysis.R)
 source(here::here("analysis/src/execute_sql_queries.R"))
 
@@ -457,6 +469,7 @@ Git. Picard provides
 make Git commits easy for new users:
 
 ``` r
+
 saveWork("Add descriptive statistics task")
 ```
 
@@ -483,6 +496,7 @@ workflow for you:
   without pushing (useful for saving work mid-session):
 
 ``` r
+
 saveWork("WIP: Testing new validation logic", push = FALSE)
 ```
 
@@ -495,6 +509,7 @@ saveWork("WIP: Testing new validation logic", push = FALSE)
 **Full function signature:**
 
 ``` r
+
 saveWork(
   commitMessage,                    # Required: Descriptive message
   branch = get_current_branch(),    # Current branch (or specify new one)
@@ -529,6 +544,7 @@ Picard provides two testing modalities on the `develop` branch:
 Test a specific task file in isolation:
 
 ``` r
+
 testStudyTask(
   taskFile = "01_descriptive_stats.R",
   configBlock = "omop_cdm"
@@ -553,6 +569,7 @@ specific tasks without running the entire pipeline. It never runs on the
 Once individual tasks work, test the complete pipeline:
 
 ``` r
+
 testStudyPipeline(configBlock = "omop_cdm")
 
 # ...or with a namespace to avoid colliding with other analysts

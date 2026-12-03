@@ -15,7 +15,7 @@ creates a hash to uniquely identify the generated JSON, and stores domain and so
 
     <a class="navbar-brand me-2" href="../index.html">picard</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Released version">0.0.8</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Released version">0.0.9</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -164,7 +164,9 @@ Get the JSON hash</p>
 <p></p><div class="r"><div class="sourceCode"><pre><code><span><span class="va">ConceptSetDef</span><span class="op">$</span><span class="fu">getHash</span><span class="op">(</span><span class="op">)</span></span></code></pre></div><p></p></div>
 </div><p></p><div class="section">
 <h4 id="returns-3">Returns<a class="anchor" aria-label="anchor" href="#returns-3"></a></h4>
-<p>Character. MD5 hash of the current JSON definition.
+<p>Character. Prefixed SHA256 hash of the raw bytes of the concept
+set JSON file on disk (<code>sha256:&lt;hex&gt;</code>). This is the value stored in the
+manifest <code>hash</code> column.
 Get the concept set ID</p>
 </div>
 

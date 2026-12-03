@@ -26,6 +26,7 @@ The official execution script is `main.R` in your project root. It:
 - Saves production-quality results in a versioned folder
 
 ``` r
+
 # Run production pipeline
 source("main.R")
 ```
@@ -59,6 +60,7 @@ namespace, their result folders and cohort tables collide. Pass a
 distinct `pipelineVersion` to keep runs separate:
 
 ``` r
+
 # Default test namespace
 testStudyPipeline(configBlock = "primaryDB")
 
@@ -127,6 +129,7 @@ Satisfied](#when-the-code-state-check-cannot-be-satisfied).
 ### Basic Usage
 
 ``` r
+
 # Navigate to study repository
 setwd("~/studies/myStudy")
 
@@ -141,6 +144,7 @@ source("main.R")
 ### Programmatic Production Execution
 
 ``` r
+
 library(picard)
 
 # Run production pipeline directly
@@ -194,6 +198,7 @@ default:
 Or pass it per run, which overrides `config.yml` for that invocation:
 
 ``` r
+
 execStudyPipeline(
   configBlock = "primaryDB",
   updateType = "patch",
@@ -219,6 +224,7 @@ Reach for it only when `ignoreUncommittedPaths` cannot express the
 churn:
 
 ``` r
+
 execStudyPipeline(
   configBlock = "primaryDB",
   updateType = "patch",
@@ -317,6 +323,7 @@ task, and a vector of task file names re-runs only those. Forced runs
 are still recorded in the task history.
 
 ``` r
+
 testStudyPipeline(configBlock = "myConfig", forceRerun = TRUE)
 testStudyPipeline(configBlock = "myConfig", forceRerun = "05_baseline_medicines.R")
 testStudyTask("05_baseline_medicines.R", configBlock = "myConfig", forceRerun = TRUE)
@@ -474,6 +481,7 @@ prefixes:
 Manually create output folder:
 
 ``` r
+
 # Ensure output structure exists
 exec_path <- fs::path(here::here(), "exec/results/primary_db/1.0.0")
 fs::dir_create(exec_path, recurse = TRUE)
@@ -485,6 +493,7 @@ Results are organized by version in
 `exec/results/[database]/[version]/`. Check different version folders:
 
 ``` r
+
 # List all version folders
 list.dirs("exec/results/primary_db", recursive = FALSE)
 ```

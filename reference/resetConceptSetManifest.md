@@ -8,7 +8,6 @@ confirmation prompt (disable with `confirm = FALSE` for scripted use).
 
 ``` r
 resetConceptSetManifest(
-  manifest = NULL,
   conceptSetsFolderPath = here::here("inputs/conceptSets"),
   scope = c("manifest", "full"),
   archive = FALSE,
@@ -17,11 +16,6 @@ resetConceptSetManifest(
 ```
 
 ## Arguments
-
-- manifest:
-
-  A `ConceptSetManifest` R6 object. Optional; when provided the folder
-  path is inferred automatically.
 
 - conceptSetsFolderPath:
 
@@ -35,9 +29,10 @@ resetConceptSetManifest(
 
 - archive:
 
-  Logical. For `scope = "manifest"`, if `TRUE` (default), archives JSON
-  files in `json/` to a timestamped directory instead of deleting them.
-  Set to `FALSE` to delete without archiving.
+  Logical. For `scope = "manifest"`. Defaults to `FALSE`: JSON files in
+  `json/` are deleted outright. Set to `TRUE` to copy them to a
+  timestamped directory under `_archive/` first, so they can be
+  restored.
 
 - confirm:
 
@@ -57,9 +52,9 @@ sources (nothing is auto-generated), so there is no "derived" tier.
 
 - `"manifest"` (default):
 
-  Deletes only the SQLite database. JSON files in `json/` are archived
-  to a timestamped directory (unless `archive = FALSE`) and can be
-  restored after
+  Deletes the SQLite database and the JSON files in `json/`. Pass
+  `archive = TRUE` to copy the JSON files to a timestamped directory
+  first, from which they can be restored after
   [`initConceptSetManifest()`](https://ohdsi.github.io/Picard/reference/initConceptSetManifest.md)
   using `$addConceptSetFile()`.
 

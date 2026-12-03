@@ -1,16 +1,16 @@
 # Reset Cohort Manifest
 
-Cleans up cohort manifest data at one of three scopes. All destructive
-operations require the user to type `"yes"` at a confirmation prompt
-(disable with `confirm = FALSE` for scripted use).
+Tears down a study's cohort manifest, at one of two scopes. Both delete
+the manifest database. All destructive operations require the user to
+type `"yes"` at a confirmation prompt (disable with `confirm = FALSE`
+for scripted use).
 
 ## Usage
 
 ``` r
 resetCohortManifest(
-  manifest = NULL,
   cohortsFolderPath = here::here("inputs/cohorts"),
-  scope = c("derived", "manifest", "full"),
+  scope = c("manifest", "full"),
   executionSettings = NULL,
   archive = FALSE,
   confirm = TRUE
@@ -19,33 +19,31 @@ resetCohortManifest(
 
 ## Arguments
 
-- manifest:
-
-  A `CohortManifest` R6 object. Required for `scope = "derived"`;
-  optional for other scopes (extracts path and settings automatically
-  when provided).
-
 - cohortsFolderPath:
 
-  Character. Path to the cohorts folder. Inferred from `manifest` when
-  provided; otherwise defaults to `here::here("inputs/cohorts")`.
+  Character. Path to the cohorts folder. Defaults to
+  `here::here("inputs/cohorts")`.
 
 - scope:
 
-  Character. One of `"derived"`, `"manifest"`, or `"full"`. Defaults to
-  `"derived"`.
+  Character. One of `"manifest"` (default) or `"full"`. Both delete the
+  manifest database — this function is a teardown. To clear only the
+  derived tier and keep the manifest, use the manifest's own
+  `$clearDerivedCohorts()` method; the former `scope = "derived"` has
+  been removed.
 
 - executionSettings:
 
   An `ExecutionSettings` object. Required for `scope = "full"` to drop
-  OMOP cohort tables. If `manifest` is provided and already has settings
-  attached, those are used automatically; this argument overrides them.
+  OMOP cohort tables. Must be passed explicitly — this is a path
+  operation and does not take a manifest object to read settings off.
 
 - archive:
 
-  Logical. For `scope = "manifest"`, if `TRUE` (default), archives
-  source files in `json/` and `sql/` to a timestamped directory instead
-  of deleting them. Set to `FALSE` to delete without archiving.
+  Logical. For `scope = "manifest"`. Defaults to `FALSE`: source files
+  in `json/` and `sql/` are deleted outright. Set to `TRUE` to copy them
+  to a timestamped directory under `_archive/` first, so they can be
+  restored.
 
 - confirm:
 
@@ -56,21 +54,20 @@ resetCohortManifest(
 
 Invisibly returns NULL.
 
+## Details
+
+To clear only the derived cohort tier while keeping the manifest and its
+base cohorts, use `manifest$clearDerivedCohorts()` — that is an
+authoring-loop operation and no longer lives behind this verb.
+
 ## Scope options
 
-- `"derived"`:
+- `"manifest"` (default):
 
-  Removes all derived cohort rows from the SQLite database (union,
-  subset, complement, composite) and deletes the `derived/` folder. Base
-  cohorts (circe, custom) and their files are untouched. Use when
-  rebuilding the derived pipeline with new parameters. Requires a live
-  `manifest` object.
-
-- `"manifest"`:
-
-  Deletes the SQLite database and the `derived/` folder. Source files in
-  `json/` and `sql/` are archived to a timestamped directory (unless
-  `archive = FALSE`) and can be restored after
+  Deletes the SQLite database, the `derived/` folder, and the source
+  files in `json/` and `sql/`. Pass `archive = TRUE` to copy the source
+  files to a timestamped directory first, from which they can be
+  restored after
   [`initCohortManifest()`](https://ohdsi.github.io/Picard/reference/initCohortManifest.md)
   using `$addCirceCohort()` or `$addSqlCohort()`.
 
@@ -79,3 +76,8 @@ Invisibly returns NULL.
   Deletes the SQLite database, `derived/`, `json/`, `sql/`, and
   `cohortsLoad.csv`. Also drops OMOP cohort tables from the database
   (requires `executionSettings`).
+
+## See also
+
+`CohortManifest$clearDerivedCohorts()` for clearing the derived tier
+without touching the manifest.
