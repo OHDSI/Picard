@@ -19,12 +19,26 @@ csm_test_new_manifest <- function(test_name = "conceptsetmanifest") {
 }
 
 # Purpose: Register a concept set from a JSON file without needing Capr. Writes a
-# minimal valid CIRCE concept-set expression into the manifest's json/ dir.
+# minimal valid CIRCE concept-set expression into a staging folder outside
+# inputs/conceptSets/, then registers it, so the manifest exercises its real
+# copy-into-place route (the way cm_test_add_circe_cohort() stages from
+# test_files/).
+#
+# Staging matters: this helper names the source after the label, which is not
+# the name manifest_label_to_filename() computes ("CS One" -> CS_One.json here,
+# cs_one.json there). Written straight into json/, those two are distinct files
+# on case-sensitive Linux but the *same* file on Windows and macOS, so the
+# destination looked like it already existed and registration aborted with
+# "already exists but is not in the manifest". It also left the source behind as
+# an orphan in json/ on Linux.
 csm_test_add_file <- function(setup, label, category = "init") {
-  json_path <- fs::path(setup$json_dir, paste0(gsub("[^A-Za-z0-9]+", "_", label), ".json"))
-  writeLines('{"items":[]}', json_path)
+  staging_dir <- fs::path(setup$root, "_staging")
+  fs::dir_create(staging_dir)
+
+  json_path <- fs::path(staging_dir, paste0(gsub("[^A-Za-z0-9]+", "_", label), ".json"))
+  readr::write_lines('{"items":[]}', json_path)
   setup$manifest$addConceptSetFile(filePath = as.character(json_path), label = label, category = category)
-  invisible(json_path)
+  return(invisible(json_path))
 }
 
 # Purpose: Overwrite a concept-set row's stored file_path directly in sqlite.
@@ -466,6 +480,34 @@ testthat::test_that("concept-set registration stores a repo-root-relative path",
   testthat::expect_equal(row$file_path[[1]], "inputs/conceptSets/json/cs_a.json")
 })
 
+# Testing: the source file *is* the destination, reached by a second spelling of
+# the same path. manifest_resolve_destination() compared the two as strings, so
+# any filesystem that can name one file two ways made a valid registration look
+# like an overwrite of an unregistered file. A symlinked parent stands in here
+# for the case-insensitive match (CS_One.json vs cs_one.json) that Windows and
+# macOS produce natively.
+testthat::test_that("registering a file through a second spelling of its own path is not an overwrite", {
+  testthat::skip_on_os("windows")
+
+  setup <- csm_test_new_manifest("csm-same-file-two-spellings")
+  destination <- fs::path(setup$json_dir, "cs_alias.json")
+  readr::write_lines('{"items":[]}', destination)
+
+  fs::link_create(setup$json_dir, fs::path(setup$root, "json_link"))
+  via_link <- fs::path(setup$root, "json_link", "cs_alias.json")
+
+  suppressMessages(
+    setup$manifest$addConceptSetFile(
+      filePath = as.character(via_link), label = "CS Alias", category = "init"
+    )
+  )
+
+  row <- csm_test_get_manifest_row(setup$manifest, "CS Alias")
+  testthat::expect_equal(row$file_path[[1]], "inputs/conceptSets/json/cs_alias.json")
+  # Registered in place: no copy, no second file left in json/.
+  testthat::expect_equal(fs::path_file(fs::dir_ls(setup$json_dir)), "cs_alias.json")
+})
+
 # Testing: a concept-set manifest loads from an unrelated working directory and
 # an absolute stored path resolves from an unrelated working directory (#159).
 # Absolute is not a legacy tier; manifest-folder-relative no longer resolves and
@@ -534,6 +576,8 @@ testthat::test_that("opening a pre-v1 concept-set manifest rewrites legacy paths
 
   after <- csm_test_all_rows(reopened)
   testthat::expect_true(all(!fs::is_absolute_path(after$file_path)))
+  # ... and genuinely inside the repo -- see the cohort counterpart.
+  testthat::expect_false(any(grepl("..", after$file_path, fixed = TRUE)))
   testthat::expect_true(all(fs::file_exists(fs::path(root, after$file_path))))
   testthat::expect_equal(length(reopened$getManifest()), nrow(after))
   testthat::expect_equal(after$hash, before$hash)

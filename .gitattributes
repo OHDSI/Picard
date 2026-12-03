@@ -1,0 +1,24 @@
+# Keep the working tree LF on every platform.
+#
+# Content hashes are computed by reading files back off disk, so a CRLF
+# checkout makes the same definition hash differently per platform -- and
+# collaborators then disagree about which cohorts and tasks need regenerating.
+# Windows checkouts default to core.autocrlf=true on the GitHub runners, which
+# is how inst/sql/*.sql reached readr::read_file() with CRLF and produced
+# derived SQL that failed the LF line-ending test.
+* text=auto eol=lf
+
+# Definition and template files whose bytes feed a hash.
+*.sql  text eol=lf
+*.json text eol=lf
+*.R    text eol=lf
+*.Rmd  text eol=lf
+*.qmd  text eol=lf
+*.Rd   text eol=lf
+*.yml  text eol=lf
+*.yaml text eol=lf
+*.md   text eol=lf
+*.css  text eol=lf
+*.txt  text eol=lf
+
+*.png  binary

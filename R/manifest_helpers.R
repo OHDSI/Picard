@@ -1116,7 +1116,25 @@ manifest_resolve_destination <- function(dbPath,
     }
   }
 
-  same_source <- !is.null(sourcePath) && identical(dest, input_path(sourcePath))
+  # Is the caller's source file already the destination? A plain string compare
+  # answers that only when both are spelled identically. On a case-insensitive
+  # filesystem (Windows, macOS) a source of `CS_One.json` *is* the destination
+  # `cs_one.json`, yet compares unequal -- which used to fall through to the
+  # "exists but is not in the manifest" guard below and abort a registration
+  # that was perfectly valid. canonical_path() asks the filesystem, which
+  # returns the on-disk spelling for both.
+  same_source <- FALSE
+  if (!is.null(sourcePath)) {
+    source_abs <- input_path(sourcePath)
+    same_source <- identical(dest, source_abs)
+
+    if (!same_source && fs::file_exists(dest) && fs::file_exists(source_abs)) {
+      same_source <- identical(
+        as.character(canonical_path(dest)),
+        as.character(canonical_path(source_abs))
+      )
+    }
+  }
 
   # Which registered row, if any, already owns this path. Stored paths may use
   # any of the legacy conventions, so compare resolved-absolute forms.

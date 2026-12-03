@@ -418,7 +418,7 @@ testthat::test_that("createExecutionSettingsFromConfig treats the default 'prod'
     c("server_placeholder:", "  dbms: sqlite", paste0("  server: ", fs::path(home, "cdm.sqlite"))),
     fs::path(home, ".picard", "secrets.yml")
   )
-  withr::local_envvar(HOME = home)
+  local_picard_home(as.character(home))
 
   ces <- function(...) {
     suppressMessages(createExecutionSettingsFromConfig(
@@ -581,6 +581,36 @@ testthat::test_that("makePrintFriendlyFile generates Rmd output from cohort JSON
 
   out_file <- fs::path(output_base, "printFriendly/target/death - cohort_print_friendly.Rmd")
   testthat::expect_true(fs::file_exists(out_file))
+})
+
+# Testing: the category subfolder survives a path the old implementation could
+# not parse. The prefix used to be stripped with sub() over normalizePath()
+# output interpolated straight into a regex, so the match failed on any path
+# holding a regex metacharacter -- and on every Windows path, where
+# normalizePath() returns backslashes and `\U`/`\A` read as escapes. rel_dir
+# then stayed a whole absolute path and the Rmd went somewhere nonsensical.
+testthat::test_that("makePrintFriendlyFile keeps category subfolders when the path holds regex metacharacters", {
+  testthat::skip_if_not_installed("CirceR")
+
+  base <- withr::local_tempdir()
+  cohorts_dir <- fs::path(base, "study (v1.0)+draft", "inputs", "cohorts")
+  fs::dir_create(fs::path(cohorts_dir, "json", "target"), recurse = TRUE)
+  fs::file_copy(
+    testthat::test_path("test_files", "death.json"),
+    fs::path(cohorts_dir, "json", "target", "death.json")
+  )
+
+  output_base <- fs::path(base, "study (v1.0)+draft", "AI_translation")
+
+  written <- makePrintFriendlyFile(
+    cohorts_dir = as.character(cohorts_dir),
+    output_base = as.character(output_base),
+    verbose = FALSE
+  )
+
+  out_file <- fs::path(output_base, "printFriendly", "target", "death - cohort_print_friendly.Rmd")
+  testthat::expect_true(fs::file_exists(out_file))
+  testthat::expect_equal(written, as.character(out_file))
 })
 
 testthat::test_that("initAgentMode is a no-op when agent files exist and reset = FALSE", {
