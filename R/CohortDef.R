@@ -12,12 +12,12 @@
 #' @section The two hashes:
 #' A `CohortDef` carries two hashes, and they answer different questions.
 #'
-#' * [getFileHash()] is the byte-exact SHA256 of the file on disk. It is the
+#' * `getFileHash()` is the byte-exact SHA256 of the file on disk. It is the
 #'   value stored in the manifest `hash` column, and it answers *did the
 #'   registered file change* — so it moves on a line-ending flip or a
 #'   whitespace reformat, which is what makes `syncManifest()`'s drift
 #'   detection meaningful.
-#' * [getSqlHash()] is the SHA256 of the rendered SQL with line endings
+#' * `getSqlHash()` is the SHA256 of the rendered SQL with line endings
 #'   normalized. It answers *did the cohort this file defines change* — so it
 #'   is stable across a reformat, and it is what gates cohort regeneration in
 #'   the DBMS and task reruns.
@@ -167,7 +167,7 @@ CohortDef <- R6::R6Class(
     #'
     #' @return Character. Prefixed SHA256 hash of the rendered SQL definition
     #'   with line endings normalized to `\n` (`sha256:<hex>`). Distinct from
-    #'   [getFileHash()] even for a `.sql` cohort, whose file content and
+    #'   `getFileHash()` even for a `.sql` cohort, whose file content and
     #'   rendered SQL are the same string.
     getSqlHash = function() {
       private$.sqlHash

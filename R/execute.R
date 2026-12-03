@@ -175,9 +175,9 @@ updateStudyVersion <- function(versionNumber, projectPath = here::here()) {
   cli::cli_alert_success("Changes documented: {length(changeLines)} item(s)")
   cli::cli_alert_info("Files updated:")
   cli::cli_bullets(c(
-    "✓" = "config.yml",
-    "✓" = "README.md",
-    "✓" = "NEWS.md"
+    "v" = "config.yml",
+    "v" = "README.md",
+    "v" = "NEWS.md"
   ))
   cli::cli_rule()
   
@@ -758,7 +758,7 @@ execute_pipeline <- function(configBlock, updateType = NULL, testMode = FALSE,
   # Apply version increment to files (production only, after pre-flight passes)
   if (!testMode) {
     cli::cli_rule("Version Increment")
-    cli::cli_alert_success("{incrementLabel} increment: {currentVersion} → {pipelineVersion}")
+    cli::cli_alert_success("{incrementLabel} increment: {currentVersion} -> {pipelineVersion}")
     cli::cli_alert_info("Updating version in config.yml...")
     tryCatch({
       updateStudyVersion(versionNumber = pipelineVersion)
@@ -905,7 +905,7 @@ execute_pipeline <- function(configBlock, updateType = NULL, testMode = FALSE,
           executionContext = executionContext
         )
         
-        appendLogLine(logFilePath, glue::glue("  [{format(Sys.time(), '%H:%M:%S')}] ✓ Task completed successfully"))
+        appendLogLine(logFilePath, glue::glue("  [{format(Sys.time(), '%H:%M:%S')}] \u2713 Task completed successfully"))
         
         taskResults[[taskKey]] <- list(
           status = "success",
@@ -914,7 +914,7 @@ execute_pipeline <- function(configBlock, updateType = NULL, testMode = FALSE,
         )
         
       }, error = function(e) {
-        appendLogLine(logFilePath, glue::glue("  [{format(Sys.time(), '%H:%M:%S')}] ✗ Task failed: {taskName}"))
+        appendLogLine(logFilePath, glue::glue("  [{format(Sys.time(), '%H:%M:%S')}] \u2717 Task failed: {taskName}"))
         appendLogLine(logFilePath, formatErrorDetail(e))
         
         cli::cli_alert_danger("Task failed: {taskName}")

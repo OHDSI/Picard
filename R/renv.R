@@ -29,12 +29,12 @@ initializeRenv <- function() {
     # Initialize renv
     cli::cli_alert_info("Setting up renv project infrastructure...")
     renv::init(bare = FALSE)
-    cli::cli_alert_success("✓ Renv initialized")
+    cli::cli_alert_success("Renv initialized")
 
     # Create initial snapshot
     cli::cli_alert_info("Creating initial package snapshot...")
     renv::snapshot()
-    cli::cli_alert_success("✓ Initial snapshot created: renv.lock")
+    cli::cli_alert_success("Initial snapshot created: renv.lock")
 
     cli::cli_text("")
     cli::cli_bullets(c(
@@ -102,7 +102,7 @@ snapshotEnvironment <- function(versionLabel = NULL, savePath = NULL) {
   tryCatch({
     # Update main lockfile
     renv::snapshot(prompt = FALSE)
-    cli::cli_alert_success("✓ Snapshot complete: renv.lock updated")
+    cli::cli_alert_success("Snapshot complete: renv.lock updated")
 
     captureLockfile(versionLabel = versionLabel, savePath = savePath)
   }, error = function(e) {
@@ -239,7 +239,7 @@ validateEnvironment <- function() {
       cli::cli_alert_warning("renv reports the project as out of sync, but no package version differs from renv.lock")
     }
     cli::cli_bullets(c(
-      "i" = "No package version differs from renv.lock — continuing",
+      "i" = "No package version differs from renv.lock - continuing",
       "i" = "Run {.code snapshotEnvironment()} to record the current state"
     ))
     return(invisible(TRUE))
@@ -289,7 +289,7 @@ restoreEnvironment <- function(versionLabel = NULL) {
     })
   }
 
-  cli::cli_alert_success("✓ Environment restored")
+  cli::cli_alert_success("Environment restored")
   return(invisible(TRUE))
 }
 
@@ -337,10 +337,10 @@ documentDependencies <- function(outputPath = NULL) {
     # Save if requested
     if (!is.null(outputPath)) {
       readr::write_csv(dep_summary, outputPath)
-      cli::cli_alert_success("✓ Dependencies documented: {fs::path_rel(outputPath)}")
+      cli::cli_alert_success("Dependencies documented: {fs::path_rel(outputPath)}")
       cli::cli_alert_info("{nrow(dep_summary)} package{?s} recorded")
     } else {
-      cli::cli_alert_success("✓ Dependencies documented: {nrow(dep_summary)} package{?s}")
+      cli::cli_alert_success("Dependencies documented: {nrow(dep_summary)} package{?s}")
     }
 
     return(invisible(dep_summary))

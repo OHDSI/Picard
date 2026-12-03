@@ -2,28 +2,17 @@
 % Please edit documentation in R/taskTracking.R
 \name{.compareRendererVersions}
 \alias{.compareRendererVersions}
-\title{Compare a Current Hash Against the Recorded One}
+\title{Explain a renderer change behind a hash change}
 \usage{
 .compareRendererVersions(previous)
 }
 \arguments{
 \item{previous}{Character. The \code{renderer_versions} value from the last run.}
-
-\item{current}{Character or NULL. The hash computed for this run.}
-
-\item{name}{Character. Human-readable name used in the rerun reason.}
 }
 \value{
-Character. A rerun reason, or \code{character(0)} when unchanged.
-
 Character(0) or character(1).
 }
 \description{
-Fail-safe comparison shared by the input/environment checks in
-\code{\link[=shouldRerunTask]{shouldRerunTask()}}. A rerun is required when the current hash cannot be
-computed, when no hash was recorded on the previous run (first run, or a
-history row written before the column existed), or when the hashes differ.
-
 Returns a one-line explanation when the recorded renderer fingerprint differs
 from the current one, for appending to a rerun's reasons. Returns
 \code{character(0)} when the fingerprint matches, was never recorded, or cannot be
