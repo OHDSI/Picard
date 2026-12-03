@@ -17,34 +17,80 @@ require_study_hub <- function(projectPath) {
   return(invisible(docsPath))
 }
 
-# This function takes the README and NEWS md files and updates to qmd for rendering
-knitIndexAndNews <- function(projectPath) {
-
-  # copy readme to index file
-  readMeQmd <- readr::read_lines(
-    file = fs::path(projectPath, "README.md")
+# Stamp a generated copy with the marker the package already uses for files
+# written from another source (`inst/agent/*.md` carries the same one).
+#
+# Placed *after* a YAML header where one exists: quarto requires the header to
+# be the first thing in the file, so a banner above it would break rendering.
+# `egp.md` has one; `README.md` and `NEWS.md` do not.
+mark_generated_copy <- function(lines, sourceFile) {
+  banner <- c(
+    "<!-- AUTO-GENERATED FILE. DO NOT EDIT DIRECTLY -->",
+    glue::glue(
+      "<!-- Edit {sourceFile} at the repository root. This copy is overwritten ",
+      "on every Study Hub build. -->"
+    ),
+    ""
   )
 
-  writeFileAndNotify(
-    x = readMeQmd,
-    repoPath = fs::path(projectPath, "dissemination/publish/quarto"),
-    rootPath = projectPath,
-    fileName = "index.qmd"
-  )
+  hasHeader <- length(lines) > 0 && identical(trimws(lines[1]), "---")
+  if (!hasHeader) {
+    ll <- c(banner, lines)
+    return(ll)
+  }
 
-  # copy news to
-  newsQmd <- readr::read_lines(
-    file = fs::path(projectPath, "NEWS.md")
-  )
-  writeFileAndNotify(
-    x = newsQmd,
-    repoPath = fs::path(projectPath, "dissemination/publish/quarto"),
-    rootPath = projectPath,
-    fileName = "news.qmd"
-  )
-  invisible(projectPath)
+  closers <- which(trimws(lines) == "---")
+  closers <- closers[closers > 1]
+  if (length(closers) == 0) {
+    ll <- c(banner, lines)
+    return(ll)
+  }
+
+  headerEnd <- closers[1]
+  ll <- c(lines[seq_len(headerEnd)], "", banner, lines[-seq_len(headerEnd)])
+  return(ll)
 }
 
+# Copy the repository's authoritative documents into the Study Hub.
+#
+# `README.md`, `NEWS.md` and `egp.md` live at the repository root and are the
+# single source for their content (D2). The hub gets generated copies --
+# `index.qmd`, `news.qmd`, `egp.qmd` -- refreshed on every build, so editing a
+# copy by hand is pointless: the next build overwrites it. Each carries the
+# DO-NOT-EDIT marker saying so.
+#
+# @return The Study Hub directory, invisibly.
+syncRootDocsToHub <- function(projectPath) {
+  docsPath <- fs::path(projectPath, "dissemination/publish/quarto")
+
+  rootDocs <- list(
+    list(source = "README.md", target = "index.qmd"),
+    list(source = "NEWS.md", target = "news.qmd"),
+    list(source = "egp.md", target = "egp.qmd")
+  )
+
+  for (doc in rootDocs) {
+    sourcePath <- fs::path(projectPath, doc$source)
+    if (!fs::file_exists(sourcePath)) {
+      cli::cli_abort(c(
+        "Cannot build the Study Hub: {.file {doc$source}} is missing from the repository root.",
+        i = "It is an authoritative study document and the hub copies it to {.file {doc$target}}."
+      ))
+    }
+
+    copyLines <- readr::read_lines(file = sourcePath) |>
+      mark_generated_copy(sourceFile = doc$source)
+
+    writeFileAndNotify(
+      x = copyLines,
+      repoPath = docsPath,
+      rootPath = projectPath,
+      fileName = doc$target
+    )
+  }
+
+  return(invisible(docsPath))
+}
 
 initStudyHubFiles <- function(repoName,
                               repoFolder,
@@ -60,18 +106,9 @@ initStudyHubFiles <- function(repoName,
   fs::dir_create(
     fs::path(repoPath, "dissemination/publish/quarto", foldersToCreate)
   )
-  # add key files
-  egp <- readr::read_file(
-    file = fs::path_package("picard", "templates/EGP.qmd")
-  ) |>
-    glue::glue(.open = "<<", .close = ">>")
-
-  writeFileAndNotify(
-    x = egp,
-    repoPath = fs::path(repoPath, "dissemination/publish/quarto"),
-    rootPath = repoPath,
-    fileName = "egp.qmd"
-  )
+  # egp.qmd is NOT authored here. `egp.md` at the repository root is the
+  # authoritative document (D2); syncRootDocsToHub() copies it in at the end of
+  # this function, the same way README.md and NEWS.md are copied.
 
   # set upd hub quarto
   hubQuarto <- fs::path_package("picard", "templates/quartoWebsite.yml") |>
@@ -110,7 +147,7 @@ initStudyHubFiles <- function(repoName,
   )
 
   # update index and news
-  knitIndexAndNews(projectPath = repoPath)
+  syncRootDocsToHub(projectPath = repoPath)
 
   # done
   invisible(repoPath)
@@ -130,7 +167,7 @@ buildStudyHub <- function(projectPath = here::here(), previewHub = TRUE) {
   cli::cli_rule("Build Study Hub")
 
   cli::cli_alert_info("Updating index and NEWS files")
-  knitIndexAndNews(projectPath)
+  syncRootDocsToHub(projectPath = projectPath)
 
   cli::cli_alert_info("Rendering Study Hub")
   quarto::quarto_render(
@@ -198,7 +235,7 @@ publishStudyHubPosit <- function(projectPath = here::here(),
   docsPath <- require_study_hub(projectPath = projectPath)
 
   cli::cli_rule("Publish Study Hub")
-  knitIndexAndNews(projectPath)
+  syncRootDocsToHub(projectPath = projectPath)
   cli::cli_alert_info("Publishing Study Hub from {.path {fs::path_rel(docsPath)}}")
 
   publish_args <- list(

@@ -681,6 +681,26 @@ runPreflightChecks <- function(configBlock,
     "config.yml valid"
   })
 
+  # 4b. The authoritative study documents exist at the repository root (D2).
+  # egp.md is a pipeline document, not decoration: step 4 snapshots it into the
+  # export and the Study Hub copies it to publish/quarto/egp.qmd.
+  results[["Study docs"]] <- .runCheck("Study docs", function() {
+    # Relative, like the Config and Secrets checks beside it: runPreflightChecks()
+    # assumes the working directory is the study root, and that assumption is
+    # better kept in one place than half-corrected here.
+    rootDocs <- c("README.md", "NEWS.md", "egp.md")
+    missing <- rootDocs[!fs::file_exists(rootDocs)]
+
+    if (length(missing) > 0) {
+      cli::cli_abort(c(
+        "Missing authoritative study document{?s} at the repository root: {.file {missing}}.",
+        i = "{.file egp.md} is scaffolded by {.code initUlyssesRepo()}; it is the Evidence Generation Plan the run documents itself against."
+      ))
+    }
+
+    paste0(paste(rootDocs, collapse = ", "), " present")
+  })
+
   # 5. Config blocks exist in config.yml (always run)
   results[["Config blocks"]] <- .runCheck("Config blocks", function() {
     validateConfigBlockCompleteness(configBlock)

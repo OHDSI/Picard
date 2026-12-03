@@ -237,6 +237,7 @@ UlyssesStudy <- R6::R6Class(
       if (verbose) cli::cli_inform("Creating initialization files...")
       private$.initReadMe()
       private$.initNews()
+      private$.initEgp()
       private$.initConfigFile()
       private$.initPublishTargets()
       private$.initMainExec()
@@ -314,6 +315,16 @@ UlyssesStudy <- R6::R6Class(
         initNewsFn(repoName = private$.repoName, repoPath = repoPath)
       }, error = function(e) {
         cli::cli_abort("Failed to initialize NEWS: {e$message}")
+      })
+      invisible(NULL)
+    },
+
+    .initEgp = function() {
+      repoPath <- private$.getRepoPath()
+      tryCatch({
+        initEgpFn(sm = private$.studyMeta, repoPath = repoPath)
+      }, error = function(e) {
+        cli::cli_abort("Failed to initialize EGP: {e$message}")
       })
       invisible(NULL)
     },
@@ -1217,6 +1228,26 @@ initNewsFn <- function(repoName, repoPath) {
 
   cli::cli_alert_success("Created {.file {fs::path_rel(newsPath, start = repoPath)}}")
   invisible(newsLines)
+}
+
+# The Evidence Generation Plan is a key pipeline document, authored at the
+# repository root alongside README.md and NEWS.md (D2). The root copy is
+# authoritative: step 4 snapshots it into the export, and the Study Hub copies
+# it to publish/quarto/egp.qmd rather than owning its own version.
+initEgpFn <- function(sm, repoPath) {
+
+  egpLines <- fs::path_package("picard", "templates/egp.md") |>
+    readr::read_file() |>
+    glue::glue(studyTitle = sm$studyTitle, .open = "<<", .close = ">>")
+
+  egpPath <- fs::path(repoPath, "egp.md")
+  readr::write_lines(
+    x = egpLines,
+    file = egpPath
+  )
+
+  cli::cli_alert_success("Created {.file {fs::path_rel(egpPath, start = repoPath)}}")
+  invisible(egpLines)
 }
 
 updateNews <- function(versionNumber, projectPath = NULL, openFile = TRUE) {

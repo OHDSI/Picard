@@ -154,6 +154,7 @@ testthat::test_that("makeUlyssesStudySettings initializes a standard repository 
     "README.md",
     "NEWS.md",
     "main.R",
+    "egp.md",
     ".gitattributes",
     "AGENTS.md",
     ".agent/reference-docs/01-repository-structure.md",
@@ -404,6 +405,93 @@ testthat::test_that("study metadata is persisted under config.yml's default bloc
   # And a directory that is not a study at all fails on resolution instead.
   not_a_study <- withr::local_tempdir()
   testthat::expect_error(loadStudyMeta(projectPath = not_a_study), "study repository root")
+})
+
+testthat::test_that("egp.md is authored at the root and copied into the Study Hub", {
+  root_dir <- withr::local_tempdir()
+
+  sm <- makeStudyMeta(
+    studyTitle = "EGP Title Study",
+    therapeuticArea = "TA_PLACEHOLDER",
+    studyType = "Characterization",
+    contributors = list(
+      setContributor(name = "Example Contributor", email = "contributor@example.org", role = "developer")
+    )
+  )
+
+  uly <- makeUlyssesStudySettings(
+    repoName = "egp_repo",
+    repoFolder = as.character(root_dir),
+    studyMeta = sm,
+    publishTargets = "quarto"
+  )
+  suppressMessages(uly$initUlyssesRepo(verbose = FALSE, openProject = FALSE))
+
+  repo_path <- fs::path(root_dir, "egp_repo")
+  root_egp <- fs::path(repo_path, "egp.md")
+  hub_egp <- fs::path(repo_path, "dissemination/publish/quarto/egp.qmd")
+
+  # The root document is authored from the template with the study title filled in.
+  testthat::expect_true(fs::file_exists(root_egp))
+  root_lines <- readr::read_lines(root_egp)
+  testthat::expect_equal(root_lines[1], "# EGP Title Study")
+  testthat::expect_false(any(grepl("<<studyTitle>>", root_lines, fixed = TRUE)))
+
+  # The hub copy is exactly the root document plus the DO-NOT-EDIT marker, so a
+  # hand edit to the copy is pointless -- the next build overwrites it.
+  testthat::expect_true(fs::file_exists(hub_egp))
+  hub_lines <- readr::read_lines(hub_egp)
+  testthat::expect_match(hub_lines[1], "AUTO-GENERATED", fixed = TRUE)
+  testthat::expect_match(hub_lines[2], "egp.md", fixed = TRUE)
+  testthat::expect_equal(hub_lines[-(1:3)], root_lines)
+
+  # README.md and NEWS.md are copied the same way, for the same reason.
+  for (copy in c("index.qmd", "news.qmd")) {
+    first <- readr::read_lines(fs::path(repo_path, "dissemination/publish/quarto", copy), n_max = 1)
+    testthat::expect_match(first, "AUTO-GENERATED", fixed = TRUE, info = copy)
+  }
+
+  # A re-sync overwrites a hand edit to the copy.
+  readr::write_lines("# tampered", hub_egp)
+  suppressMessages(picard:::syncRootDocsToHub(projectPath = as.character(repo_path)))
+  testthat::expect_equal(readr::read_lines(hub_egp)[-(1:3)], root_lines)
+
+  # The root document is required: the hub cannot be built without it.
+  fs::file_delete(root_egp)
+  testthat::expect_error(
+    picard:::syncRootDocsToHub(projectPath = as.character(repo_path)),
+    "egp.md"
+  )
+})
+
+testthat::test_that("egp.md is scaffolded even when no publish target is declared", {
+  root_dir <- withr::local_tempdir()
+
+  sm <- makeStudyMeta(
+    studyTitle = "No Hub Study",
+    therapeuticArea = "TA_PLACEHOLDER",
+    studyType = "Characterization",
+    contributors = list(
+      setContributor(name = "Example Contributor", email = "contributor@example.org", role = "developer")
+    )
+  )
+  uly <- makeUlyssesStudySettings(
+    repoName = "no_hub_repo",
+    repoFolder = as.character(root_dir),
+    studyMeta = sm
+  )
+  suppressMessages(uly$initUlyssesRepo(verbose = FALSE, openProject = FALSE))
+
+  repo_path <- fs::path(root_dir, "no_hub_repo")
+
+  # egp.md is a pipeline document, not part of the optional publish layer, so it
+  # exists whether or not the study publishes a Study Hub.
+  testthat::expect_true(fs::file_exists(fs::path(repo_path, "egp.md")))
+  testthat::expect_false(fs::dir_exists(fs::path(repo_path, "dissemination/publish")))
+
+  # Adding the hub later brings the copy in from the root.
+  suppressMessages(makePublishTarget("quarto", projectPath = as.character(repo_path)))
+  testthat::expect_true(fs::file_exists(fs::path(repo_path, "dissemination/publish/quarto/egp.qmd")))
 })
 
 testthat::test_that("publish targets are scaffolded only when declared, and can be added later", {
