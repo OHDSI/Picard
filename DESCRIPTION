@@ -10,7 +10,7 @@ Description: A pipeline tool for RWE analysis (typically using the OHDSI stack) 
     This package initializes a standard directory structure, builds cohorts, and executes R scripts in a specified order.
 License: Apache License (>= 2)
 URL: https://ohdsi.github.io/Picard/, https://github.com/ohdsi/Picard/
-Requires: R (>= 4.1)
+Depends: R (>= 4.1)
 Imports:
     R6,
     DBI,

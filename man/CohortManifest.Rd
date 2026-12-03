@@ -739,7 +739,7 @@ study repository and the manifest stays portable across machines. The
 caller's original file is left untouched.
 
 The label fixes the filename at first registration only: a later
-\code{\link[=updateCohortLabel]{updateCohortLabel()}} changes the label but never moves the file, and an
+\code{updateCohortLabel()} changes the label but never moves the file, and an
 upsert (\code{stopIfExists = FALSE}) restages over the already-registered file
 rather than creating a second one.
 
@@ -857,7 +857,7 @@ under a name derived from \code{label}; the copy is what gets registered, so a
 row always points at a file inside the study repository. The caller's
 original file is left untouched.
 
-As with \code{\link[=addSqlCohort]{addSqlCohort()}}, the label fixes the filename at first
+As with \code{addSqlCohort()}, the label fixes the filename at first
 registration only, and two labels reducing to the same filename are
 rejected rather than overwriting each other.
   \subsection{Usage}{

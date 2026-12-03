@@ -102,12 +102,12 @@ importAndBind <- function(version, taskName, dbIds, resultsPath = here::here("ex
     
     if (length(bundleDirs) > 1) {
       skipped <- bundleDirs[-length(bundleDirs)]
-      cli::cli_alert_warning("Multiple result bundles found — skipping {length(skipped)} older run(s):")
+      cli::cli_alert_warning("Multiple result bundles found - skipping {length(skipped)} older run(s):")
       cli::cli_bullets(setNames(skipped, "x"))
     }
     
     cli::cli_alert_info(
-      "No direct CSVs — detected {length(bundleDirs)} bundle(s); using latest: {.val {selectedBundle}}"
+      "No direct CSVs - detected {length(bundleDirs)} bundle(s); using latest: {.val {selectedBundle}}"
     )
     
     # Replace task folders with selected bundle subdirectory for all databases
@@ -691,7 +691,7 @@ runPostProcessing <- function(pipelineVersion, dbIds, resultsPath = here::here("
   taskNames <- basename(taskFolders)
   
   cli::cli_alert_info("Found {length(taskNames)} task(s) for version {pipelineVersion}")
-  cli::cli_bullets(setNames(taskNames, "•"))
+  cli::cli_bullets(setNames(taskNames, "*"))
   
   # Process each task
   mergeSummary <- data.frame(

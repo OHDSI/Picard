@@ -691,7 +691,7 @@ report_cohort_results <- function(results_df) {
   }
 
   if (length(parts) == 0) {
-    cli::cli_abort("Stratum definition is empty — provide at least one filter condition.")
+    cli::cli_abort("Stratum definition is empty - provide at least one filter condition.")
   }
 
   partsFinal <- paste(parts, collapse = " AND ")

@@ -278,7 +278,7 @@ CohortManifest <- R6::R6Class(
       if (existing$cohort_type[1] != cohort_type) {
         cli::cli_abort(c(
           "Cohort {existing_id} ({label}) is a {.val {existing$cohort_type[1]}} cohort; this builder creates {.val {cohort_type}} cohorts.",
-          i = "This looks like an accidental label collision — nothing was changed.",
+          i = "This looks like an accidental label collision - nothing was changed.",
           i = "To intentionally change the cohort's type, delete it and rebuild."
         ))
       }
@@ -428,7 +428,7 @@ CohortManifest <- R6::R6Class(
       # the row (and its generation status) exactly as it was
       if (!definition_changed && !metadata_changed) {
         cli::cli_alert_info(
-          "Derived cohort {existingId}: {label} — definition and metadata unchanged, nothing to do"
+          "Derived cohort {existingId}: {label} - definition and metadata unchanged, nothing to do"
         )
         return(existingId)
       }
@@ -467,7 +467,7 @@ CohortManifest <- R6::R6Class(
         "definition unchanged, metadata updated"
       }
       stale_note <- if (definition_changed) " (marked stale for regeneration)" else ""
-      cli::cli_alert_info("Updated derived cohort {existingId}: {label} — {change_desc}{stale_note}")
+      cli::cli_alert_info("Updated derived cohort {existingId}: {label} - {change_desc}{stale_note}")
       return(existingId)
     },
 
@@ -733,7 +733,7 @@ CohortManifest <- R6::R6Class(
             i = "addSqlCohort() can only overwrite custom SQL cohorts."
           ))
         }
-        cli::cli_alert_info("Cohort {.val {label}} already exists (ID {existing_id}) — updating in place")
+        cli::cli_alert_info("Cohort {.val {label}} already exists (ID {existing_id}) - updating in place")
       }
 
       sql_content <- readr::read_file(filePath)
@@ -858,9 +858,9 @@ CohortManifest <- R6::R6Class(
 
         if (!definition_changed) {
           if (metadata_changed) {
-            cli::cli_alert_info("Cohort {existing_id}: {label} — definition unchanged, metadata updated")
+            cli::cli_alert_info("Cohort {existing_id}: {label} - definition unchanged, metadata updated")
           } else {
-            cli::cli_alert_info("Cohort {existing_id}: {label} — definition and metadata unchanged")
+            cli::cli_alert_info("Cohort {existing_id}: {label} - definition and metadata unchanged")
           }
         } else {
           DBI::dbExecute(
@@ -872,9 +872,9 @@ CohortManifest <- R6::R6Class(
           cascade_stale_downstream(dbPath = private$.dbPath, cohort_ids = existing_id, conn = conn)
 
           if (metadata_changed) {
-            cli::cli_alert_success("Updated cohort {existing_id}: {label} — definition and metadata updated")
+            cli::cli_alert_success("Updated cohort {existing_id}: {label} - definition and metadata updated")
           } else {
-            cli::cli_alert_success("Updated cohort {existing_id}: {label} — definition updated, metadata unchanged")
+            cli::cli_alert_success("Updated cohort {existing_id}: {label} - definition updated, metadata unchanged")
           }
         }
 
@@ -1094,7 +1094,7 @@ CohortManifest <- R6::R6Class(
       # on the machine that created it.
       if (startsWith(as.character(rec$file_path), "..")) {
         cli::cli_alert_warning(
-          "Missing: {rec_label} (ID {rec_id}) — marked as deleted."
+          "Missing: {rec_label} (ID {rec_id}) - marked as deleted."
         )
         cli::cli_bullets(c(
           "!" = "Its registered path {.path {rec$file_path}} points outside the study repository.",
@@ -1103,7 +1103,7 @@ CohortManifest <- R6::R6Class(
         ))
       } else {
         cli::cli_alert_warning(
-          "Missing: {rec_label} (ID {rec_id}) — marked as deleted"
+          "Missing: {rec_label} (ID {rec_id}) - marked as deleted"
         )
       }
 
@@ -1141,7 +1141,7 @@ CohortManifest <- R6::R6Class(
 
       private$soft_delete_row(rec_id = dep_id, conn = conn)
       cli::cli_alert_warning(
-        "Cascade: {dep_label} (ID {dep_id}) depends on missing cohort {parent_id} — marked as deleted"
+        "Cascade: {dep_label} (ID {dep_id}) depends on missing cohort {parent_id} - marked as deleted"
       )
 
       result_row <- data.frame(
@@ -1888,9 +1888,9 @@ CohortManifest <- R6::R6Class(
 
         if (!is.na(existing_id)) {
           if (is.na(renamed_from)) {
-            cli::cli_alert_info("Cohort {.val {label}} already exists (ID {existing_id}) — updating from ATLAS in place")
+            cli::cli_alert_info("Cohort {.val {label}} already exists (ID {existing_id}) - updating from ATLAS in place")
           } else {
-            cli::cli_alert_info("ATLAS cohort {atlasId} is registered as {.val {renamed_from}} (ID {existing_id}) — relabelling to {.val {label}} and updating from ATLAS in place")
+            cli::cli_alert_info("ATLAS cohort {atlasId} is registered as {.val {renamed_from}} (ID {existing_id}) - relabelling to {.val {label}} and updating from ATLAS in place")
           }
 
           conn <- private$safe_connect()
@@ -1916,13 +1916,13 @@ CohortManifest <- R6::R6Class(
           if (is.null(registered_atlas_id)) {
             cli::cli_abort(c(
               "Cohort {.val {label}} (ID {existing_id}) was not registered from ATLAS (no atlasId tag).",
-              i = "addAtlasCohort() only updates cohorts it registered — check the label, or update the cohort via its original route."
+              i = "addAtlasCohort() only updates cohorts it registered - check the label, or update the cohort via its original route."
             ))
           }
           if (as.integer(registered_atlas_id) != as.integer(atlasId)) {
             cli::cli_abort(c(
               "Cohort {.val {label}} (ID {existing_id}) is registered as ATLAS id {registered_atlas_id}, but atlasId {atlasId} was passed.",
-              i = "This looks like an accidental label collision — nothing was changed.",
+              i = "This looks like an accidental label collision - nothing was changed.",
               i = "To intentionally repoint the cohort to a different ATLAS id, first update its atlasId tag with {.code updateCohortTags()}."
             ))
           }
@@ -1966,9 +1966,9 @@ CohortManifest <- R6::R6Class(
           if (!definition_changed) {
             unlink(tmp_json)
             if (metadata_changed) {
-              cli::cli_alert_info("Cohort {existing_id}: {label} — definition unchanged, metadata updated")
+              cli::cli_alert_info("Cohort {existing_id}: {label} - definition unchanged, metadata updated")
             } else {
-              cli::cli_alert_info("Cohort {existing_id}: {label} — definition and metadata unchanged")
+              cli::cli_alert_info("Cohort {existing_id}: {label} - definition and metadata unchanged")
             }
             return(invisible(existing_id))
           }
@@ -1992,9 +1992,9 @@ CohortManifest <- R6::R6Class(
           private$load_manifest_from_db()
 
           if (metadata_changed) {
-            cli::cli_alert_success("Updated ATLAS cohort {existing_id}: {label} — definition and metadata updated")
+            cli::cli_alert_success("Updated ATLAS cohort {existing_id}: {label} - definition and metadata updated")
           } else {
-            cli::cli_alert_success("Updated ATLAS cohort {existing_id}: {label} — definition updated, metadata unchanged")
+            cli::cli_alert_success("Updated ATLAS cohort {existing_id}: {label} - definition updated, metadata unchanged")
           }
           return(invisible(existing_id))
         }
@@ -2273,7 +2273,7 @@ CohortManifest <- R6::R6Class(
           )
           DBI::dbDisconnect(conn)
 
-          cli::cli_alert_info("Cohort {.val {label}} already exists (ID {existing_id}) — updating in place")
+          cli::cli_alert_info("Cohort {.val {label}} already exists (ID {existing_id}) - updating in place")
           # updateCaprCohort() reports whether the JSON definition itself changed
           self$updateCaprCohort(caprCohort, label = label)
 
@@ -2289,7 +2289,7 @@ CohortManifest <- R6::R6Class(
           private$update_cohort_def(cohortId = existing_id, category = category, tags = tags, silent = TRUE)
 
           if (metadata_changed) {
-            cli::cli_alert_info("Cohort {existing_id}: {label} — metadata updated (category/tags)")
+            cli::cli_alert_info("Cohort {existing_id}: {label} - metadata updated (category/tags)")
           }
           return(invisible(existing_id))
         }
@@ -2380,8 +2380,8 @@ CohortManifest <- R6::R6Class(
       if (!identical(registered_source_type, "capr")) {
         cli::cli_abort(c(
           "Cohort {.val {label}} (ID {existing$id[1]}) was not registered via Capr (source_type: {.val {registered_source_type}}).",
-          "i" = "This looks like an accidental label collision — nothing was changed.",
-          "i" = "updateCaprCohort() only updates cohorts added by addCaprCohort() — check the label, or update the cohort via its original route."
+          "i" = "This looks like an accidental label collision - nothing was changed.",
+          "i" = "updateCaprCohort() only updates cohorts added by addCaprCohort() - check the label, or update the cohort via its original route."
         ))
       }
 
@@ -2433,7 +2433,7 @@ CohortManifest <- R6::R6Class(
     #' caller's original file is left untouched.
     #'
     #' The label fixes the filename at first registration only: a later
-    #' [updateCohortLabel()] changes the label but never moves the file, and an
+    #' `updateCohortLabel()` changes the label but never moves the file, and an
     #' upsert (`stopIfExists = FALSE`) restages over the already-registered file
     #' rather than creating a second one.
     #'
@@ -2541,7 +2541,7 @@ CohortManifest <- R6::R6Class(
     #' row always points at a file inside the study repository. The caller's
     #' original file is left untouched.
     #'
-    #' As with [addSqlCohort()], the label fixes the filename at first
+    #' As with `addSqlCohort()`, the label fixes the filename at first
     #' registration only, and two labels reducing to the same filename are
     #' rejected rather than overwriting each other.
     #'
@@ -3541,7 +3541,7 @@ CohortManifest <- R6::R6Class(
         cli::cli_alert_success("Registered stratum {cohort_id}: {cohort_label}")
       }
 
-      cli::cli_rule("Done — {length(result)} strata registered (includes Unclassified)")
+      cli::cli_rule("Done - {length(result)} strata registered (includes Unclassified)")
       invisible(result)
     },
 
@@ -3804,7 +3804,7 @@ CohortManifest <- R6::R6Class(
         dplyr::select(-dplyr::all_of("tags_list"))
 
       if (nrow(tcm) == 0) {
-        cli::cli_alert_warning("No cohorts missing tag '{tagName}' — all have it.")
+        cli::cli_alert_warning("No cohorts missing tag '{tagName}' - all have it.")
         return(NULL)
       }
 
@@ -4117,7 +4117,7 @@ CohortManifest <- R6::R6Class(
       # Update using existing method
       self$updateCohortTags(cohortId = cohortId, newTags = current_tags)
 
-      cli::cli_alert_success("Modified tag '{tagName}' in cohort {cohortId}: {old_value} → {newValue}")
+      cli::cli_alert_success("Modified tag '{tagName}' in cohort {cohortId}: {old_value} -> {newValue}")
       invisible(NULL)
     },
 
@@ -4292,7 +4292,7 @@ CohortManifest <- R6::R6Class(
       cohortIds <- as.integer(cohortIds)
       result <- list()
 
-      cli::cli_rule("Renaming tag '{oldTagName}' → '{newTagName}'")
+      cli::cli_rule("Renaming tag '{oldTagName}' -> '{newTagName}'")
 
       for (cid in cohortIds) {
         tags <- self$getCohortTags(cid)
@@ -4308,7 +4308,7 @@ CohortManifest <- R6::R6Class(
           self$updateCohortTags(cohortId = cid, newTags = tags)
 
           result[[length(result) + 1]] <- list(id = cid, old_value = old_value)
-          cli::cli_alert_success("Cohort {cid}: renamed {oldTagName} → {newTagName}")
+          cli::cli_alert_success("Cohort {cid}: renamed {oldTagName} -> {newTagName}")
         }
       }
 
@@ -4322,7 +4322,7 @@ CohortManifest <- R6::R6Class(
         result_tbl <- tibble::tibble()
       }
 
-      cli::cli_rule("Done — renamed tag in {length(result)} cohort(s)")
+      cli::cli_rule("Done - renamed tag in {length(result)} cohort(s)")
       invisible(result_tbl)
     },
 
@@ -4347,7 +4347,7 @@ CohortManifest <- R6::R6Class(
 
       result <- list()
 
-      cli::cli_rule("Bulk modifying tag '{tagName}': '{oldValue}' → '{newValue}'")
+      cli::cli_rule("Bulk modifying tag '{tagName}': '{oldValue}' -> '{newValue}'")
 
       for (i in seq_len(nrow(cohort_entries))) {
         cid <- cohort_entries$id[i]
@@ -4374,7 +4374,7 @@ CohortManifest <- R6::R6Class(
         result_tbl <- tibble::tibble()
       }
 
-      cli::cli_rule("Done — modified tag in {length(result)} cohort(s)")
+      cli::cli_rule("Done - modified tag in {length(result)} cohort(s)")
       invisible(result_tbl)
     },
 
@@ -5232,7 +5232,7 @@ CohortManifest <- R6::R6Class(
           }
 
           if (!fs::file_exists(file_path)) {
-            next  # Already deleted/purged record with missing file — skip
+            next  # Already deleted/purged record with missing file - skip
           }
 
           result_rows <- c(
@@ -5281,7 +5281,7 @@ CohortManifest <- R6::R6Class(
 
       cli::cli_rule()
       cli::cli_alert_success(
-        "Sync complete — Updated: {n_hash_updated} | Missing: {n_missing} | Orphaned removed: {n_orphan_removed} | Unchanged: {n_same}"
+        "Sync complete - Updated: {n_hash_updated} | Missing: {n_missing} | Orphaned removed: {n_orphan_removed} | Unchanged: {n_same}"
       )
       # Reported separately from "Updated": these rows had their stored hash
       # rewritten into the current format, but their definitions did not change
