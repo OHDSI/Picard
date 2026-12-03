@@ -654,26 +654,16 @@ makeTaskFile <- function(
     )
 
 
-  txt <- glue::glue_col("Write {cyan {taskName}} to {yellow {analysisFolderPath}}")
-  cli::cat_bullet(
-    txt,
-    bullet = "tick",
-    bullet_col = "green"
-  )
-
-  # write the new file to analysis/task
+  taskFilePath <- fs::path(analysisFolderPath, newName, ext = "R")
   readr::write_file(
     x = taskTemplate,
-    file = fs::path(analysisFolderPath, newName, ext = "R")
+    file = taskFilePath
   )
+  cli::cli_alert_success("Created {.file {fs::path_rel(taskFilePath, start = projectPath)}}")
 
   if (openFile) {
-    rstudio_navigate_to_file(file = fs::path(analysisFolderPath, newName, ext = "R"))
-    cli::cat_bullet(
-      "Navigating to new task file",
-      bullet = "info",
-      bullet_col = "blue"
-    )
+    rstudio_navigate_to_file(file = taskFilePath)
+    cli::cli_alert_info("Opening {.file {fs::path_file(taskFilePath)}} for edits")
   }
 
   invisible(taskTemplate)
@@ -746,27 +736,16 @@ makeSrcFile <- function(
       .close = ">>"
     )
 
-  # Display message
-  txt <- glue::glue_col("Write {cyan {fileName}.R} to {yellow {srcFolderPath}}")
-  cli::cat_bullet(
-    txt,
-    bullet = "tick",
-    bullet_col = "green"
-  )
-
-  # Write the file
+  srcFilePath <- fs::path(srcFolderPath, fileName, ext = "R")
   readr::write_file(
     x = srcTemplate,
-    file = fs::path(srcFolderPath, fileName, ext = "R")
+    file = srcFilePath
   )
+  cli::cli_alert_success("Created {.file {fs::path_rel(srcFilePath, start = projectPath)}}")
 
   if (openFile) {
-    rstudio_navigate_to_file(file = fs::path(srcFolderPath, fileName, ext = "R"))
-    cli::cat_bullet(
-      "Navigating to new source file",
-      bullet = "info",
-      bullet_col = "blue"
-    )
+    rstudio_navigate_to_file(file = srcFilePath)
+    cli::cli_alert_info("Opening {.file {fs::path_file(srcFilePath)}} for edits")
   }
 
   invisible(srcTemplate)
@@ -837,27 +816,16 @@ makeSrcSqlFile <- function(
       studyName = studyName
     )
 
-  # Display message
-  txt <- glue::glue_col("Write {cyan {fileName}.sql} to {yellow {sqlFolderPath}}")
-  cli::cat_bullet(
-    txt,
-    bullet = "tick",
-    bullet_col = "green"
-  )
-
-  # Write the file
+  sqlFilePath <- fs::path(sqlFolderPath, fileName, ext = "sql")
   readr::write_file(
     x = sqlTemplate,
-    file = fs::path(sqlFolderPath, fileName, ext = "sql")
+    file = sqlFilePath
   )
+  cli::cli_alert_success("Created {.file {fs::path_rel(sqlFilePath, start = projectPath)}}")
 
   if (openFile) {
-    rstudio_navigate_to_file(file = fs::path(sqlFolderPath, fileName, ext = "sql"))
-    cli::cat_bullet(
-      "Navigating to new SQL file",
-      bullet = "info",
-      bullet_col = "blue"
-    )
+    rstudio_navigate_to_file(file = sqlFilePath)
+    cli::cli_alert_info("Opening {.file {fs::path_file(sqlFilePath)}} for edits")
   }
 
   invisible(sqlTemplate)
@@ -1422,24 +1390,12 @@ makeInputBuilderScript <- function(type,
       .close = ">>"
     )
   
-  # Display message
-  txt <- glue::glue_col("Create {cyan {fileName}.R} in {yellow {fs::path_rel(builderFolderPath)}}")
-  cli::cat_bullet(
-    txt,
-    bullet = "tick",
-    bullet_col = "green"
-  )
-  
-  # Write the file
   readr::write_file(x = loadScriptTemplate, file = filePath)
-  
+  cli::cli_alert_success("Created {.file {fs::path_rel(filePath, start = projectPath)}}")
+
   if (open) {
     rstudio_navigate_to_file(file = filePath)
-    cli::cat_bullet(
-      "Opening builder script",
-      bullet = "info",
-      bullet_col = "blue"
-    )
+    cli::cli_alert_info("Opening {.file {fs::path_file(filePath)}} for edits")
   }
   
   invisible(loadScriptTemplate)
@@ -1529,24 +1485,12 @@ makeDisseminationScript <- function(
   disseminationTemplate <- readr::read_file(templatePath) |>
     glue::glue(study_name = studyName, .open = "<<", .close = ">>")
 
-  # Display message
-  txt <- glue::glue_col("Create {cyan {file_name}.R} in {yellow {fs::path_rel(diss_folder_path)}}")
-  cli::cat_bullet(
-    txt,
-    bullet = "tick",
-    bullet_col = "green"
-  )
-
-  # Write the file
   readr::write_file(x = disseminationTemplate, file = filePath)
+  cli::cli_alert_success("Created {.file {fs::path_rel(filePath, start = projectPath)}}")
 
   if (open) {
     rstudio_navigate_to_file(file = filePath)
-    cli::cat_bullet(
-      "Opening dissemination script",
-      bullet = "info",
-      bullet_col = "blue"
-    )
+    cli::cli_alert_info("Opening {.file {fs::path_file(filePath)}} for edits")
   }
 
   invisible(disseminationTemplate)

@@ -325,12 +325,13 @@ UlyssesStudy <- R6::R6Class(
         configFile <- c(header, dbBlocks) |>
           glue::glue_collapse(sep = "\n\n")
 
+        configPath <- fs::path(repoPath, "config.yml")
         readr::write_lines(
           x = configFile,
-          file = fs::path(repoPath, "config.yml")
+          file = configPath
         )
 
-        actionItem(glue::glue_col("Initialize Config: {green {fs::path(repoPath, 'config.yml')}}"))
+        cli::cli_alert_success("Created {.file {fs::path_rel(configPath, start = repoPath)}}")
       }, error = function(e) {
         cli::cli_abort("Failed to initialize config: {e$message}")
       })
@@ -1168,12 +1169,13 @@ initReadMeFn <- function(sm, repoName, repoPath) {
   ) |>
     glue::glue_collapse(sep = "\n\n")
 
+  readMePath <- fs::path(repoPath, "README.md")
   readr::write_lines(
     x = readmeLines,
-    file = fs::path(repoPath, "README.md")
+    file = readMePath
   )
 
-  actionItem(glue::glue_col("Initialize Readme: {green {fs::path(repoPath, 'README.md')}}"))
+  cli::cli_alert_success("Created {.file {fs::path_rel(readMePath, start = repoPath)}}")
   invisible(readmeLines)
 }
 
@@ -1190,56 +1192,41 @@ initNewsFn <- function(repoName, repoPath) {
   newsLines <- c(header, items) |>
     glue::glue_collapse(sep = "\n")
 
+  newsPath <- fs::path(repoPath, "NEWS.md")
   readr::write_lines(
     x = newsLines,
-    file = fs::path(repoPath, "NEWS.md")
+    file = newsPath
   )
 
-  actionItem(glue::glue_col("Initialize NEWS: {green {fs::path(repoPath, 'NEWS.md')}}"))
+  cli::cli_alert_success("Created {.file {fs::path_rel(newsPath, start = repoPath)}}")
   invisible(newsLines)
 }
 
 updateNews <- function(versionNumber, projectPath = here::here(), openFile = TRUE) {
 
-  repoName <- basename(projectPath)
-  newsFile <- readr::read_file(file = fs::path(projectPath, "NEWS.md"))
+  repoName <- fs::path_file(projectPath)
+  newsPath <- fs::path(projectPath, "NEWS.md")
+  newsFile <- readr::read_file(file = newsPath)
   newsHeader <- glue::glue("# {repoName} {versionNumber}\n\t-Run Date: {lubridate::today()}")
   updateNewsFile <- c(newsHeader, newsFile) |> glue::glue_collapse(sep = "\n\n")
-  readr::write_file(updateNewsFile, file = fs::path(projectPath, "NEWS.md"))
-  actionItem(glue::glue_col("Update NEWS: {green {fs::path(projectPath, 'NEWS.md')}}"))
-  cli::cat_bullet(
-    "Please add a bulleted description of changes to the new version!!!",
-    bullet = "warning",
-    bullet_col = "yellow"
-  )
+  readr::write_file(updateNewsFile, file = newsPath)
+
+  cli::cli_alert_success("Updated {.file {fs::path_rel(newsPath, start = projectPath)}}")
+  cli::cli_alert_warning("Add a bulleted description of changes to the new version.")
   if (openFile) {
-    rstudio_navigate_to_file(file = fs::path(projectPath, "NEWS.md"))
-    actionItem("Opening NEWS.md for edits")
+    rstudio_navigate_to_file(file = newsPath)
+    cli::cli_alert_info("Opening {.file NEWS.md} for edits")
   }
   invisible(updateNewsFile)
 }
 
 
-notification <- function(txt) {
-  cli::cat_bullet(
-    txt,
-    bullet = "info",
-    bullet_col = "blue"
-  )
-  invisible(txt)
-}
 
-actionItem <- function(txt) {
-  cli::cat_bullet(
-    txt,
-    bullet = "pointer",
-    bullet_col = "yellow"
-  )
-  invisible(txt)
-}
-
-
-writeFileAndNotify <- function(x, repoPath, fileName) {
+# `repoPath` is the directory written into, which is usually a subfolder of the
+# study. `rootPath` is the study root, supplied so the message can report a
+# repo-relative path; without it `fs::path_rel()` resolves against the working
+# directory and emits a climbing `../../..` path whenever the two differ.
+writeFileAndNotify <- function(x, repoPath, fileName, rootPath = NULL) {
 
   filePath <- fs::path(repoPath, fileName)
 
@@ -1248,7 +1235,12 @@ writeFileAndNotify <- function(x, repoPath, fileName) {
     file = filePath
   )
 
-  actionItem(glue::glue_col("Write {green {fileName}} to: {cyan {filePath}}"))
+  shownPath <- filePath
+  if (!is.null(rootPath)) {
+    shownPath <- fs::path_rel(filePath, start = rootPath)
+  }
+
+  cli::cli_alert_success("Created {.file {shownPath}}")
   invisible(filePath)
 }
 

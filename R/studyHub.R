@@ -28,6 +28,7 @@ knitIndexAndNews <- function(projectPath) {
   writeFileAndNotify(
     x = readMeQmd,
     repoPath = fs::path(projectPath, "dissemination/publish/quarto"),
+    rootPath = projectPath,
     fileName = "index.qmd"
   )
 
@@ -38,6 +39,7 @@ knitIndexAndNews <- function(projectPath) {
   writeFileAndNotify(
     x = newsQmd,
     repoPath = fs::path(projectPath, "dissemination/publish/quarto"),
+    rootPath = projectPath,
     fileName = "news.qmd"
   )
   invisible(projectPath)
@@ -67,6 +69,7 @@ initStudyHubFiles <- function(repoName,
   writeFileAndNotify(
     x = egp,
     repoPath = fs::path(repoPath, "dissemination/publish/quarto"),
+    rootPath = repoPath,
     fileName = "egp.qmd"
   )
 
@@ -78,6 +81,7 @@ initStudyHubFiles <- function(repoName,
   writeFileAndNotify(
     x = hubQuarto,
     repoPath = fs::path(repoPath, "dissemination/publish/quarto"),
+    rootPath = repoPath,
     fileName = "_quarto.yml"
   )
 
@@ -89,6 +93,7 @@ initStudyHubFiles <- function(repoName,
   writeFileAndNotify(
     x = resultsFile,
     repoPath = fs::path(repoPath, "dissemination/publish/quarto"),
+    rootPath = repoPath,
     fileName = "results.qmd"
   )
 
@@ -100,6 +105,7 @@ initStudyHubFiles <- function(repoName,
   writeFileAndNotify(
     x = cssFile,
     repoPath = fs::path(repoPath, "dissemination/publish/quarto"),
+    rootPath = repoPath,
     fileName = "style.css"
   )
 
@@ -121,12 +127,12 @@ buildStudyHub <- function(projectPath = here::here(), previewHub = TRUE) {
 
   docsPath <- require_study_hub(projectPath = projectPath)
 
-  cli::cat_rule("Build Study Hub")
+  cli::cli_rule("Build Study Hub")
 
-  cli::cat_bullet("Update Index and NEWS files", bullet = "info", bullet_col = "blue")
+  cli::cli_alert_info("Updating index and NEWS files")
   knitIndexAndNews(projectPath)
 
-  cli::cat_bullet("Render Study Hub", bullet = "info", bullet_col = "blue")
+  cli::cli_alert_info("Rendering Study Hub")
   quarto::quarto_render(
     input = docsPath,
     as_job = FALSE
@@ -135,7 +141,7 @@ buildStudyHub <- function(projectPath = here::here(), previewHub = TRUE) {
   if (previewHub) {
     indexFilePath <- fs::path(projectPath, "dissemination/publish/quarto/_site/index.html")
     #check <- fs::file_exists(indexFilePath)
-    cli::cat_bullet("Preview Study Hub", bullet = "pointer", bullet_col = "yellow")
+    cli::cli_alert_info("Previewing Study Hub")
     #launch preview
     utils::browseURL(indexFilePath)
   }

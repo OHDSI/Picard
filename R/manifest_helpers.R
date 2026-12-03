@@ -1831,11 +1831,7 @@ createBlankCohortsLoadFile <- function(cohortsFolderPath = here::here("inputs/co
 
   if (openFile) {
     rstudio_navigate_to_file(file = file_path)
-    cli::cat_bullet(
-      "Navigating to new cohorts load file",
-      bullet = "info",
-      bullet_col = "blue"
-    )
+    cli::cli_alert_info("Opening {.file {fs::path_file(file_path)}} for edits")
   }
 
   invisible(file_path)
@@ -2315,11 +2311,7 @@ createBlankConceptSetsLoadFile <- function(conceptSetsFolderPath = here::here("i
 
   if (openFile) {
     rstudio_navigate_to_file(file = file_path)
-    cli::cat_bullet(
-      "Navigating to new concept sets load file",
-      bullet = "info",
-      bullet_col = "blue"
-    )
+    cli::cli_alert_info("Opening {.file {fs::path_file(file_path)}} for edits")
   }
 
   invisible(file_path)
