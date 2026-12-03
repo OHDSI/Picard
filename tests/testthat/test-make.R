@@ -252,6 +252,80 @@ testthat::test_that("initUlyssesRepo with allowExisting adds missing files witho
   testthat::expect_true("main.R" %in% gert::git_status(repo = repo_path)$file)
 })
 
+testthat::test_that("file-adding verbs resolve the study from the path, not from here::here()", {
+  root_dir <- withr::local_tempdir()
+
+  make_study <- function(name) {
+    sm <- makeStudyMeta(
+      studyTitle = "Resolver Study",
+      therapeuticArea = "TA_PLACEHOLDER",
+      studyType = "Characterization",
+      contributors = list(
+        setContributor(name = "Example Contributor", email = "contributor@example.org", role = "developer")
+      )
+    )
+    uly <- makeUlyssesStudySettings(
+      repoName = name,
+      repoFolder = as.character(root_dir),
+      studyMeta = sm
+    )
+    suppressMessages(uly$initUlyssesRepo(verbose = FALSE, openProject = FALSE))
+    return(fs::path(root_dir, name))
+  }
+
+  study_a <- make_study("resolver_a")
+  study_b <- make_study("resolver_b")
+
+  src_files <- function(repo) {
+    as.character(fs::path_file(fs::dir_ls(fs::path(repo, "analysis/src"), type = "file")))
+  }
+
+  # An explicit projectPath is honoured from an unrelated working directory.
+  withr::with_dir(tempdir(), {
+    suppressMessages(makeSrcFile(fileName = "explicit", projectPath = as.character(study_a), openFile = FALSE))
+  })
+  testthat::expect_true("explicit.R" %in% src_files(study_a))
+
+  # NULL resolves by walking up, so a subdirectory of the study works.
+  withr::with_dir(fs::path(study_a, "analysis", "tasks"), {
+    suppressMessages(makeSrcFile(fileName = "from_subdir", openFile = FALSE))
+  })
+  testthat::expect_true("from_subdir.R" %in% src_files(study_a))
+
+  # The working directory wins over here::here(), which memoizes its answer for
+  # the session and would otherwise keep targeting whichever study came first.
+  withr::with_dir(study_b, {
+    suppressMessages(makeSrcFile(fileName = "in_b", openFile = FALSE))
+  })
+  testthat::expect_true("in_b.R" %in% src_files(study_b))
+  testthat::expect_false("in_b.R" %in% src_files(study_a))
+
+  # Pointed at a directory that is not a study, every verb aborts -- and leaves
+  # nothing behind. An unresolved fs::dir_create(recurse = TRUE) used to
+  # half-build a study skeleton before failing on the missing config.yml.
+  not_a_study <- fs::path(root_dir, "not_a_study")
+  fs::dir_create(not_a_study)
+
+  testthat::expect_error(
+    makeSrcFile(fileName = "f", projectPath = as.character(not_a_study), openFile = FALSE),
+    "study repository root"
+  )
+  testthat::expect_error(
+    makeSrcSqlFile(fileName = "f", projectPath = as.character(not_a_study), openFile = FALSE),
+    "study repository root"
+  )
+  testthat::expect_error(
+    makeTaskFile(nameOfTask = "t", projectPath = as.character(not_a_study), openFile = FALSE),
+    "study repository root"
+  )
+  testthat::expect_error(
+    makeDisseminationScript(name = "d", projectPath = as.character(not_a_study), open = FALSE),
+    "study repository root"
+  )
+
+  testthat::expect_length(fs::dir_ls(not_a_study, recurse = TRUE, all = TRUE), 0)
+})
+
 testthat::test_that("study metadata is persisted under config.yml's default block and reads back", {
   root_dir <- withr::local_tempdir()
 
@@ -317,10 +391,19 @@ testthat::test_that("study metadata is persisted under config.yml's default bloc
     picard:::study_meta_to_list(sm)
   )
 
-  # A repo whose config predates the change is told what is missing.
-  bare_dir <- withr::local_tempdir()
-  readr::write_lines("default:\n  projectName: bare\n  version: 0.0.1", fs::path(bare_dir, "config.yml"))
-  testthat::expect_error(loadStudyMeta(projectPath = bare_dir), "studyTitle")
+  # A study whose config predates the metadata change is told what is missing.
+  # This has to be a real study on disk, not a lone config.yml in a temp dir:
+  # loadStudyMeta() resolves the study root before reading any field, so a
+  # directory that is not a study aborts earlier, on the resolution step.
+  readr::write_lines(
+    "default:\n  projectName: meta_repo\n  version: 0.0.1",
+    config_path
+  )
+  testthat::expect_error(loadStudyMeta(projectPath = repo_path), "studyTitle")
+
+  # And a directory that is not a study at all fails on resolution instead.
+  not_a_study <- withr::local_tempdir()
+  testthat::expect_error(loadStudyMeta(projectPath = not_a_study), "study repository root")
 })
 
 testthat::test_that("publish targets are scaffolded only when declared, and can be added later", {

@@ -1219,7 +1219,8 @@ initNewsFn <- function(repoName, repoPath) {
   invisible(newsLines)
 }
 
-updateNews <- function(versionNumber, projectPath = here::here(), openFile = TRUE) {
+updateNews <- function(versionNumber, projectPath = NULL, openFile = TRUE) {
+  projectPath <- resolveStudyPath(projectPath = projectPath)
 
   repoName <- fs::path_file(projectPath)
   newsPath <- fs::path(projectPath, "NEWS.md")

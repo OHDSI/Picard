@@ -4,14 +4,19 @@
 \alias{findStudyProjectRoot}
 \title{Find the root of a Picard study repository}
 \usage{
-findStudyProjectRoot(path = here::here())
+findStudyProjectRoot(path = getwd())
 }
 \arguments{
 \item{path}{Character. A file or directory inside the study repository.
-Defaults to the current project detected by \code{here::here()}.}
+Defaults to the working directory. Note this is deliberately \strong{not}
+\code{here::here()}: \code{here} memoizes its answer for the session, so it does not
+follow \code{setwd()}, and it detects \emph{an R project} rather than a picard study
+— which together mean it can resolve to a valid study that is not the one
+the caller is working in. The walk-up below recovers the root from any
+path inside the study, so a live starting point is all it needs.}
 }
 \value{
-Character. The normalized absolute path to the study repository root.
+An \code{fs_path} to the normalized absolute study repository root.
 }
 \description{
 Walks upward from a file or directory until it finds the structural markers

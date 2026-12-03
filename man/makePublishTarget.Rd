@@ -4,13 +4,14 @@
 \alias{makePublishTarget}
 \title{Add a publish target to an existing study repository}
 \usage{
-makePublishTarget(target, projectPath = here::here(), studyTitle = NULL)
+makePublishTarget(target, projectPath = NULL, studyTitle = NULL)
 }
 \arguments{
 \item{target}{Character. One of \code{"quarto"}, \code{"workbook"} or \code{"deck"}.}
 
-\item{projectPath}{Character. Path to the study repository root. Defaults to
-\code{here::here()}.}
+\item{projectPath}{Character or NULL. Any path inside the study repository;
+the root is found by walking up from it. NULL (the default) starts from the
+working directory.}
 
 \item{studyTitle}{Character. Study title, used only by the \code{"quarto"}
 target. When \code{NULL} (the default) it is read from \code{config.yml}'s

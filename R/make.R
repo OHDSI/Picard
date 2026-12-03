@@ -224,12 +224,13 @@ study_meta_yaml_block <- function(studyMeta) {
 #'   \code{config.yml} is the repository's structured record of the options the study
 #'   was initialized with, so this is the supported way to recover them. \code{README.md}
 #'   is a rendered cover page, not a source.
-#' @param projectPath Character. Path to the study repository root. Defaults to
-#'   \code{here::here()}.
+#' @param projectPath Character or NULL. Any path inside the study repository;
+#'   the root is found by walking up from it. NULL (the default) starts from the
+#'   working directory.
 #' @returns A \code{StudyMeta} R6 object.
 #' @export
-loadStudyMeta <- function(projectPath = here::here()) {
-  checkmate::assert_directory_exists(x = projectPath)
+loadStudyMeta <- function(projectPath = NULL) {
+  projectPath <- resolveStudyPath(projectPath = projectPath)
 
   configFilePath <- fs::path(projectPath, "config.yml")
   if (!fs::file_exists(configFilePath)) {
@@ -313,8 +314,9 @@ create_publish_target_folder <- function(repoPath, target) {
 #'   \code{"quarto"} additionally writes the Study Hub template files;
 #'   the other two create \code{<target>/R/} for the scripts that build them.
 #' @param target Character. One of \code{"quarto"}, \code{"workbook"} or \code{"deck"}.
-#' @param projectPath Character. Path to the study repository root. Defaults to
-#'   \code{here::here()}.
+#' @param projectPath Character or NULL. Any path inside the study repository;
+#'   the root is found by walking up from it. NULL (the default) starts from the
+#'   working directory.
 #' @param studyTitle Character. Study title, used only by the \code{"quarto"}
 #'   target. When \code{NULL} (the default) it is read from \code{config.yml}'s
 #'   \code{default:} block. Pass it explicitly for a repository scaffolded before
@@ -322,10 +324,10 @@ create_publish_target_folder <- function(repoPath, target) {
 #' @returns The created target path, invisibly.
 #' @export
 makePublishTarget <- function(target,
-                              projectPath = here::here(),
+                              projectPath = NULL,
                               studyTitle = NULL) {
   checkmate::assert_choice(x = target, choices = names(picard_publish_targets()))
-  checkmate::assert_directory_exists(x = projectPath)
+  projectPath <- resolveStudyPath(projectPath = projectPath)
   checkmate::assert_string(x = studyTitle, null.ok = TRUE)
 
   targetPath <- fs::path(projectPath, "dissemination/publish", target)
@@ -613,16 +615,19 @@ setOutputFolder <- function(executionSettings, pipelineVersion, taskName, execPa
 #' @param nameOfTask The name of the analysis task script
 #' @param author the name of the person authoring the file. Defaults to template text if NULL
 #' @param description a description of the analysis task. Defaults to template text if NULL
-#' @param projectPath the path to the project
+#' @param projectPath Character or NULL. Any path inside the study repository;
+#'   the root is found by walking up from it. NULL (the default) starts from the
+#'   working directory.
 #' @param openFile toggle on whether the file should be opened
 #' @export
 makeTaskFile <- function(
     nameOfTask,
     author = NULL,
     description = NULL,
-    projectPath = here::here(),
+    projectPath = NULL,
     openFile = TRUE) {
 
+  projectPath <- resolveStudyPath(projectPath = projectPath)
   analysisFolderPath <- fs::path(projectPath, "analysis/tasks")
   dirF <- fs::dir_ls(path = analysisFolderPath, type = "file")
   nFiles <- length(dirF) + 1
@@ -676,7 +681,9 @@ makeTaskFile <- function(
 #' @param fileName The name of the source file (e.g., "custom_analysis_functions")
 #' @param author The name of the author. Defaults to template text if NULL
 #' @param description A brief description of what the utilities in this file do. Defaults to template text if NULL
-#' @param projectPath The path to the project (defaults to current project)
+#' @param projectPath Character or NULL. Any path inside the study repository;
+#'   the root is found by walking up from it. NULL (the default) starts from the
+#'   working directory.
 #' @param openFile Whether to open the file after creating it (default TRUE)
 #' @return Invisible character string containing the template content
 #' @details Source files are utility files that contain reusable functions sourced by one or more task files.
@@ -699,9 +706,10 @@ makeSrcFile <- function(
     fileName,
     author = NULL,
     description = NULL,
-    projectPath = here::here(),
+    projectPath = NULL,
     openFile = TRUE) {
 
+  projectPath <- resolveStudyPath(projectPath = projectPath)
   srcFolderPath <- fs::path(projectPath, "analysis/src")
 
   # Ensure src directory exists
@@ -758,7 +766,9 @@ makeSrcFile <- function(
 #' @param fileName The name of the SQL file (e.g., "condition_occurrence_query")
 #' @param author The name of the author. Defaults to template text if NULL
 #' @param description A brief description of what this query does. Defaults to template text if NULL
-#' @param projectPath The path to the project (defaults to current project)
+#' @param projectPath Character or NULL. Any path inside the study repository;
+#'   the root is found by walking up from it. NULL (the default) starts from the
+#'   working directory.
 #' @param openFile Whether to open the file after creating it (default TRUE)
 #' @return Invisible character string containing the template content
 #' @details SQL files in src/sql are parameterized queries meant to be rendered with SqlRender::render()
@@ -781,9 +791,10 @@ makeSrcSqlFile <- function(
     fileName,
     author = NULL,
     description = NULL,
-    projectPath = here::here(),
+    projectPath = NULL,
     openFile = TRUE) {
 
+  projectPath <- resolveStudyPath(projectPath = projectPath)
   sqlFolderPath <- fs::path(projectPath, "analysis/src/sql")
 
   # Ensure sql directory exists
@@ -1136,7 +1147,9 @@ ensure_agent_gitignore <- function(repoPath) {
 #'   Agent mode provides any coding agent (Claude Code, GitHub Copilot, Cursor, etc.) with study
 #'   context through a root AGENTS.md file plus reference docs and skills in `.agent/`.
 #'
-#' @param projectPath Character. Path to the Picard repository. Defaults to current working directory.
+#' @param projectPath Character or NULL. Any path inside the study repository;
+#'   the root is found by walking up from it. NULL (the default) starts from the
+#'   working directory.
 #' @param verbose Logical. Display informative messages during initialization. Default: TRUE
 #' @param reset Logical. If TRUE, replace any existing agent files with fresh copies from
 #'   the installed picard (and Capr) version. This deletes `AGENTS.md` and the entire
@@ -1178,7 +1191,8 @@ ensure_agent_gitignore <- function(repoPath) {
 #'   # After upgrading picard, refresh agent files to the installed version
 #'   initAgentMode(reset = TRUE)
 #' }
-initAgentMode <- function(projectPath = here::here(), verbose = TRUE, reset = FALSE) {
+initAgentMode <- function(projectPath = NULL, verbose = TRUE, reset = FALSE) {
+  projectPath <- resolveStudyPath(projectPath = projectPath)
   checkmate::assert_flag(reset)
   projectPath <- fs::path_expand(projectPath)
   repoPath <- projectPath
@@ -1297,7 +1311,9 @@ initAgentMode <- function(projectPath = here::here(), verbose = TRUE, reset = FA
 #'   For cohorts: "importAtlas", "importCapr", "importSql", or "buildDependentCohorts"
 #'   For concept sets: "importAtlas" or "importCapr"
 #' @param category Character. Category of manifest to build. Options: "cohorts" or "conceptSets"
-#' @param projectPath Character. Path to the project root (defaults to current project)
+#' @param projectPath Character or NULL. Any path inside the study repository;
+#'   the root is found by walking up from it. NULL (the default) starts from the
+#'   working directory.
 #' @param open Logical. Whether to open the file after creating it (default TRUE)
 #' @return Invisibly returns the template content as a character string
 #' @details
@@ -1330,8 +1346,10 @@ initAgentMode <- function(projectPath = here::here(), verbose = TRUE, reset = FA
 #' }
 makeInputBuilderScript <- function(type,
                            category = c("cohorts", "conceptSets"),
-                           projectPath = here::here(),
+                           projectPath = NULL,
                            open = TRUE) {
+
+  projectPath <- resolveStudyPath(projectPath = projectPath)
 
   # Validate arguments
   category <- match.arg(category)
@@ -1412,7 +1430,9 @@ makeInputBuilderScript <- function(type,
 #' @param name Character. Name/description of the dissemination script purpose
 #'   (e.g., "format_results", "excel_export", "studyhub_upload"). Will be converted to snake_case.
 #'   Defaults to "format_results" if not specified.
-#' @param projectPath Character. Path to the project root directory.
+#' @param projectPath Character or NULL. Any path inside the study repository;
+#'   the root is found by walking up from it. NULL (the default) starts from the
+#'   working directory.
 #'   Defaults to \code{here::here()}.
 #' @param open Logical. If TRUE (default), opens the created script in RStudio editor
 #'   for immediate editing.
@@ -1452,8 +1472,10 @@ makeInputBuilderScript <- function(type,
 #' @export
 makeDisseminationScript <- function(
     name = "format_results",
-    projectPath = here::here(),
+    projectPath = NULL,
     open = TRUE) {
+
+  projectPath <- resolveStudyPath(projectPath = projectPath)
 
   # Create dissemination directory structure
   diss_folder_path <- fs::path(projectPath, "dissemination/pretty/R")

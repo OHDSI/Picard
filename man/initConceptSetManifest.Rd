@@ -4,7 +4,7 @@
 \alias{initConceptSetManifest}
 \title{Initialize a New Concept Set Manifest}
 \usage{
-initConceptSetManifest(path = "inputs/conceptSets")
+initConceptSetManifest(path = NULL)
 }
 \arguments{
 \item{path}{Character. Path to the conceptSets folder, or anywhere inside the

@@ -17,16 +17,29 @@
 #' root without finding them.
 #'
 #' @param path Character. A file or directory inside the study repository.
-#'   Defaults to the current project detected by `here::here()`.
+#'   Defaults to the working directory. Note this is deliberately **not**
+#'   `here::here()`: `here` memoizes its answer for the session, so it does not
+#'   follow `setwd()`, and it detects *an R project* rather than a picard study
+#'   — which together mean it can resolve to a valid study that is not the one
+#'   the caller is working in. The walk-up below recovers the root from any
+#'   path inside the study, so a live starting point is all it needs.
 #'
-#' @return Character. The normalized absolute path to the study repository root.
+#' @return An `fs_path` to the normalized absolute study repository root.
 #'
 #' @seealso [loadCohortManifest()], [loadConceptSetManifest()]
 #' @export
-findStudyProjectRoot <- function(path = here::here()) {
+findStudyProjectRoot <- function(path = getwd()) {
   checkmate::assert_string(path, min.chars = 1)
 
-  candidate <- fs::path_abs(path)
+  # Normalized once here rather than on the way out, so the walk below climbs
+  # real ancestors. Given `<study>/analysis/../inputs`, an un-normalized walk
+  # tests `<study>/analysis/..` -- a path that was never on the real ancestry --
+  # and reaches `<study>` twice.
+  #
+  # `path_norm()` is lexical, deliberately: this function is the lexical half of
+  # the pair described in `canonical_path()` below, which is what resolves
+  # symlinks and Windows 8.3 names when two spellings of one root must agree.
+  candidate <- fs::path_norm(fs::path_abs(path))
   if (!fs::dir_exists(candidate) && fs::file_exists(candidate)) {
     candidate <- fs::path_dir(candidate)
   }
@@ -43,14 +56,15 @@ findStudyProjectRoot <- function(path = here::here()) {
     )
 
     if (has_required_files && has_required_directories) {
-      return(fs::path_norm(candidate))
+      return(candidate)
     }
 
     parent <- fs::path_dir(candidate)
     if (identical(parent, candidate)) {
       cli::cli_abort(c(
         "Could not find a Picard study repository root from {.path {path}}.",
-        i = "Expected a parent directory containing {.file config.yml}, {.file README.md}, and the {.file analysis/}, {.file inputs/}, and {.file dissemination/} directories."
+        i = "Expected a parent directory containing {.file config.yml}, {.file README.md}, and the {.file analysis/}, {.file inputs/}, and {.file dissemination/} directories.",
+        i = "Working outside the study? Pass its path explicitly."
       ))
     }
     candidate <- parent
@@ -1425,8 +1439,8 @@ assert_no_duplicate_atlas_load_rows <- function(load, what = "cohort") {
 #' @return A `CohortManifest` R6 object (empty, ready for `$add*()` calls).
 #'
 #' @export
-initCohortManifest <- function(path = "inputs/cohorts") {
-  project_root <- findStudyProjectRoot(path)
+initCohortManifest <- function(path = NULL) {
+  project_root <- resolveStudyPath(projectPath = path)
   cohorts_folder <- fs::path(project_root, "inputs", "cohorts")
   dbPath <- fs::path(cohorts_folder, "cohortManifest.sqlite")
 
@@ -1456,10 +1470,11 @@ initCohortManifest <- function(path = "inputs/cohorts") {
 #' If new files exist on disk that aren't in the manifest, a warning is printed
 #' suggesting the appropriate `$add*()` method.
 #'
-#' @param cohortsFolderPath Character. Path to the cohorts folder, or anywhere
-#'   inside the study repository. Defaults to `here::here("inputs/cohorts")`. The
-#'   repository root is discovered with [findStudyProjectRoot()] and the manifest
-#'   is always read from `<root>/inputs/cohorts/cohortManifest.sqlite`.
+#' @param cohortsFolderPath Character or NULL. Any path inside the study
+#'   repository; the root is discovered with [findStudyProjectRoot()] by walking
+#'   up from it, and the manifest is always read from
+#'   `<root>/inputs/cohorts/`. NULL (the default) starts from the working
+#'   directory.
 #' @param executionSettings An ExecutionSettings object containing database configuration
 #'   for cohort generation. Optional; can be added later using `$setExecutionSettings()`.
 #' @param autoSync Logical. If TRUE (default), reconcile the manifest against the
@@ -1502,13 +1517,13 @@ initCohortManifest <- function(path = "inputs/cohorts") {
 #'
 #' @seealso [findStudyProjectRoot()]
 #' @export
-loadCohortManifest <- function(cohortsFolderPath = here::here("inputs/cohorts"),
+loadCohortManifest <- function(cohortsFolderPath = NULL,
                                executionSettings = NULL,
                                autoSync = TRUE,
                                orphanAction = c("warn", "remove"),
                                verbose = TRUE) {
   orphanAction <- match.arg(orphanAction)
-  project_root <- findStudyProjectRoot(cohortsFolderPath)
+  project_root <- resolveStudyPath(projectPath = cohortsFolderPath)
   cohortsFolderPath <- fs::path(project_root, "inputs", "cohorts")
   dbPath <- fs::path(cohortsFolderPath, "cohortManifest.sqlite")
 
@@ -1574,8 +1589,11 @@ loadCohortManifest <- function(cohortsFolderPath = here::here("inputs/cohorts"),
 #'     cohort tables from the database (requires \code{executionSettings}).}
 #' }
 #'
-#' @param cohortsFolderPath Character. Path to the cohorts folder. Defaults to
-#'   \code{here::here("inputs/cohorts")}.
+#' @param cohortsFolderPath Character or NULL. Any path inside the study
+#'   repository; the root is discovered with [findStudyProjectRoot()] by walking
+#'   up from it, and the manifest is always read from
+#'   `<root>/inputs/cohorts/`. NULL (the default) starts from the working
+#'   directory.
 #' @param scope Character. One of \code{"manifest"} (default) or \code{"full"}.
 #'   Both delete the manifest database --- this function is a teardown. To clear
 #'   only the derived tier and keep the manifest, use the manifest's own
@@ -1598,7 +1616,7 @@ loadCohortManifest <- function(cohortsFolderPath = here::here("inputs/cohorts"),
 #'   derived tier without touching the manifest.
 #'
 #' @export
-resetCohortManifest <- function(cohortsFolderPath = here::here("inputs/cohorts"),
+resetCohortManifest <- function(cohortsFolderPath = NULL,
                                 scope = c("manifest", "full"),
                                 executionSettings = NULL,
                                 archive = FALSE,
@@ -1606,7 +1624,12 @@ resetCohortManifest <- function(cohortsFolderPath = here::here("inputs/cohorts")
   scope <- match.arg(scope)
   checkmate::assert_logical(confirm, len = 1)
   checkmate::assert_logical(archive, len = 1)
-  checkmate::assert_string(cohortsFolderPath)
+
+  # Resolved, not taken as given: every path below is a delete target, and this
+  # function used to build them straight from the argument. A default that named
+  # the wrong study would have pointed the deletions at that study.
+  project_root <- resolveStudyPath(projectPath = cohortsFolderPath)
+  cohortsFolderPath <- fs::path(project_root, "inputs", "cohorts")
 
   if (scope == "full" && is.null(executionSettings)) {
     cli::cli_abort(
@@ -1771,19 +1794,25 @@ resetCohortManifest <- function(cohortsFolderPath = here::here("inputs/cohorts")
 #' Creates a blank cohortsLoad.csv template file in the specified folder
 #' with proper column structure.
 #'
-#' @param cohortsFolderPath Character. Path where the blank file will be created.
-#'   Defaults to `here::here("inputs/cohorts")`. Creates the folder if it doesn't exist.
+#' @param cohortsFolderPath Character or NULL. Any path inside the study
+#'   repository; the root is discovered with [findStudyProjectRoot()] by walking
+#'   up from it, and the manifest is always read from
+#'   `<root>/inputs/cohorts/`. NULL (the default) starts from the working
+#'   directory.
 #' @param openFile Logical. If TRUE, opens the created file in the editor.
 #'   Defaults to TRUE.
 #'
 #' @return Invisibly returns the file path.
 #'
 #' @export
-createBlankCohortsLoadFile <- function(cohortsFolderPath = here::here("inputs/cohorts"),
+createBlankCohortsLoadFile <- function(cohortsFolderPath = NULL,
                                        openFile = TRUE) {
-  checkmate::assert_string(cohortsFolderPath)
   checkmate::assert_logical(openFile, len = 1)
 
+  # Resolve before creating: this used to fs::dir_create() wherever it was
+  # pointed, with no check that the target was a study.
+  project_root <- resolveStudyPath(projectPath = cohortsFolderPath)
+  cohortsFolderPath <- fs::path(project_root, "inputs", "cohorts")
   fs::dir_create(cohortsFolderPath)
 
   file_path <- fs::path(cohortsFolderPath, "cohortsLoad.csv")
@@ -1991,8 +2020,8 @@ plotCohortGraph <- function(manifest) {
 #'
 #' @seealso [findStudyProjectRoot()]
 #' @export
-initConceptSetManifest <- function(path = "inputs/conceptSets") {
-  project_root <- findStudyProjectRoot(path)
+initConceptSetManifest <- function(path = NULL) {
+  project_root <- resolveStudyPath(projectPath = path)
   concept_sets_folder <- fs::path(project_root, "inputs", "conceptSets")
   dbPath <- fs::path(concept_sets_folder, "conceptSetManifest.sqlite")
 
@@ -2021,11 +2050,11 @@ initConceptSetManifest <- function(path = "inputs/conceptSets") {
 #' By default, automatically syncs the manifest to ensure 1:1 correspondence
 #' between SQLite and the file system.
 #'
-#' @param conceptSetsFolderPath Character. Path to the conceptSets folder, or
-#'   anywhere inside the study repository. Defaults to
-#'   `here::here("inputs/conceptSets")`. The repository root is discovered with
-#'   [findStudyProjectRoot()] and the manifest is always read from
-#'   `<root>/inputs/conceptSets/conceptSetManifest.sqlite`.
+#' @param conceptSetsFolderPath Character or NULL. Any path inside the study
+#'   repository; the root is discovered with [findStudyProjectRoot()] by walking
+#'   up from it, and the manifest is always read from
+#'   `<root>/inputs/conceptSets/`. NULL (the default) starts from the working
+#'   directory.
 #' @param executionSettings ExecutionSettings object. Optional.
 #' @param autoSync Logical. If TRUE (default), syncs the manifest to reconcile
 #'   files on disk with the SQLite database (removes orphaned files, flags
@@ -2053,7 +2082,7 @@ initConceptSetManifest <- function(path = "inputs/conceptSets") {
 #'
 #' @seealso [findStudyProjectRoot()]
 #' @export
-loadConceptSetManifest <- function(conceptSetsFolderPath = here::here("inputs/conceptSets"),
+loadConceptSetManifest <- function(conceptSetsFolderPath = NULL,
                                    executionSettings = NULL,
                                    autoSync = TRUE,
                                    orphanAction = c("warn", "remove"),
@@ -2063,7 +2092,7 @@ loadConceptSetManifest <- function(conceptSetsFolderPath = here::here("inputs/co
   checkmate::assert_logical(autoSync, len = 1)
   checkmate::assert_logical(verbose, len = 1)
 
-  project_root <- findStudyProjectRoot(conceptSetsFolderPath)
+  project_root <- resolveStudyPath(projectPath = conceptSetsFolderPath)
   conceptSetsFolderPath <- fs::path(project_root, "inputs", "conceptSets")
   dbPath <- fs::path(conceptSetsFolderPath, "conceptSetManifest.sqlite")
 
@@ -2124,9 +2153,11 @@ loadConceptSetManifest <- function(conceptSetsFolderPath = here::here("inputs/co
 #'     folder, and \code{conceptSetsLoad.csv}. Complete wipe.}
 #' }
 #'
-#' @param conceptSetsFolderPath Character. Path to the conceptSets folder.
-#'   Inferred from \code{manifest} when provided; otherwise defaults to
-#'   \code{here::here("inputs/conceptSets")}.
+#' @param conceptSetsFolderPath Character or NULL. Any path inside the study
+#'   repository; the root is discovered with [findStudyProjectRoot()] by walking
+#'   up from it, and the manifest is always read from
+#'   `<root>/inputs/conceptSets/`. NULL (the default) starts from the working
+#'   directory.
 #' @param scope Character. One of \code{"manifest"} (default) or
 #'   \code{"full"}.
 #' @param archive Logical. For \code{scope = "manifest"}. Defaults to
@@ -2139,7 +2170,7 @@ loadConceptSetManifest <- function(conceptSetsFolderPath = here::here("inputs/co
 #' @return Invisibly returns NULL.
 #'
 #' @export
-resetConceptSetManifest <- function(conceptSetsFolderPath = here::here("inputs/conceptSets"),
+resetConceptSetManifest <- function(conceptSetsFolderPath = NULL,
                                     scope = c("manifest", "full"),
                                     archive = FALSE,
                                     confirm = TRUE) {
@@ -2147,7 +2178,10 @@ resetConceptSetManifest <- function(conceptSetsFolderPath = here::here("inputs/c
   checkmate::assert_logical(archive, len = 1)
   checkmate::assert_logical(confirm, len = 1)
 
-  checkmate::assert_string(conceptSetsFolderPath)
+  # Resolved, not taken as given -- see resetCohortManifest(): the paths below
+  # are delete targets.
+  project_root <- resolveStudyPath(projectPath = conceptSetsFolderPath)
+  conceptSetsFolderPath <- fs::path(project_root, "inputs", "conceptSets")
 
   dbPath   <- fs::path(conceptSetsFolderPath, "conceptSetManifest.sqlite")
   json_dir <- fs::path(conceptSetsFolderPath, "json")
@@ -2246,19 +2280,24 @@ resetConceptSetManifest <- function(conceptSetsFolderPath = here::here("inputs/c
 #'
 #' Creates a blank conceptSetsLoad.csv template file in the specified folder.
 #'
-#' @param conceptSetsFolderPath Character. Path to the conceptSets folder.
-#'   Defaults to `here::here("inputs/conceptSets")`.
+#' @param conceptSetsFolderPath Character or NULL. Any path inside the study
+#'   repository; the root is discovered with [findStudyProjectRoot()] by walking
+#'   up from it, and the manifest is always read from
+#'   `<root>/inputs/conceptSets/`. NULL (the default) starts from the working
+#'   directory.
 #' @param openFile Logical. If TRUE, opens the created file in the editor.
 #'   Defaults to TRUE.
 #'
 #' @return Invisibly returns the file path.
 #'
 #' @export
-createBlankConceptSetsLoadFile <- function(conceptSetsFolderPath = here::here("inputs/conceptSets"),
+createBlankConceptSetsLoadFile <- function(conceptSetsFolderPath = NULL,
                                            openFile = TRUE) {
-  checkmate::assert_string(conceptSetsFolderPath)
   checkmate::assert_logical(openFile, len = 1)
 
+  # Resolve before creating -- see createBlankCohortsLoadFile().
+  project_root <- resolveStudyPath(projectPath = conceptSetsFolderPath)
+  conceptSetsFolderPath <- fs::path(project_root, "inputs", "conceptSets")
   fs::dir_create(conceptSetsFolderPath)
 
   file_path <- fs::path(conceptSetsFolderPath, "conceptSetsLoad.csv")

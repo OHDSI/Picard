@@ -4,7 +4,7 @@
 \alias{initCohortManifest}
 \title{Initialize a New Cohort Manifest}
 \usage{
-initCohortManifest(path = "inputs/cohorts")
+initCohortManifest(path = NULL)
 }
 \arguments{
 \item{path}{Character. Path to the cohorts folder where the SQLite file will be created.

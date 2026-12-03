@@ -5,16 +5,18 @@
 \title{Reset Concept Set Manifest}
 \usage{
 resetConceptSetManifest(
-  conceptSetsFolderPath = here::here("inputs/conceptSets"),
+  conceptSetsFolderPath = NULL,
   scope = c("manifest", "full"),
   archive = FALSE,
   confirm = TRUE
 )
 }
 \arguments{
-\item{conceptSetsFolderPath}{Character. Path to the conceptSets folder.
-Inferred from \code{manifest} when provided; otherwise defaults to
-\code{here::here("inputs/conceptSets")}.}
+\item{conceptSetsFolderPath}{Character or NULL. Any path inside the study
+repository; the root is discovered with \code{\link[=findStudyProjectRoot]{findStudyProjectRoot()}} by walking
+up from it, and the manifest is always read from
+\verb{<root>/inputs/conceptSets/}. NULL (the default) starts from the working
+directory.}
 
 \item{scope}{Character. One of \code{"manifest"} (default) or
 \code{"full"}.}

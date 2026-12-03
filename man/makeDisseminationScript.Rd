@@ -6,7 +6,7 @@
 \usage{
 makeDisseminationScript(
   name = "format_results",
-  projectPath = here::here(),
+  projectPath = NULL,
   open = TRUE
 )
 }
@@ -15,7 +15,9 @@ makeDisseminationScript(
 (e.g., "format_results", "excel_export", "studyhub_upload"). Will be converted to snake_case.
 Defaults to "format_results" if not specified.}
 
-\item{projectPath}{Character. Path to the project root directory.
+\item{projectPath}{Character or NULL. Any path inside the study repository;
+the root is found by walking up from it. NULL (the default) starts from the
+working directory.
 Defaults to \code{here::here()}.}
 
 \item{open}{Logical. If TRUE (default), opens the created script in RStudio editor

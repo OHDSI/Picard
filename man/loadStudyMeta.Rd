@@ -4,11 +4,12 @@
 \alias{loadStudyMeta}
 \title{Load a study's metadata from config.yml}
 \usage{
-loadStudyMeta(projectPath = here::here())
+loadStudyMeta(projectPath = NULL)
 }
 \arguments{
-\item{projectPath}{Character. Path to the study repository root. Defaults to
-\code{here::here()}.}
+\item{projectPath}{Character or NULL. Any path inside the study repository;
+the root is found by walking up from it. NULL (the default) starts from the
+working directory.}
 }
 \value{
 A \code{StudyMeta} R6 object.

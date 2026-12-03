@@ -5,7 +5,7 @@
 \title{Load Cohort Manifest from SQLite Database}
 \usage{
 loadCohortManifest(
-  cohortsFolderPath = here::here("inputs/cohorts"),
+  cohortsFolderPath = NULL,
   executionSettings = NULL,
   autoSync = TRUE,
   orphanAction = c("warn", "remove"),
@@ -13,10 +13,11 @@ loadCohortManifest(
 )
 }
 \arguments{
-\item{cohortsFolderPath}{Character. Path to the cohorts folder, or anywhere
-inside the study repository. Defaults to \code{here::here("inputs/cohorts")}. The
-repository root is discovered with \code{\link[=findStudyProjectRoot]{findStudyProjectRoot()}} and the manifest
-is always read from \verb{<root>/inputs/cohorts/cohortManifest.sqlite}.}
+\item{cohortsFolderPath}{Character or NULL. Any path inside the study
+repository; the root is discovered with \code{\link[=findStudyProjectRoot]{findStudyProjectRoot()}} by walking
+up from it, and the manifest is always read from
+\verb{<root>/inputs/cohorts/}. NULL (the default) starts from the working
+directory.}
 
 \item{executionSettings}{An ExecutionSettings object containing database configuration
 for cohort generation. Optional; can be added later using \verb{$setExecutionSettings()}.}

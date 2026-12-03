@@ -8,7 +8,7 @@ makeSrcSqlFile(
   fileName,
   author = NULL,
   description = NULL,
-  projectPath = here::here(),
+  projectPath = NULL,
   openFile = TRUE
 )
 }
@@ -19,7 +19,9 @@ makeSrcSqlFile(
 
 \item{description}{A brief description of what this query does. Defaults to template text if NULL}
 
-\item{projectPath}{The path to the project (defaults to current project)}
+\item{projectPath}{Character or NULL. Any path inside the study repository;
+the root is found by walking up from it. NULL (the default) starts from the
+working directory.}
 
 \item{openFile}{Whether to open the file after creating it (default TRUE)}
 }

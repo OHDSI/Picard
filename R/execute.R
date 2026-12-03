@@ -1,11 +1,14 @@
 #' @title Function to update the study version
 #' @param versionNumber the semantic version number to set as the new project version: 1.0.0
-#' @param projectPath the path of the project, defaults to the directory of the active Ulysses project
+#' @param projectPath Character or NULL. Any path inside the study repository;
+#'   the root is found by walking up from it. NULL (the default) starts from the
+#'   working directory.
 #' @description Updates the version across the project including config.yml, README.md, and NEWS.md.
 #'   Prompts the user to document changes from the pipeline run as bullet points which are added to NEWS.
 #' @return Invisibly returns the version number
 #' @export
-updateStudyVersion <- function(versionNumber, projectPath = here::here()) {
+updateStudyVersion <- function(versionNumber, projectPath = NULL) {
+  projectPath <- resolveStudyPath(projectPath = projectPath)
   
   cli::cli_rule("Update Study Version")
   
