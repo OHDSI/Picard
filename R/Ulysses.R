@@ -37,6 +37,9 @@ UlyssesStudy <- R6::R6Class(
     #' @param dbConnectionBlocks List of DbConfigBlock objects. Optional database configurations.
     #' @param gitRemote Character string. Optional URL for git remote repository.
     #' @param renvLockFile Character string. Optional path to renv lock file for reproducibility.
+    #' @param publishTargets Character vector. Optional publish targets to scaffold --
+    #'   any of `"quarto"`, `"workbook"` and `"deck"`. Publishing is optional, so the
+    #'   default `NULL` scaffolds no `dissemination/publish/` folders.
     #'
     #' @return Invisibly returns self for method chaining.
     initialize = function(repoName,
@@ -44,7 +47,8 @@ UlyssesStudy <- R6::R6Class(
                           studyMeta,
                           dbConnectionBlocks = NULL,
                           gitRemote = NULL,
-                          renvLockFile = NULL
+                          renvLockFile = NULL,
+                          publishTargets = NULL
     ) {
 
       checkmate::assert_string(x = repoName, min.chars = 1)
@@ -66,6 +70,13 @@ UlyssesStudy <- R6::R6Class(
 
       checkmate::assert_string(x = renvLockFile, null.ok = TRUE)
       private[[".renvLockFile"]] <- renvLockFile
+
+      checkmate::assert_subset(
+        x = publishTargets,
+        choices = names(picard_publish_targets()),
+        empty.ok = TRUE
+      )
+      private[[".publishTargets"]] <- unique(publishTargets)
     },
 
     #' @description
@@ -135,6 +146,7 @@ UlyssesStudy <- R6::R6Class(
     .dbConnectionBlocks = NULL,
     .gitRemote = NULL,
     .renvLockFile = NULL,
+    .publishTargets = NULL,
 
     # Helper method to get expanded repository path
     .getRepoPath = function() {
@@ -226,7 +238,7 @@ UlyssesStudy <- R6::R6Class(
       private$.initReadMe()
       private$.initNews()
       private$.initConfigFile()
-      private$.initQuarto()
+      private$.initPublishTargets()
       private$.initMainExec()
       private$.initAgent()
 
@@ -238,7 +250,12 @@ UlyssesStudy <- R6::R6Class(
     .addGitIgnore = function() {
       usethis::use_git_ignore(
         c(".Rproj.user", ".Ruserdata", ".Rhistory", ".RData",
-          ".Renviron", "errorReportSql.txt", ".agent/", "AGENTS.md", "exec/")
+          ".Renviron", "errorReportSql.txt", ".agent/", "AGENTS.md", "exec/",
+          # No longer scaffolded (D3). Ignored defensively so an ad-hoc junk
+          # drawer cannot commit whatever is dropped into it.
+          "extras/",
+          # Quarto build output (X-15).
+          "dissemination/publish/quarto/_site/", ".quarto/")
       )
     },
 
@@ -299,6 +316,8 @@ UlyssesStudy <- R6::R6Class(
           dbBlocks <- ""
         }
 
+        studyMetaBlock <- study_meta_yaml_block(studyMeta = private$.studyMeta)
+
         header <- fs::path_package(package = "picard", "templates/configHeader.txt") |>
           readr::read_file() |>
           glue::glue()
@@ -311,7 +330,7 @@ UlyssesStudy <- R6::R6Class(
           file = fs::path(repoPath, "config.yml")
         )
 
-        actionItem(glue::glue_col("Initialize Config: {green {fs::path(repoPath, private$.repoName, 'config.yml')}}"))
+        actionItem(glue::glue_col("Initialize Config: {green {fs::path(repoPath, 'config.yml')}}"))
       }, error = function(e) {
         cli::cli_abort("Failed to initialize config: {e$message}")
       })
@@ -375,6 +394,31 @@ UlyssesStudy <- R6::R6Class(
       }
       
       invisible(NULL)
+    },
+
+    # Publishing is step 5 of a run and is OPTIONAL (D1/D3), so nothing under
+    # `dissemination/publish/` is scaffolded unless the study declared it. Runs
+    # after .initReadMe()/.initNews() because the quarto target copies both into
+    # index.qmd and news.qmd.
+    .initPublishTargets = function() {
+      targets <- private$.publishTargets
+      if (length(targets) == 0) {
+        return(invisible(targets))
+      }
+
+      repoPath <- private$.getRepoPath()
+      for (target in targets) {
+        if (target == "quarto") {
+          private$.initQuarto()
+        } else {
+          create_publish_target_folder(repoPath = repoPath, target = target)
+          cli::cli_alert_success(
+            "Created {picard_publish_targets()[[target]]} publish target in dissemination/publish/{target}"
+          )
+        }
+      }
+
+      return(invisible(targets))
     },
 
     .initQuarto = function() {
@@ -496,6 +540,18 @@ UlyssesStudy <- R6::R6Class(
     },
 
 
+
+    #' @field publishTargets Character vector of optional publish targets to scaffold. Can be read or set with validation.
+    publishTargets = function(value) {
+      if (missing(value)) return(private$.publishTargets)
+      checkmate::assert_subset(
+        x = value,
+        choices = names(picard_publish_targets()),
+        empty.ok = TRUE
+      )
+      private[[".publishTargets"]] <- unique(value)
+      cli::cli_alert_info("Updated {.field publishTargets}")
+    },
 
     #' @field studyMeta StudyMeta object containing study metadata and configuration. Can be read or set with class validation.
     studyMeta = function(value) {
@@ -1003,28 +1059,59 @@ DbConfigBlock <- R6::R6Class(
   )
 )
 
+# Scaffold the study repository's directory structure (D3).
+#
+# Two scoping notes, both deliberate:
+#
+# 1. `inputs/conceptSets/` has no `sql/` and no `derived/`, unlike `inputs/cohorts/`.
+#    This asymmetry is correct, not drift: concept sets have no derived tier and no SQL
+#    source route, and both deviations already carry entries in
+#    `manifest_parity_allowlist()`. Stated here because `test-manifest-parity.R`
+#    otherwise commits the two manifests to parity.
+#
+# 2. Some folders are created by their `make*()` helper rather than here, so that a
+#    study only grows the structure it uses:
+#      - `analysis/src/sql/`      -> `makeSrcSqlFile()`
+#      - `inputs/cohorts/R/sql/`  -> custom cohort-building templates
+#      - `dissemination/publish/<target>/` -> `makePublishTarget()`, or the study's
+#         declared `publishTargets` at init. Publishing is step 5 of a run and is
+#         OPTIONAL (D1), so a study that publishes nothing gets no `publish/` folder
+#         at all.
+#    Their absence from this list is intentional.
+#
+# `exec/` is gitignored (see `.addGitIgnore()`), so a `.gitkeep` under it would never be
+# tracked. Those folders are created without one.
+#
+# @return Character vector of the repo-relative folders created, invisibly.
 listDefaultFolders <- function(repoPath) {
-  analysisFolders <- c("src", "tasks")
-  execFolders <- c('logs', 'results')
-  inputFolders <- c("cohorts/json", "cohorts/sql", "cohorts/derived", "cohorts/R", "conceptSets/json", "conceptSets/R")
-  disseminationFolders <- c("quarto", "export/merge", "export/pretty", "export/studyHubOutput", "documents")
+  checkmate::assert_string(x = repoPath)
 
-  folders <- c(
-    paste('inputs', inputFolders, sep = "/"),
-    paste('analysis', analysisFolders, sep = "/"),
-    paste('exec', execFolders, sep = "/"),
-    paste('dissemination', disseminationFolders, sep = "/"),
-    'extras'
+  inputFolders <- c(
+    "cohorts/json", "cohorts/sql", "cohorts/derived", "cohorts/R",
+    "conceptSets/json", "conceptSets/R"
   )
-  
-  # Create directories and .gitkeep files to ensure empty folders are tracked by git
+  analysisFolders <- c("src", "tasks")
+  execFolders <- c("logs", "results")
+  disseminationFolders <- c("export", "pretty/R")
+
+  trackedFolders <- c(
+    paste("inputs", inputFolders, sep = "/"),
+    paste("analysis", analysisFolders, sep = "/"),
+    paste("dissemination", disseminationFolders, sep = "/")
+  )
+  ignoredFolders <- paste("exec", execFolders, sep = "/")
+  folders <- c(trackedFolders, ignoredFolders)
+
   for (folder in folders) {
-    dir_path <- fs::path(repoPath, folder)
-    fs::dir_create(dir_path, recurse = TRUE)
-    fs::file_create(fs::path(dir_path, ".gitkeep"))
+    fs::dir_create(fs::path(repoPath, folder), recurse = TRUE)
   }
-  
-  return(folders)
+
+  # A .gitkeep only earns its place where git would otherwise drop the empty folder.
+  for (folder in trackedFolders) {
+    fs::file_create(fs::path(repoPath, folder, ".gitkeep"))
+  }
+
+  return(invisible(folders))
 }
 
 

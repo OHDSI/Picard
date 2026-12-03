@@ -240,6 +240,77 @@ testthat::test_that("initUlyssesRepo with allowExisting adds missing files witho
   testthat::expect_true("main.R" %in% gert::git_status(repo = repo_path)$file)
 })
 
+testthat::test_that("study metadata is persisted under config.yml's default block and reads back", {
+  root_dir <- withr::local_tempdir()
+
+  sm <- makeStudyMeta(
+    # A colon in the title would corrupt hand-assembled YAML; serialization goes
+    # through yaml::as.yaml() so it must survive the round trip.
+    studyTitle = "FILD: a title, with a colon",
+    therapeuticArea = "Respiratory",
+    studyType = "Characterization",
+    contributors = list(
+      setContributor(name = "Contributor One", email = "one@example.org", role = "developer"),
+      setContributor(name = "Contributor Two", email = "two@example.org", role = "reviewer")
+    ),
+    studyTags = c("OMOP", "OHDSI"),
+    studyDescription = "A study of things."
+  )
+
+  uly <- makeUlyssesStudySettings(
+    repoName = "meta_repo",
+    repoFolder = as.character(root_dir),
+    studyMeta = sm,
+    dbConnectionBlocks = list(makeBlock(
+      configBlockName = "optum_dod",
+      cdmDatabaseSchema = "cdm",
+      databaseName = "optum_v1",
+      cohortTable = "ct",
+      databaseLabel = "Optum DOD",
+      dbServer = "srv",
+      workDatabaseSchema = "work",
+      tempEmulationSchema = "work"
+    ))
+  )
+  suppressMessages(uly$initUlyssesRepo(verbose = FALSE, openProject = FALSE))
+
+  repo_path <- fs::path(root_dir, "meta_repo")
+  config_path <- fs::path(repo_path, "config.yml")
+
+  # The metadata lives under `default:`, which picard already reads with
+  # config::get(). Nothing new appears at the top level, so database config-block
+  # discovery -- setdiff(names(configList), reservedFields) -- is unaffected.
+  configList <- yaml::read_yaml(config_path, eval.expr = FALSE)
+  testthat::expect_setequal(names(configList), c("default", "optum_dod"))
+  testthat::expect_equal(
+    setdiff(names(configList), c("version", "projectName", "default")),
+    "optum_dod"
+  )
+
+  testthat::expect_equal(config::get("studyTitle", file = config_path), "FILD: a title, with a colon")
+  testthat::expect_equal(config::get("projectName", file = config_path), "meta_repo")
+  testthat::expect_equal(config::get("version", file = config_path), "0.0.1")
+
+  # The existing validators still accept the file.
+  withr::with_dir(repo_path, {
+    testthat::expect_no_error(suppressMessages(validateConfigYaml()))
+    testthat::expect_no_error(suppressMessages(validateConfigBlockCompleteness(configBlock = "optum_dod")))
+  })
+
+  # Round trip: loadStudyMeta() rebuilds an equivalent StudyMeta.
+  sm2 <- loadStudyMeta(projectPath = repo_path)
+  testthat::expect_s3_class(sm2, "StudyMeta")
+  testthat::expect_equal(
+    picard:::study_meta_to_list(sm2),
+    picard:::study_meta_to_list(sm)
+  )
+
+  # A repo whose config predates the change is told what is missing.
+  bare_dir <- withr::local_tempdir()
+  readr::write_lines("default:\n  projectName: bare\n  version: 0.0.1", fs::path(bare_dir, "config.yml"))
+  testthat::expect_error(loadStudyMeta(projectPath = bare_dir), "studyTitle")
+})
+
 testthat::test_that("publish targets are scaffolded only when declared, and can be added later", {
   root_dir <- withr::local_tempdir()
 

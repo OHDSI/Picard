@@ -10,7 +10,8 @@ makeUlyssesStudySettings(
   studyMeta,
   dbConnectionBlocks = NULL,
   gitRemote = NULL,
-  renvLockFile = NULL
+  renvLockFile = NULL,
+  publishTargets = NULL
 )
 }
 \arguments{
@@ -25,6 +26,12 @@ makeUlyssesStudySettings(
 \item{gitRemote}{a remote url used to clone and set remote git}
 
 \item{renvLockFile}{file path to a renvLockFile file}
+
+\item{publishTargets}{Character vector of optional publish targets to scaffold:
+any of \code{"quarto"} (Study Hub website), \code{"workbook"} (Excel workbook)
+and \code{"deck"} (PowerPoint deck). Publishing is optional, so the default
+\code{NULL} scaffolds no \code{dissemination/publish/} folders at all. Add one
+later with \code{\link{makePublishTarget}}.}
 }
 \value{
 A UlyssesStudy R6 class with the ulysses study details to make

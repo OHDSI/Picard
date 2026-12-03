@@ -13,8 +13,9 @@ makePublishTarget(target, projectPath = here::here(), studyTitle = NULL)
 \code{here::here()}.}
 
 \item{studyTitle}{Character. Study title, used only by the \code{"quarto"}
-target. When \code{NULL} (the default) it is read from the repository's
-\code{README.md} heading.}
+target. When \code{NULL} (the default) it is read from \code{config.yml}'s
+\code{default:} block. Pass it explicitly for a repository scaffolded before
+study metadata moved into \code{config.yml}.}
 }
 \value{
 The created target path, invisibly.

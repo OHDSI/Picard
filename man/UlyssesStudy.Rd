@@ -39,6 +39,8 @@ Database schema and credential details are held per-block in DbConfigBlock.
 
     \item{\code{dbConnectionBlocks}}{List of DbConfigBlock objects managing multiple database connections. Can be read or set with class validation.}
 
+    \item{\code{publishTargets}}{Character vector of optional publish targets to scaffold. Can be read or set with validation.}
+
     \item{\code{studyMeta}}{StudyMeta object containing study metadata and configuration. Can be read or set with class validation.}
 
     \item{\code{gitRemote}}{Optional URL for git remote repository. Can be read or set with validation.}
@@ -68,7 +70,8 @@ Database schema and credential details are held per-block in DbConfigBlock.
   studyMeta,
   dbConnectionBlocks = NULL,
   gitRemote = NULL,
-  renvLockFile = NULL
+  renvLockFile = NULL,
+  publishTargets = NULL
 )}
     \if{html}{\out{</div>}}
   }
@@ -81,6 +84,9 @@ Database schema and credential details are held per-block in DbConfigBlock.
       \item{\code{dbConnectionBlocks}}{List of DbConfigBlock objects. Optional database configurations.}
       \item{\code{gitRemote}}{Character string. Optional URL for git remote repository.}
       \item{\code{renvLockFile}}{Character string. Optional path to renv lock file for reproducibility.}
+      \item{\code{publishTargets}}{Character vector. Optional publish targets to scaffold --
+any of \code{"quarto"}, \code{"workbook"} and \code{"deck"}. Publishing is optional, so the
+default \code{NULL} scaffolds no \verb{dissemination/publish/} folders.}
     }
     \if{html}{\out{</div>}}
   }
