@@ -43,7 +43,7 @@ testthat::test_that("syncManifest removes orphaned sql files", {
   writeLines("SELECT 1;", orphan_file)
   testthat::expect_true(fs::file_exists(orphan_file))
 
-  out <- manifest$syncManifest(strict_mode = TRUE)
+  out <- manifest$syncManifest(orphanAction = "remove")
 
   testthat::expect_true(any(out$action == "auto_removed_orphan"))
   testthat::expect_false(fs::file_exists(orphan_file))
@@ -161,7 +161,7 @@ testthat::test_that("updateCaprCohort updates definition keeping id and file pat
   testthat::expect_false(identical(after$hash[[1]], before$hash[[1]]))
 
   # Hash recorded in the manifest matches the file now on disk
-  disk_hash <- rlang::hash(readr::read_file(cm_test_resolve_path(manifest, after$file_path[[1]])))
+  disk_hash <- manifest_file_hash(cm_test_resolve_path(manifest, after$file_path[[1]]))
   testthat::expect_equal(after$hash[[1]], disk_hash)
 })
 
@@ -290,7 +290,7 @@ testthat::test_that("syncManifest cascades deletion of dependents of missing par
   parent <- manifest$queryCohortsByLabel("Capr T2D", matchType = "exact")
   unlink(cm_test_resolve_path(manifest, parent$file_path[[1]]))
 
-  out <- manifest$syncManifest(strict_mode = TRUE)
+  out <- manifest$syncManifest(orphanAction = "remove")
 
   testthat::expect_true(any(out$action == "missing_flagged" & out$label == "Capr T2D"))
   testthat::expect_true(any(out$action == "cascade_deleted" & out$label == "Capr_T2D_or_CKD"))
@@ -334,7 +334,7 @@ testthat::test_that("buildUnionCohort stopIfExists FALSE updates parent list in 
   testthat::expect_false(identical(after$hash[[1]], before$hash[[1]]))
 
   # The re-rendered SQL file matches the recorded hash
-  disk_hash <- rlang::hash(readr::read_file(cm_test_resolve_path(manifest, after$file_path[[1]])))
+  disk_hash <- manifest_file_hash(cm_test_resolve_path(manifest, after$file_path[[1]]))
   testthat::expect_equal(after$hash[[1]], disk_hash)
 })
 
@@ -372,7 +372,7 @@ testthat::test_that("buildUnionCohort preserves file path after label rename", {
   testthat::expect_equal(after$status[[1]], before_status)
   testthat::expect_equal(
     after$hash[[1]],
-    rlang::hash(readr::read_file(before_disk_path))
+    manifest_file_hash(before_disk_path)
   )
   testthat::expect_false(file.exists(renamed_disk_path))
 })
@@ -508,7 +508,7 @@ testthat::test_that("addDependentCustomCohort stopIfExists FALSE updates deps an
   testthat::expect_equal(after$file_path[[1]], before_path)
   testthat::expect_equal(
     after$hash[[1]],
-    rlang::hash(readr::read_file(before_disk_path))
+    manifest_file_hash(before_disk_path)
   )
   testthat::expect_false(
     file.exists(fs::path(fs::path_dir(before_disk_path), "Dep_Custom_Renamed.sql"))
@@ -818,7 +818,17 @@ testthat::test_that("addSqlCohort stopIfExists FALSE updates existing cohort in 
   testthat::expect_equal(nrow(after), 1)
   testthat::expect_equal(as.integer(returned_id), as.integer(before$id[[1]]))
   testthat::expect_false(identical(after$hash[[1]], before$hash[[1]]))
-  testthat::expect_equal(after$file_path[[1]], cm_test_rel_path(manifest, revised_sql))
+
+  # The upsert restages over the file already registered to this row rather than
+  # moving the row to the caller's path: the label fixes the filename at first
+  # registration only, so re-sourcing a definition never orphans the old file
+  # (and never churns file_path, which getManifestHash() deliberately excludes).
+  testthat::expect_equal(after$file_path[[1]], before$file_path[[1]])
+
+  # ...and the registered file now holds the revised definition.
+  registered <- cm_test_resolve_path(manifest, after$file_path[[1]])
+  testthat::expect_match(readr::read_file(registered), "-- revised")
+
   testthat::expect_equal(after$category[[1]], "Comparator")
   testthat::expect_true(is.na(after$tags[[1]]))
 })
@@ -1308,76 +1318,111 @@ testthat::test_that("stale cohorts remain valid parents and keep their label", {
 
 # ── Path portability: normalization + sync hash semantics ─────────────────────
 
-# Testing: normalizeCohortManifestPaths rewrites legacy stored paths to the
-# repo-root-relative form and leaves content hashes untouched (step 6/7).
-testthat::test_that("normalizeCohortManifestPaths rewrites legacy paths and preserves hashes", {
-  setup <- cm_test_seed_manifest_for_queries("mgmt-normalize")
+# --- #159: legacy stored paths are migrated on open, not resolved on read ----
+#
+# Path resolution used to try several conventions and let whichever one existed
+# on disk win, which made a stored value's meaning depend on the filesystem at
+# read time. Now a stored path is repo-root-relative by construction and the
+# v0 -> v1 migration rewrites legacy rows once, when the manifest is opened.
+# `normalizeCohortManifestPaths()` is gone; these replace its tests.
+
+# Purpose: make a manifest look like one written before #159 — legacy stored
+# paths and a schema stamp below v1, so opening it runs the path migration.
+cm_test_make_pre_v1 <- function(manifest, version = 0L) {
+  conn <- DBI::dbConnect(RSQLite::SQLite(), manifest$getDbPath())
+  on.exit(DBI::dbDisconnect(conn))
+  DBI::dbExecute(
+    conn,
+    "UPDATE picard_meta SET value = ? WHERE key = 'picard_manifest_version'",
+    list(as.character(version))
+  )
+  return(invisible(NULL))
+}
+
+testthat::test_that("opening a pre-v1 manifest rewrites legacy paths and preserves hashes", {
+  setup <- cm_test_seed_manifest_for_queries("mgmt-migrate-paths")
   manifest <- setup$manifest
   root <- manifest$getProjectRoot()
 
   before <- cm_test_all_rows(manifest)
   circe_id <- before$id[before$cohort_type == "circe"][1]
   sql_id   <- before$id[before$cohort_type == "custom"][1]
-  canonical_circe <- before$file_path[before$id == circe_id]
 
   # legacy: manifest-folder-relative and absolute
-  cm_test_set_stored_path(manifest, circe_id, sub("^inputs/cohorts/", "", canonical_circe))
-  cm_test_set_stored_path(manifest, sql_id, fs::path(root, before$file_path[before$id == sql_id]))
-
+  cm_test_set_stored_path(
+    manifest, circe_id,
+    sub("^inputs/cohorts/", "", before$file_path[before$id == circe_id])
+  )
+  cm_test_set_stored_path(
+    manifest, sql_id,
+    fs::path(root, before$file_path[before$id == sql_id])
+  )
   cm_test_stamp_updated_at(manifest, "2000-01-01 00:00:00")
+  cm_test_make_pre_v1(manifest)
 
-  report <- normalizeCohortManifestPaths(cohortsFolderPath = fs::path(root, "inputs", "cohorts"))
+  reopened <- suppressMessages(CohortManifest$new(dbPath = manifest$getDbPath()))
 
-  after <- cm_test_all_rows(manifest)
-  # every active path now repo-root-relative and resolvable
+  after <- cm_test_all_rows(reopened)
+  # every stored path is now repo-root-relative and resolvable
   testthat::expect_true(all(!fs::is_absolute_path(after$file_path)))
+  # ... and genuinely inside the repo. A `../..` chain climbing out of the root
+  # satisfies "not absolute" while still violating the invariant, and on Windows
+  # rejoining one to the root breaches the 260-character PATH_MAX.
+  testthat::expect_false(any(grepl("..", after$file_path, fixed = TRUE)))
   testthat::expect_true(all(fs::file_exists(fs::path(root, after$file_path))))
-  # hashes and change-detection timestamps untouched
+  # every row loaded as a CohortDef
+  testthat::expect_equal(length(reopened$getManifest()), nrow(after))
+  # content hashes and change-detection timestamps untouched: a path is not a
+  # definition, so normalizing one must not look like an edit
   testthat::expect_equal(after$hash, before$hash)
   testthat::expect_true(all(after$updated_at == "2000-01-01 00:00:00"))
-  # report shape
-  testthat::expect_setequal(colnames(report), c("id", "old_path", "new_path", "status"))
-  testthat::expect_true(all(report$status[report$id %in% c(circe_id, sql_id)] == "rewritten"))
 })
 
-# Testing: normalizeCohortManifestPaths dryRun reports changes without writing (step 6).
-testthat::test_that("normalizeCohortManifestPaths dryRun writes nothing", {
-  setup <- cm_test_seed_manifest_for_queries("mgmt-normalize-dry")
+testthat::test_that("the path migration runs once and the next open is a pure read", {
+  setup <- cm_test_seed_manifest_for_queries("mgmt-migrate-once")
   manifest <- setup$manifest
-  root <- manifest$getProjectRoot()
-
   rows <- cm_test_all_rows(manifest)
   circe_id <- rows$id[rows$cohort_type == "circe"][1]
-  cm_test_set_stored_path(manifest, circe_id, sub("^inputs/cohorts/", "", rows$file_path[rows$id == circe_id]))
-  before <- cm_test_all_rows(manifest)
 
-  report <- normalizeCohortManifestPaths(
-    cohortsFolderPath = fs::path(root, "inputs", "cohorts"), dryRun = TRUE
+  cm_test_set_stored_path(
+    manifest, circe_id,
+    sub("^inputs/cohorts/", "", rows$file_path[rows$id == circe_id])
   )
+  cm_test_make_pre_v1(manifest)
 
-  testthat::expect_identical(cm_test_all_rows(manifest)$file_path, before$file_path)
-  testthat::expect_true(any(report$status == "would_rewrite"))
+  suppressMessages(CohortManifest$new(dbPath = manifest$getDbPath()))
+  first <- cm_test_all_rows(manifest)$file_path
+  sqlite_after_first <- digest::digest(file = manifest$getDbPath(), algo = "sha256")
+
+  suppressMessages(CohortManifest$new(dbPath = manifest$getDbPath()))
+
+  testthat::expect_identical(cm_test_all_rows(manifest)$file_path, first)
+  testthat::expect_identical(
+    digest::digest(file = manifest$getDbPath(), algo = "sha256"),
+    sqlite_after_first
+  )
 })
 
-# Testing: normalizeCohortManifestPaths flags rows whose file is missing and
-# leaves them untouched (step 6).
-testthat::test_that("normalizeCohortManifestPaths reports broken rows", {
-  setup <- cm_test_seed_manifest_for_queries("mgmt-normalize-broken")
+testthat::test_that("the path migration leaves a row whose file is missing alone", {
+  # A broken row is already broken. Aborting the migration over one would make
+  # the manifest unopenable, which is the opposite of the migration's purpose;
+  # syncManifest() is the channel that reports it.
+  setup <- cm_test_seed_manifest_for_queries("mgmt-migrate-broken")
   manifest <- setup$manifest
-  root <- manifest$getProjectRoot()
-
   rows <- cm_test_all_rows(manifest)
   broken_id <- rows$id[rows$cohort_type == "circe"][1]
+
   cm_test_set_stored_path(manifest, broken_id, "inputs/cohorts/json/gone.json")
+  cm_test_make_pre_v1(manifest)
 
-  report <- normalizeCohortManifestPaths(cohortsFolderPath = fs::path(root, "inputs", "cohorts"))
+  reopened <- suppressMessages(CohortManifest$new(dbPath = manifest$getDbPath()))
 
-  testthat::expect_equal(report$status[report$id == broken_id], "broken")
   testthat::expect_equal(
-    cm_test_all_rows(manifest)$file_path[cm_test_all_rows(manifest)$id == broken_id],
+    cm_test_all_rows(reopened)$file_path[cm_test_all_rows(reopened)$id == broken_id],
     "inputs/cohorts/json/gone.json"
   )
 })
+
 
 # Testing: syncManifest does not report hash_updated when only the stored path
 # convention differs from the current one (step 7).
@@ -1394,7 +1439,7 @@ testthat::test_that("syncManifest ignores a path-convention-only difference", {
 
   withr::with_dir(withr::local_tempdir(), {
     reopened <- CohortManifest$new(dbPath = manifest$getDbPath())
-    out <- reopened$syncManifest(strict_mode = TRUE)
+    out <- reopened$syncManifest(orphanAction = "remove")
     testthat::expect_false("hash_updated" %in% out$action[out$id == circe_id])
   })
 
@@ -1415,7 +1460,7 @@ testthat::test_that("syncManifest still reports hash_updated on a real content c
   disk_path <- fs::path(root, rows$file_path[rows$id == circe_id])
   cat("\n// touched\n", file = disk_path, append = TRUE)
 
-  out <- manifest$syncManifest(strict_mode = TRUE)
+  out <- manifest$syncManifest(orphanAction = "remove")
   testthat::expect_true("hash_updated" %in% out$action[out$id == circe_id])
 })
 
@@ -1477,4 +1522,375 @@ testthat::test_that("checkAtlasCohorts and updateAtlasCohorts skip failed fetche
     )),
     regexp = "Failed to fetch ATLAS cohort 100"
   )
+})
+
+# --- #121: relabelling an ATLAS-sourced asset on re-import ---------------------
+
+# Testing: an ATLAS cohort whose label changed is updated in place under the new
+# label instead of aborting. Before this, the label lookup missed, execution fell
+# to the atlasId duplicate guard, and the abort told the caller to re-run with
+# the *old* label — so a rename was impossible.
+testthat::test_that("addAtlasCohort relabels a registered ATLAS cohort when stopIfExists = FALSE", {
+  setup <- cm_test_new_manifest("atlas-rename-cohort")
+  manifest <- setup$manifest
+  jsons <- cm_test_atlas_fixture_jsons()
+  conn <- cm_test_fake_atlas_connection(list("100" = jsons$v1))
+
+  suppressMessages(manifest$addAtlasCohort(
+    atlasId = 100L, label = "Old Label", category = "Target", atlasConnection = conn
+  ))
+  before <- manifest$tabulateManifest(filter = "active")
+  testthat::expect_equal(nrow(before), 1L)
+
+  suppressMessages(manifest$addAtlasCohort(
+    atlasId = 100L, label = "New Label", category = "Target",
+    atlasConnection = conn, stopIfExists = FALSE
+  ))
+
+  after <- manifest$tabulateManifest(filter = "active")
+  # relabelled in place: same row, same id, same file — not a second registration
+  testthat::expect_equal(nrow(after), 1L)
+  testthat::expect_equal(as.integer(after$id[1]), as.integer(before$id[1]))
+  testthat::expect_equal(after$label[1], "New Label")
+  testthat::expect_equal(after$file_path[1], before$file_path[1])
+})
+
+# Testing: with stopIfExists = TRUE the duplicate guard still refuses, and its
+# advice now names a route that actually works.
+testthat::test_that("addAtlasCohort still refuses a relabelled re-import when stopIfExists = TRUE", {
+  setup <- cm_test_new_manifest("atlas-rename-cohort-guard")
+  manifest <- setup$manifest
+  jsons <- cm_test_atlas_fixture_jsons()
+  conn <- cm_test_fake_atlas_connection(list("100" = jsons$v1))
+
+  suppressMessages(manifest$addAtlasCohort(
+    atlasId = 100L, label = "Old Label", category = "Target", atlasConnection = conn
+  ))
+
+  err <- tryCatch(
+    suppressMessages(manifest$addAtlasCohort(
+      atlasId = 100L, label = "New Label", category = "Target", atlasConnection = conn
+    )),
+    error = function(e) conditionMessage(e)
+  )
+
+  testthat::expect_match(err, "already registered as cohort 1", fixed = TRUE)
+  testthat::expect_match(err, "stopIfExists = FALSE", fixed = TRUE)
+  # the old advice pointed at updateAtlasCohorts(), which never writes a label
+  testthat::expect_match(err, "never changes a label", fixed = TRUE)
+  testthat::expect_equal(nrow(manifest$tabulateManifest(filter = "active")), 1L)
+})
+
+# Testing: a rename must not hijack a different cohort. When the new label is
+# already taken by another row, the identity guard refuses — the atlasId of the
+# row the label resolves to does not match the one passed.
+testthat::test_that("addAtlasCohort refuses to relabel onto a label another cohort owns", {
+  setup <- cm_test_new_manifest("atlas-rename-cohort-collide")
+  manifest <- setup$manifest
+  jsons <- cm_test_atlas_fixture_jsons()
+  conn <- cm_test_fake_atlas_connection(list("100" = jsons$v1, "200" = jsons$v2))
+
+  suppressMessages(manifest$addAtlasCohort(
+    atlasId = 100L, label = "Cohort A", category = "Target", atlasConnection = conn
+  ))
+  suppressMessages(manifest$addAtlasCohort(
+    atlasId = 200L, label = "Cohort B", category = "Target", atlasConnection = conn
+  ))
+
+  testthat::expect_error(
+    suppressMessages(manifest$addAtlasCohort(
+      atlasId = 100L, label = "Cohort B", category = "Target",
+      atlasConnection = conn, stopIfExists = FALSE
+    )),
+    regexp = "registered as ATLAS id"
+  )
+
+  rows <- manifest$tabulateManifest(filter = "active")
+  testthat::expect_equal(sort(rows$label), c("Cohort A", "Cohort B"))
+})
+
+# Testing: private-layer hardening (#167) — parameter binding in
+# validate_parent_cohorts_exist() and tag queries, early return on empty
+# load_manifest_from_db(), and transactional ID allocation in insert_cohort().
+testthat::test_that("validate_parent_cohorts_exist binds parameters for long and non-contiguous IDs", {
+  setup <- cm_test_new_manifest("mgmt-validate-parents-bound")
+  manifest <- setup$manifest
+  priv <- manifest$.__enclos_env__$private
+
+  # Insert 60 cohorts directly so we can test a long vector and non-contiguous IDs
+  conn <- DBI::dbConnect(RSQLite::SQLite(), manifest$getDbPath())
+  on.exit(DBI::dbDisconnect(conn), add = TRUE)
+  for (i in seq_len(60L)) {
+    DBI::dbExecute(
+      conn,
+      "INSERT INTO cohort_manifest (id, label, category, tags, file_path, hash, source_type, cohort_type, status)
+       VALUES (?, ?, 'Target', NULL, ?, ?, 'custom', 'custom', 'active')",
+      list(i, paste0("Cohort_", i), paste0("inputs/cohorts/sql/c_", i, ".sql"), paste0("hash_", i))
+    )
+  }
+
+  seen_calls <- list()
+  real_get_query <- DBI::dbGetQuery
+  testthat::with_mocked_bindings(
+    dbGetQuery = function(conn, statement, ...) {
+      seen_calls[[length(seen_calls) + 1L]] <<- list(statement = statement, dots = list(...))
+      real_get_query(conn, statement, ...)
+    },
+    .package = "DBI",
+    {
+      # Long ID vector
+      testthat::expect_no_error(priv$validate_parent_cohorts_exist(seq_len(60L)))
+      # Non-contiguous ID vector
+      testthat::expect_no_error(priv$validate_parent_cohorts_exist(c(1L, 17L, 42L, 60L)))
+      # Missing ID still aborts
+      testthat::expect_error(
+        priv$validate_parent_cohorts_exist(c(1L, 999L)),
+        regexp = "999"
+      )
+    }
+  )
+
+  testthat::expect_equal(length(seen_calls), 3L)
+  for (call_info in seen_calls) {
+    testthat::expect_match(call_info$statement, "WHERE id IN \\(\\?(, \\?)*\\)")
+    testthat::expect_true(length(call_info$dots) >= 1L)
+  }
+})
+
+testthat::test_that("empty CohortManifest loads to zero-length .manifest via early return", {
+  setup <- cm_test_new_manifest("mgmt-empty-load")
+  manifest <- setup$manifest
+  priv <- manifest$.__enclos_env__$private
+
+  # Behaviour, not source text: an empty manifest loads to a zero-length
+  # .manifest and the loader returns invisible NULL. A previous version also
+  # grepped the deparsed body for "return(invisible(NULL))", which asserted
+  # only that the string appeared somewhere -- it could not tell the guard from
+  # any other early return, and never checked that it short-circuits.
+  res <- priv$load_manifest_from_db()
+  testthat::expect_null(res)
+  testthat::expect_length(manifest$getManifest(), 0L)
+})
+
+testthat::test_that("insert_cohort allocates sequential IDs inside a transaction", {
+  setup <- cm_test_new_manifest("mgmt-insert-tx")
+  manifest <- setup$manifest
+
+  tx_calls <- 0L
+  real_tx <- DBI::dbWithTransaction
+  testthat::with_mocked_bindings(
+    dbWithTransaction = function(conn, code, ...) {
+      tx_calls <<- tx_calls + 1L
+      real_tx(conn, code, ...)
+    },
+    .package = "DBI",
+    {
+      cm_test_add_circe_cohort(
+        manifest,
+        setup$paths,
+        label = "Tx Cohort 1",
+        category = "Target",
+        fixture_name = "t2d.json"
+      )
+      cm_test_add_circe_cohort(
+        manifest,
+        setup$paths,
+        label = "Tx Cohort 2",
+        category = "Target",
+        fixture_name = "ckd.json"
+      )
+    }
+  )
+
+  testthat::expect_equal(tx_calls, 2L)
+  tbl <- manifest$tabulateManifest()
+  testthat::expect_equal(sort(tbl$id), c(1L, 2L))
+})
+
+# --- #168: the ATLAS import index ---------------------------------------------
+
+# Testing: the bounded-work guarantee. The import used to compute the atlasId
+# lookup once up front, discard it, and then have every addAtlasCohort()
+# re-derive it by full scan -- n rows against n JSON parses. Counting scans is
+# the assertion that matters, because the behavioural tests pass either way:
+# the old code was correct, just quadratic.
+testthat::test_that("importAtlasCohorts scans the manifest once regardless of row count", {
+  setup <- cm_test_new_manifest("mgmt-atlas-index-bounded")
+  manifest <- setup$manifest
+  jsons <- cm_test_atlas_fixture_jsons()
+
+  scans <- 0L
+  testthat::local_mocked_bindings(
+    manifest_atlas_index = function(rows) {
+      scans <<- scans + 1L
+      index <- list()
+      for (i in seq_len(nrow(rows))) {
+        parsed <- tryCatch(jsonlite::fromJSON(rows$tags[i]), error = function(e) NULL)
+        if (is.null(parsed$atlasId)) {
+          next
+        }
+        index[[as.character(as.integer(parsed$atlasId))]] <-
+          list(id = rows$id[i], label = rows$label[i])
+      }
+      index
+    },
+    .package = "picard"
+  )
+
+  conn <- cm_test_fake_atlas_connection(list(
+    "100" = jsons$v1, "200" = jsons$v2, "300" = jsons$v1, "400" = jsons$v2
+  ))
+  suppressMessages(manifest$importAtlasCohorts(
+    cohortsLoad = data.frame(
+      atlasId = c(100L, 200L, 300L, 400L),
+      label = c("One", "Two", "Three", "Four"),
+      category = "Test",
+      stringsAsFactors = FALSE
+    ),
+    atlasConnection = conn
+  ))
+
+  # One build for the import; the per-add lookups reuse it.
+  testthat::expect_equal(scans, 1L)
+  testthat::expect_equal(nrow(manifest$tabulateManifest(filter = "active")), 4L)
+})
+
+# Testing: the correctness trap the index introduces. A prebuilt lookup is a
+# snapshot taken before the first insert, so a second row sharing an atlasId
+# would not see the row the first one registered. The full scan this replaces
+# happened to catch that by re-reading the table every time, so the guard has
+# to be explicit.
+testthat::test_that("importAtlasCohorts rejects a duplicate atlasId in the load file", {
+  setup <- cm_test_new_manifest("mgmt-atlas-dup-id")
+  manifest <- setup$manifest
+  jsons <- cm_test_atlas_fixture_jsons()
+  conn <- cm_test_fake_atlas_connection(list("100" = jsons$v1))
+
+  testthat::expect_error(
+    suppressMessages(manifest$importAtlasCohorts(
+      cohortsLoad = data.frame(
+        atlasId = c(100L, 100L),
+        label = c("First", "Second"),
+        category = "Test",
+        stringsAsFactors = FALSE
+      ),
+      atlasConnection = conn
+    )),
+    "same ATLAS id more than once"
+  )
+
+  # Refused before anything was written.
+  testthat::expect_equal(nrow(cm_test_all_rows(manifest)), 0L)
+})
+
+testthat::test_that("importAtlasCohorts rejects a duplicate label in the load file", {
+  setup <- cm_test_new_manifest("mgmt-atlas-dup-label")
+  manifest <- setup$manifest
+  jsons <- cm_test_atlas_fixture_jsons()
+  conn <- cm_test_fake_atlas_connection(list("100" = jsons$v1, "200" = jsons$v2))
+
+  testthat::expect_error(
+    suppressMessages(manifest$importAtlasCohorts(
+      cohortsLoad = data.frame(
+        atlasId = c(100L, 200L),
+        label = c("Same", "Same"),
+        category = "Test",
+        stringsAsFactors = FALSE
+      ),
+      atlasConnection = conn
+    )),
+    "same label more than once"
+  )
+
+  testthat::expect_equal(nrow(cm_test_all_rows(manifest)), 0L)
+})
+
+# Testing: a standalone addAtlasCohort() still works with no index supplied --
+# the parameter is an optimization for bulk callers, not a new requirement.
+testthat::test_that("addAtlasCohort still guards duplicates without a prebuilt index", {
+  setup <- cm_test_new_manifest("mgmt-atlas-no-index")
+  manifest <- setup$manifest
+  jsons <- cm_test_atlas_fixture_jsons()
+  conn <- cm_test_fake_atlas_connection(list("100" = jsons$v1))
+
+  suppressMessages(manifest$addAtlasCohort(
+    atlasId = 100L, label = "Solo", category = "Test", atlasConnection = conn
+  ))
+
+  testthat::expect_error(
+    suppressMessages(manifest$addAtlasCohort(
+      atlasId = 100L, label = "Solo Again", category = "Test", atlasConnection = conn
+    )),
+    "already registered"
+  )
+})
+
+# --- #177: the delete path (lockstep with the concept-set tests) ------------
+
+# Testing: a failed status UPDATE is reported as a failure, and leaves the cohort
+# whole (#177). The tryCatch handler only alerted, so execution fell through to
+# the closing cli_alert_success and a user whose delete failed was told it
+# succeeded. The file was also unlinked *before* the UPDATE, so a failure left
+# the file gone and the row still registered -- an entry claiming an input that
+# is not there. The row is now written first: a file with no row is inert (M11),
+# a row with no file breaks the next load.
+testthat::test_that("a failed cohort delete reports failure and leaves the cohort registered", {
+  setup <- cm_test_seed_manifest_for_queries("mgmt-delete-failure")
+  manifest <- setup$manifest
+
+  row <- manifest$queryCohortsByLabel("Custom SQL Cohort", matchType = "exact")
+  del_id <- as.integer(row$id[[1]])
+  file_path <- cm_test_resolve_path(manifest, row$file_path[[1]])
+  before <- manifest$nCohorts()
+
+  db <- manifest$getDbPath()
+  perms <- fs::file_info(db)$permissions
+  fs::file_chmod(db, "a-w")
+  withr::defer(fs::file_chmod(db, perms))
+
+  testthat::expect_message(
+    deleted <- manifest$deleteCohort(id = del_id, confirm = TRUE),
+    "was not marked as deleted"
+  )
+
+  testthat::expect_length(deleted, 0L)
+  testthat::expect_true(fs::file_exists(file_path))
+  testthat::expect_equal(manifest$nCohorts(), before)
+  testthat::expect_true(any(cm_test_all_rows(manifest)$id == del_id &
+                              cm_test_all_rows(manifest)$status == "active"))
+})
+
+# Testing: a successful delete returns the ids it marked, deepest dependent
+# first, so the call can sit mid-pipeline (#177). Previously both deletes
+# returned invisible(NULL), which tells a caller nothing about what happened --
+# and with cascade = TRUE "what happened" is a set, not a single id.
+# Built from circe fixtures rather than cm_test_seed_parent_with_union(), which
+# needs Capr: a cascade test that skips wherever Capr is absent is a test that
+# runs on nobody's machine but a developer's (§6.4's lesson).
+testthat::test_that("deleteCohort returns the ids it marked deleted", {
+  setup <- cm_test_seed_manifest_for_queries("mgmt-delete-returns")
+  manifest <- setup$manifest
+
+  parents <- manifest$queryCohortsByLabel(
+    labels = c("Chronic Kidney Disease", "Type 2 Diabetes"),
+    matchType = "exact"
+  )
+  manifest$buildUnionCohort(
+    label = "CKD_or_T2D",
+    category = "Derived Cohorts",
+    cohortEntries = parents
+  )
+
+  parent_id <- as.integer(parents$id[[1]])
+  child_id <- as.integer(
+    manifest$queryCohortsByLabel("CKD_or_T2D", matchType = "exact")$id[[1]]
+  )
+
+  deleted <- manifest$deleteCohort(id = parent_id, confirm = TRUE, cascade = TRUE)
+
+  # Deepest dependent first, then the target -- the order the rows were written.
+  testthat::expect_equal(deleted, c(child_id, parent_id))
+  testthat::expect_true(all(
+    cm_test_all_rows(manifest)$status[cm_test_all_rows(manifest)$id %in% deleted] == "deleted"
+  ))
 })

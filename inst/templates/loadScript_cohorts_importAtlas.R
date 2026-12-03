@@ -116,6 +116,6 @@ library(picard)
 # ================================================================================
 #
 # Register cohorts through the manifest (load csv, $addAtlasCohort(),
-# $addCirceCohort(), ...). JSON files placed directly in inputs/cohorts/json/
-# without registration are removed as orphans the next time
-# loadCohortManifest() is called.
+# $addCirceCohort(), ...). JSON placed directly in inputs/cohorts/json/ without
+# registration is reported on every load but never used by the study -- and
+# never deleted. Call $cleanupOrphans() to remove unregistered files.

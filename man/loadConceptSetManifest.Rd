@@ -8,12 +8,16 @@ loadConceptSetManifest(
   conceptSetsFolderPath = here::here("inputs/conceptSets"),
   executionSettings = NULL,
   autoSync = TRUE,
+  orphanAction = c("warn", "remove"),
   verbose = TRUE
 )
 }
 \arguments{
-\item{conceptSetsFolderPath}{Character. Path to the conceptSets folder.
-Defaults to \code{here::here("inputs/conceptSets")}.}
+\item{conceptSetsFolderPath}{Character. Path to the conceptSets folder, or
+anywhere inside the study repository. Defaults to
+\code{here::here("inputs/conceptSets")}. The repository root is discovered with
+\code{\link[=findStudyProjectRoot]{findStudyProjectRoot()}} and the manifest is always read from
+\verb{<root>/inputs/conceptSets/conceptSetManifest.sqlite}.}
 
 \item{executionSettings}{ExecutionSettings object. Optional.}
 
@@ -22,6 +26,13 @@ files on disk with the SQLite database (removes orphaned files, flags
 missing). This affects file/row reconciliation only — it is not related to
 path resolution, and FALSE is not a workaround for a manifest that fails
 to load.}
+
+\item{orphanAction}{Character. What to do about definition files that have no
+manifest row. \code{"warn"} (default) reports them and leaves them alone;
+\code{"remove"} deletes them. A file with no row is inert — nothing hashes or
+exports it — so loading a manifest does not destroy unregistered work. To
+delete them deliberately, call \verb{$cleanupOrphans()} rather than reloading
+with \code{"remove"}.}
 
 \item{verbose}{Logical. If TRUE (default), prints informative messages.}
 }
@@ -36,12 +47,12 @@ between SQLite and the file system.
 \details{
 Concept-set file paths are stored \strong{relative to the study repository root},
 so a manifest loads identically on any machine and from any working
-directory. Manifests created before this convention may hold
+directory. Manifests created before this convention held
 working-directory-relative, manifest-folder-relative, or absolute paths;
-those still resolve through a compatibility fallback, and
-\code{\link[=normalizeConceptSetManifestPaths]{normalizeConceptSetManifestPaths()}} rewrites them to the current convention
-in one explicit pass. Ordinary loads never modify the SQLite file.
+opening one rewrites those to the repo-root-relative form once, as part of
+the schema migration to v1. Normalizing a path never moves a hash, because
+the \code{hash} column is over file contents.
 }
 \seealso{
-\code{\link[=normalizeConceptSetManifestPaths]{normalizeConceptSetManifestPaths()}}, \code{\link[=findStudyProjectRoot]{findStudyProjectRoot()}}
+\code{\link[=findStudyProjectRoot]{findStudyProjectRoot()}}
 }

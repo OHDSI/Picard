@@ -1,7 +1,7 @@
 Package: picard
 Type: Package
 Title: RWE Pipelining Tool
-Version: 0.0.8
+Version: 0.0.9
 Authors@R: c(
     person("Martin", "Lavallee", , "lavallee@ohdsi.org", role = c("aut", "cre")),
     person("Katy", "Sadowski", , "sadowski@ohdsi.org", role = c("aut"))
@@ -10,7 +10,7 @@ Description: A pipeline tool for RWE analysis (typically using the OHDSI stack) 
     This package initializes a standard directory structure, builds cohorts, and executes R scripts in a specified order.
 License: Apache License (>= 2)
 URL: https://ohdsi.github.io/Picard/, https://github.com/ohdsi/Picard/
-Requires: R (>= 4.1)
+Depends: R (>= 4.1)
 Imports:
     R6,
     DBI,

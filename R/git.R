@@ -180,7 +180,7 @@ validateCodeState <- function(ignorePaths = character(0)) {
 
   if (length(ignoredFiles) > 0) {
     cli::cli_alert_warning(
-      "Working tree is NOT clean — {length(ignoredFiles)} uncommitted file{?s} ignored under {.path {ignorePaths}}"
+      "Working tree is NOT clean - {length(ignoredFiles)} uncommitted file{?s} ignored under {.path {ignorePaths}}"
     )
     cli::cli_bullets(setNames(ignoredFiles, rep("!", length(ignoredFiles))))
     cli::cli_alert_info(
@@ -255,10 +255,10 @@ saveWork <- function(commitMessage, branch = get_current_branch(), push = TRUE, 
   cli::cli_alert_info("Found {nrow(changes)} file{?s} with changes:")
   for (file in changes$file) {
     status_icon <- dplyr::case_when(
-      changes$status[changes$file == file] == "new" ~ "✚",
-      changes$status[changes$file == file] == "modified" ~ "✎",
-      changes$status[changes$file == file] == "deleted" ~ "✗",
-      .default = "•"
+      changes$status[changes$file == file] == "new" ~ "\u271a",
+      changes$status[changes$file == file] == "modified" ~ "\u270e",
+      changes$status[changes$file == file] == "deleted" ~ "\u2717",
+      .default = "\u2022"
     )
     cli::cli_bullets(c(" " = "{status_icon} {file}"))
   }
@@ -332,7 +332,7 @@ saveWork <- function(commitMessage, branch = get_current_branch(), push = TRUE, 
     }, error = function(e) {
       cli::cli_abort("Failed to push: {e$message}")
     })
-    cli::cli_alert_success("✓ Work synced to {.emph {gitRemoteName}/{branch}}")
+    cli::cli_alert_success("Work synced to {.emph {gitRemoteName}/{branch}}")
   } else {
     cli::cli_alert_info("Changes committed locally. Use {.code saveWork(..., push = TRUE)} to push to remote.")
   }
@@ -403,7 +403,7 @@ createAgentBranch <- function(taskDescription, agentName = "auto") {
 
   tryCatch({
     gert::git_branch_create(branch = branch_name, checkout = TRUE)
-    cli::cli_alert_success("✓ Ready for agent work on {.emph {branch_name}}")
+    cli::cli_alert_success("Ready for agent work on {.emph {branch_name}}")
     return(invisible(branch_name))
   }, error = function(e) {
     cli::cli_abort("Failed to create branch: {e$message}")
@@ -457,7 +457,7 @@ createPullRequest <- function(branchName, title, description = NULL, targetBranc
     cli::cli_alert_info("Description provided")
   }
 
-  cli::cli_alert_success("✓ PR metadata prepared")
+  cli::cli_alert_success("PR metadata prepared")
 
   # Return PR info
   pr_meta <- list(

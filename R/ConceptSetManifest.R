@@ -23,6 +23,35 @@ ConceptSetManifest <- R6::R6Class(
     .atlasConnection = NULL,
 
     # Initialize the SQLite database schema (creates if needed, migrates if upgrading)
+    # Open a connection to the manifest database, but only after checking the
+    # file is still there -- hence safe_connect() rather than a bare dbConnect().
+    #
+    # DBI::dbConnect(RSQLite::SQLite(), path) *creates* a zero-byte file when
+    # path does not exist, so an unguarded connection manufactures a table-less
+    # database and the query that follows fails with an opaque "no such table"
+    # (#69). The bogus file then exists, so the next loadCohortManifest() passes
+    # its own existence check and fails deeper instead.
+    #
+    # This object holds a path, not a handle, so the file can disappear beneath
+    # it mid-session -- resetCohortManifest() at "manifest" or "full" scope
+    # deletes it, and so does a git checkout or a manual delete. Every method
+    # that opens its own connection goes through here; only init_manifest()
+    # connects directly, because creating the database is its job.
+    #
+    # Existence only, deliberately: it is a pure stat, so it stays free on the
+    # per-cohort generation paths. See assert_manifest_db().
+    safe_connect = function() {
+      assert_manifest_db(
+        private$.dbPath,
+        table = "concept_set_manifest",
+        checkTable = FALSE
+      )
+
+      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+
+      return(conn)
+    },
+
     init_manifest = function(dbPath) {
       # Create directory if it doesn't exist
       dbDir <- dirname(dbPath)
@@ -33,43 +62,28 @@ ConceptSetManifest <- R6::R6Class(
       conn <- DBI::dbConnect(RSQLite::SQLite(), dbPath)
       on.exit(DBI::dbDisconnect(conn))
 
-      # Create concept set table if it doesn't exist
-      DBI::dbExecute(
-        conn,
-        "CREATE TABLE IF NOT EXISTS concept_set_manifest (
-          id INTEGER PRIMARY KEY,
-          label TEXT NOT NULL,
-          category TEXT NOT NULL,
-          tags TEXT,
-          file_path TEXT NOT NULL,
-          hash TEXT NOT NULL,
-          status TEXT DEFAULT 'active',
-          created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-          updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-          deleted_at DATETIME DEFAULT NULL
-        )"
-      )
+      manifest_create_table(conn, "concept_set_manifest")
+      manifest_migrate_schema(conn, "concept_set_manifest")
 
-      # Create unique indexes scoped to active records
-      DBI::dbExecute(
-        conn,
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_label_active
-          ON concept_set_manifest(label) WHERE status = 'active'"
+      # Create unique indexes scoped to registered records. Do for file_path
+      # and label; the statuses come from manifest_registered_statuses().
+      manifest_ensure_index(
+        conn = conn,
+        table = "concept_set_manifest",
+        indexName = "idx_label_active",
+        column = "label"
       )
-
-      DBI::dbExecute(
-        conn,
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_filepath_active
-          ON concept_set_manifest(file_path) WHERE status = 'active'"
+      manifest_ensure_index(
+        conn = conn,
+        table = "concept_set_manifest",
+        indexName = "idx_filepath_active",
+        column = "file_path"
       )
-
-      # Run schema migration to add missing columns if upgrading
-      private$migrate_schema(conn)
     },
 
     # Load active concept sets from SQLite into the in-memory manifest list
     load_manifest_from_db = function() {
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       db_records <- DBI::dbGetQuery(
@@ -80,12 +94,12 @@ ConceptSetManifest <- R6::R6Class(
       private$.manifest <- list()
 
       if (nrow(db_records) == 0) {
-        invisible(NULL)
+        return(invisible(NULL))
       }
 
       for (i in seq_len(nrow(db_records))) {
         rec <- db_records[i, ]
-        file_path <- private$resolve_file_path(rec$file_path)
+        file_path <- resolve_stored_path(stored_path = rec$file_path, project_root = private$.projectRoot)
 
         if (!file.exists(file_path)) {
           cli::cli_alert_warning("Concept set file missing, skipping: {rec$label} ({rec$file_path})")
@@ -106,13 +120,78 @@ ConceptSetManifest <- R6::R6Class(
         })
       }
 
-      invisible(NULL)
+      return(invisible(NULL))
+    },
+
+    # Every concept-set JSON on disk with no registered row behind it. Shared
+    # by syncManifest() (reports) and cleanupOrphans() (deletes), so the two
+    # can never disagree about the set. Lockstep with
+    # CohortManifest$find_orphan_files().
+    find_orphan_files = function() {
+      on_disk <- manifest_input_files(fs::path(private$.manifestDir, "json"), "json")
+
+      conn <- private$safe_connect()
+      on.exit(DBI::dbDisconnect(conn))
+
+      rows <- DBI::dbGetQuery(
+        conn,
+        "SELECT file_path FROM concept_set_manifest WHERE status = 'active'"
+      )
+
+      if (nrow(rows) == 0) {
+        return(on_disk)
+      }
+
+      registered <- vapply(
+        rows$file_path,
+        function(p) as.character(resolve_stored_path(stored_path = p, project_root = private$.projectRoot)),
+        character(1)
+      )
+
+      orphans <- on_disk[!(on_disk %in% registered)]
+      return(orphans)
+    },
+
+    # Delete files with no row, returning result rows and the paths actually
+    # removed. Lockstep with CohortManifest$remove_orphan_files().
+    remove_orphan_files = function(orphaned_files) {
+      cli::cli_rule("Removing {length(orphaned_files)} unregistered file(s) from disk")
+
+      rows <- list()
+      removed_paths <- character(0)
+
+      for (f in orphaned_files) {
+        f_rel <- fs::path_rel(f, start = private$.projectRoot)
+        deleted <- tryCatch({
+          fs::file_delete(f)
+          cli::cli_alert_success("Deleted unregistered file: {f_rel}")
+          TRUE
+        }, error = function(e) {
+          cli::cli_alert_warning("Could not delete unregistered file {f_rel}: {e$message}")
+          FALSE
+        })
+
+        if (deleted) {
+          removed_paths <- c(removed_paths, as.character(f))
+          rows[[length(rows) + 1L]] <- data.frame(
+            id = NA_integer_,
+            label = as.character(fs::path_ext_remove(fs::path_file(f_rel))),
+            action = "auto_removed_orphan",
+            stringsAsFactors = FALSE
+          )
+        }
+      }
+
+      ll <- list(rows = rows, paths = removed_paths)
+      return(ll)
     },
 
     # Find the active concept set registered with this ATLAS id (via the
     # atlasId tag). Returns a one-row data frame (id, label), or zero rows.
-    find_active_atlas_registration = function(atlasId) {
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+    # Build the atlasId lookup for this manifest in one scan. Lockstep with
+    # CohortManifest$build_atlas_index().
+    build_atlas_index = function() {
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       rows <- DBI::dbGetQuery(
@@ -121,72 +200,152 @@ ConceptSetManifest <- R6::R6Class(
          WHERE status = 'active' AND tags IS NOT NULL"
       )
 
-      for (i in seq_len(nrow(rows))) {
-        parsed <- tryCatch(jsonlite::fromJSON(rows$tags[i]), error = function(e) NULL)
-        if (!is.null(parsed$atlasId) && as.integer(parsed$atlasId) == as.integer(atlasId)) {
-          return(rows[i, c("id", "label")])
-        }
-      }
-      rows[0, c("id", "label")]
+      index <- manifest_atlas_index(rows)
+      return(index)
     },
 
-    # Return the id of the active concept set with this label, or NA if none exists
-    find_active_id_by_label = function(label) {
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
-      on.exit(DBI::dbDisconnect(conn))
+    # Find the registered row carrying this atlasId, if any.
+    #
+    # `index` is an optional prebuilt lookup from manifest_atlas_index(). A
+    # caller importing many rows builds it once and passes it to every add,
+    # which is what keeps a bulk import linear -- without it each add re-scans
+    # the table and re-parses every row's tags. An index passed in is a
+    # snapshot: it does not see rows inserted after it was built, which is why
+    # importAtlasConceptSets() rejects a load file with a duplicate atlasId.
+    find_atlas_registration_row = function(atlasId, index = NULL) {
+      if (is.null(index)) {
+        index <- private$build_atlas_index()
+      }
 
-      existing <- DBI::dbGetQuery(
-        conn,
-        "SELECT id FROM concept_set_manifest WHERE label = ? AND status = 'active'",
-        list(label)
+      found <- manifest_atlas_index_lookup(index, atlasId)
+      return(found)
+    },
+
+    # Match a value against one of the two columns this manifest keeps unique,
+    # returning the id of the registered row holding it or NA if none does.
+    #
+    # The mechanics live in find_registered_id_by(), which derives the
+    # registered statuses from the table name, so CohortManifest carries the
+    # same method with only its own table substituted.
+    find_registered_id = function(item, value, excludeId = NA_integer_) {
+      existing_id <- find_registered_id_by(
+        dbPath = private$.dbPath,
+        table = "concept_set_manifest",
+        item = item,
+        value = value,
+        excludeId = excludeId
       )
 
-      if (nrow(existing) == 0) {
-        return(NA_integer_)
+      return(existing_id)
+    },
+
+    # Resolve a single manifest entry (1-row data.frame/tibble with id) to a
+    # concept set id. Mechanics in manifest_resolve_entry_id(); CohortManifest
+    # carries the same method with only its own table substituted.
+    resolve_single_entry_id = function(entry, arg_name) {
+      id <- manifest_resolve_entry_id(
+        entry = entry,
+        arg_name = arg_name,
+        table = "concept_set_manifest"
+      )
+
+      return(id)
+    },
+
+    # Resolve multi-row manifest entries to concept set ids.
+    resolve_multi_entry_ids = function(entries, arg_name, min_len = 1L) {
+      ids <- manifest_resolve_entry_ids(
+        entries = entries,
+        arg_name = arg_name,
+        table = "concept_set_manifest",
+        min_len = min_len
+      )
+
+      return(ids)
+    },
+
+    # Abort if this label is already registered. Lockstep with
+    # CohortManifest$validate_label_unique(): both own the "label in use"
+    # message so the two classes fail the same way on the same mistake.
+    # `excludeId` is for a rename: it asks whether the label is taken by anyone
+    # *other than* the entry being renamed, which is otherwise the same check.
+    validate_label_unique = function(label, excludeId = NA_integer_) {
+      existing_id <- private$find_registered_id(
+        item = "label",
+        value = label,
+        excludeId = excludeId
+      )
+
+      if (!is.na(existing_id)) {
+        manifest_label_in_use_abort(
+          table = "concept_set_manifest",
+          label = label,
+          existing_id = existing_id
+        )
       }
-      as.integer(existing$id[1])
+
+      return(invisible(NULL))
+    },
+
+    # Abort if this file path is already registered. Lockstep with
+    # CohortManifest$validate_filepath_unique(): both own the "path in use"
+    # message so the two classes fail the same way on the same mistake.
+    #
+    # The partial unique index on file_path catches a duplicate too, but a
+    # caller then gets a raw DBI constraint error after rows have been staged,
+    # rather than a cli message naming the row that already owns the path.
+    validate_filepath_unique = function(file_path) {
+      existing_id <- private$find_registered_id(item = "file_path", value = file_path)
+      if (!is.na(existing_id)) {
+        cli::cli_abort("File path '{file_path}' is already registered to concept set {existing_id}")
+      }
+
+      return(invisible(NULL))
     },
 
     # Insert a new concept set record into SQLite and refresh the in-memory manifest
     insert_concept_set = function(label, category, tags, file_path) {
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
-      on.exit(DBI::dbDisconnect(conn))
-
-      # Auto-increment ID (never reuse IDs, even for deleted rows)
-      max_id_result <- DBI::dbGetQuery(conn, "SELECT MAX(id) as max_id FROM concept_set_manifest")
-      next_id <- if (is.na(max_id_result$max_id[1])) 1L else as.integer(max_id_result$max_id[1]) + 1L
-
       # Compute hash from file contents. Resolve the incoming path first: a
       # relative path checked/read against the wrong working directory would
       # silently produce the label sentinel or the wrong hash. Every add*()
       # method stages the JSON under inputs/conceptSets/ before reaching here,
       # so a missing file at this point is a real error.
-      resolved_file <- private$resolve_file_path(file_path)
+      resolved_file <- resolve_stored_path(stored_path = file_path, project_root = private$.projectRoot)
       if (!file.exists(resolved_file)) {
         cli::cli_abort(c(
           "Cannot register concept set {.val {label}}: file not found.",
           i = "Expected a definition file at {.path {file_path}}."
         ))
       }
-      hash <- rlang::hash(readr::read_file(resolved_file))
+      hash <- manifest_file_hash(resolved_file)
 
       # Serialize tags to JSON
-      tags_json <- if (length(tags) > 0) {
-        jsonlite::toJSON(tags, auto_unbox = TRUE)
+      if (length(tags) > 0) {
+        tags_json <- jsonlite::toJSON(tags, auto_unbox = TRUE)
       } else {
-        NA_character_
+        tags_json <- NA_character_
       }
 
       # Store the path relative to the study repository root so the manifest
       # loads correctly regardless of who registered the file or from where.
-      rel_path <- private$to_manifest_path(file_path)
+      rel_path <- manifest_path_relative(path = file_path, project_root = private$.projectRoot)
 
-      DBI::dbExecute(
-        conn,
-        "INSERT INTO concept_set_manifest (id, label, category, tags, file_path, hash, status,created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'active', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
-        list(next_id, label, category, tags_json, rel_path, hash)
-      )
+      conn <- private$safe_connect()
+      on.exit(DBI::dbDisconnect(conn))
+
+      next_id <- DBI::dbWithTransaction(conn, {
+        # Auto-increment ID (never reuse IDs, even for deleted rows)
+        max_id_result <- DBI::dbGetQuery(conn, "SELECT MAX(id) as max_id FROM concept_set_manifest")
+        id_val <- if (is.na(max_id_result$max_id[1])) 1L else as.integer(max_id_result$max_id[1]) + 1L
+
+        DBI::dbExecute(
+          conn,
+          "INSERT INTO concept_set_manifest (id, label, category, tags, file_path, hash, status,created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'active', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+          list(id_val, label, category, tags_json, rel_path, hash)
+        )
+        id_val
+      })
 
       private$load_manifest_from_db()
       return(next_id)
@@ -206,99 +365,35 @@ ConceptSetManifest <- R6::R6Class(
       )
       
       if (domain %in% names(vocab_map)) {
-        return(vocab_map[[domain]])
+        sug_vocab <- vocab_map[[domain]]
+        return(sug_vocab)
       } else {
         return(NULL)
       }
     },
 
-    # Schema migration: add status and deleted_at columns if they don't exist
-    # TODO remove in more stable version of picard
-    migrate_schema = function(conn) {
-      # Check if status column exists
-      schema_info <- DBI::dbGetQuery(conn, "PRAGMA table_info(concept_set_manifest)")
-      col_names <- schema_info$name
-      
-      if (!("status" %in% col_names)) {
-        tryCatch({
-          DBI::dbExecute(conn, "ALTER TABLE concept_set_manifest ADD COLUMN status TEXT DEFAULT 'active'")
-          cli::cli_alert_success("Schema migration: Added 'status' column")
-        }, error = function(e) {
-          cli::cli_alert_warning("Schema migration for status column failed: {e$message}")
-        })
-      }
-      
-      if (!("deleted_at" %in% col_names)) {
-        tryCatch({
-          DBI::dbExecute(conn, "ALTER TABLE concept_set_manifest ADD COLUMN deleted_at DATETIME DEFAULT NULL")
-          cli::cli_alert_success("Schema migration: Added 'deleted_at' column")
-        }, error = function(e) {
-          cli::cli_alert_warning("Schema migration for deleted_at column failed: {e$message}")
-        })
-      }
-      
-      if (!("category" %in% col_names)) {
-        tryCatch({
-          DBI::dbExecute(conn, "ALTER TABLE concept_set_manifest ADD COLUMN category TEXT NOT NULL DEFAULT 'init'")
-          cli::cli_alert_success("Schema migration: Added 'category' column")
-        }, error = function(e) {
-          cli::cli_alert_warning("Schema migration for category column failed: {e$message}")
-        })
-      }
-    },
-
-    # Express a path relative to the study repository root, the form stored in
-    # the file_path column for newly registered files.
-    to_manifest_path = function(path) {
-      manifest_path_relative(path, private$.projectRoot)
-    },
-
-    # Resolve a stored file_path to an absolute path on disk, tolerating the
-    # legacy path conventions (absolute / repo-root-relative /
-    # manifest-folder-relative). See resolve_manifest_path() in
-    # manifest_helpers.R. Path resolution never touches file contents, so it
-    # never affects a content hash.
-    resolve_file_path = function(stored_path) {
-      resolve_manifest_path(
-        stored_path = stored_path,
+    # Resolve where a concept set definition belongs, and verify no other
+    # registered row already owns that path. Mirrors
+    # CohortManifest$destination_for(); concept sets are JSON only, so there is
+    # no `kind` to choose.
+    destination_for = function(label, existingId = NA_integer_,
+                               sourcePath = NULL) {
+      destination <- manifest_resolve_destination(
+        dbPath = private$.dbPath,
+        table = "concept_set_manifest",
+        label = label,
+        dir = fs::path(private$.manifestDir, "json"),
+        ext = "json",
         project_root = private$.projectRoot,
-        manifest_dir = private$.manifestDir
+        existingId = existingId,
+        sourcePath = sourcePath
       )
-    },
 
-    # Detect missing concept set files and update status in database
-    detect_missing_conceptsets = function() {
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
-      on.exit(DBI::dbDisconnect(conn))
-      
-      # Get all active concept sets from database
-      db_records <- tryCatch({
-        DBI::dbGetQuery(
-          conn,
-          "SELECT id, label, file_path, status FROM concept_set_manifest WHERE status = 'active'"
-        )
-      }, error = function(e) {
-        return(data.frame())
-      })
-      
-      if (nrow(db_records) == 0) {
-        return(NULL)
-      }
-      
-      missing_conceptsets <- list()
-      
-      for (i in seq_len(nrow(db_records))) {
-        record <- db_records[i, ]
-        if (!file.exists(private$resolve_file_path(record$filePath))) {
-          missing_conceptsets[[length(missing_conceptsets) + 1]] <- record
-        }
-      }
-      
-      return(missing_conceptsets)
+      return(destination)
     },
 
     # Validate that execution settings have been set
-    validateExecutionSettings = function() {
+    validate_execution_settings = function() {
       if (is.null(private$.executionSettings)) {
         stop(
           "This operation requires ExecutionSettings. ",
@@ -383,7 +478,7 @@ ConceptSetManifest <- R6::R6Class(
     update_concept_set_def = function(conceptSetId, label = NULL, category = NULL, tags = NULL, silent = FALSE) {
       checkmate::assert_int(conceptSetId)
 
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       # Check that concept set exists and is active
@@ -402,15 +497,7 @@ ConceptSetManifest <- R6::R6Class(
 
       if (!is.null(label)) {
         checkmate::assert_string(label, min.chars = 1)
-        # Check label uniqueness (excluding self)
-        existing <- DBI::dbGetQuery(
-          conn,
-          "SELECT id FROM concept_set_manifest WHERE label = ? AND id != ? AND status = 'active'",
-          list(label, conceptSetId)
-        )
-        if (nrow(existing) > 0) {
-          cli::cli_abort("Label '{label}' is already in use by concept set {existing$id[1]}")
-        }
+        private$validate_label_unique(label, excludeId = conceptSetId)
         updates[["label"]] <- label
       }
 
@@ -463,6 +550,111 @@ ConceptSetManifest <- R6::R6Class(
         cli::cli_alert_success("Updated concept set {conceptSetId}")
       }
       invisible(NULL)
+    },
+
+    soft_delete_row = function(rec_id, conn) {
+      DBI::dbExecute(
+        conn,
+        "UPDATE concept_set_manifest SET status = 'deleted', deleted_at = CURRENT_TIMESTAMP WHERE id = ?",
+        list(rec_id)
+      )
+
+      private$.manifest <- purrr::keep(
+        private$.manifest,
+        ~ .x$getId() != rec_id
+      )
+
+      return(invisible(NULL))
+    },
+
+    flag_missing_concept_set = function(rec, conn) {
+      rec_id <- rec$id
+      rec_label <- rec$label
+
+      private$soft_delete_row(rec_id = rec_id, conn = conn)
+      cli::cli_alert_warning("Missing: {rec_label} (ID {rec_id}) - soft-deleted")
+
+      result_row <- data.frame(
+        id = rec_id,
+        label = rec_label,
+        action = "missing_flagged",
+        stringsAsFactors = FALSE
+      )
+      result_rows <- list(result_row)
+
+      return(result_rows)
+    },
+
+    refresh_concept_set_hash = function(rec, file_path, conn) {
+      rec_id <- rec$id
+      rec_label <- rec$label
+      result_rows <- list()
+
+      tryCatch({
+        concept_set_def <- ConceptSetDef$new(
+          label = rec_label,
+          category = rec$category,
+          tags = list(),
+          filePath = file_path
+        )
+        new_hash <- concept_set_def$getHash()
+
+        # Three outcomes, not two -- see refresh_cohort_hash() for the
+        # reasoning. A stored hash that is merely in the pre-sha256 format
+        # while still describing the file exactly is re-baselined, not
+        # reported as an edit.
+        hash_matches <- manifest_file_hash_matches(rec$hash, file_path)
+        needs_write <- !identical(new_hash, rec$hash)
+
+        if (needs_write) {
+          DBI::dbExecute(
+            conn,
+            "UPDATE concept_set_manifest SET hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            list(new_hash, rec_id)
+          )
+
+          idx <- which(purrr::map_lgl(
+            private$.manifest,
+            ~ .x$getId() == rec_id
+          ))
+
+          if (length(idx) > 0) {
+            concept_set_def$setId(as.integer(rec_id))
+
+            if (!is.na(rec$tags) && nzchar(rec$tags)) {
+              concept_set_def$tags <- jsonlite::fromJSON(
+                rec$tags,
+                simplifyVector = FALSE
+              )
+            }
+
+            private$.manifest[[idx[1]]] <- concept_set_def
+          }
+        }
+
+        action <- "unchanged"
+        if (!hash_matches) {
+          action <- "hash_updated"
+        } else if (needs_write) {
+          action <- "hash_rebaselined"
+        }
+
+        resolved_row <- data.frame(
+          id = rec_id,
+          label = rec_label,
+          action = action,
+          stringsAsFactors = FALSE
+        )
+        result_rows[[length(result_rows) + 1L]] <- resolved_row
+
+        if (identical(action, "hash_updated")) {
+          cli::cli_alert_warning("Hash updated: {rec_label} (ID {rec_id})")
+        }
+      }, error = function(e) {
+        cli::cli_alert_danger("Error checking {rec_label}: {e$message}")
+      })
+
+      return(result_rows)
     }
   ),
 
@@ -517,11 +709,25 @@ ConceptSetManifest <- R6::R6Class(
     #' concept sets that a task can depend on. Used by the study pipeline (via
     #' [shouldRerunTask()]): when it changes, tasks rerun.
     #'
-    #' This is distinct from a concept set's *definition hash*
-    #' (\code{ConceptSetDef$getHash()}), which covers only the expression JSON.
-    #' Tasks also select or group concept sets by label, category, or tag, so a
-    #' change to that metadata changes the analysis even when no definition
-    #' changed.
+    #' This is distinct from a concept set's stored hash
+    #' (\code{ConceptSetDef$getHash()}), which is the byte-exact hash of the
+    #' JSON file on disk and is what the manifest \code{hash} column holds.
+    #' The per-concept-set component folded in here is a different value: a
+    #' SHA256 over the \emph{canonicalized} expression JSON, so a cosmetic
+    #' reformat of the file does not rerun tasks even though it does register
+    #' as file drift. Tasks also select or group concept sets by label,
+    #' category, or tag, so a change to that metadata changes the analysis even
+    #' when no definition changed.
+    #'
+    #' The cohort manifest reaches the same property by a different route: its
+    #' per-cohort component is the hash of the \emph{rendered SQL}, and
+    #' rendering already discards JSON whitespace and key order, so it needs no
+    #' explicit canonicalization. The asymmetry is required rather than drift —
+    #' a concept set has no renderer, so canonicalizing the expression is the
+    #' only way to get reformat-immunity. Measured: both sides are stable under
+    #' a whitespace reformat and a key reorder. Do not "align" them by making
+    #' the concept-set side hash its raw JSON; that would reintroduce spurious
+    #' task reruns.
     #'
     #' For each concept set, ordered by id, the hash combines:
     #'   \itemize{
@@ -531,13 +737,17 @@ ConceptSetManifest <- R6::R6Class(
     #'       the sentinel \code{"<missing>"} when the file is absent from disk
     #'   }
     #'
-    #' The stored file path is excluded, so path normalization does not force
-    #' spurious reruns.
+    #' JSON-valued columns are canonicalized before hashing: whitespace is
+    #' normalized and object keys are sorted recursively, so supplying the same
+    #' tags in a different order does not move the hash, while reordering a
+    #' JSON array does -- an array's order is part of its meaning. The stored
+    #' file path is excluded, so path normalization does not force spurious
+    #' reruns.
     #'
     #' @return Character. A SHA256 hash string. An empty manifest hashes to a
     #'   stable constant.
     getManifestHash = function() {
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       rows <- DBI::dbGetQuery(
@@ -590,83 +800,99 @@ ConceptSetManifest <- R6::R6Class(
     #' @return Tibble with concept set manifest data. Tags format depends on tags_format parameter.
     tabulateManifest = function(filter = c("active", "deleted", "all"),
                                 tags_format = c("nested", "json", "wide")) {
-
       filter <- match.arg(filter)
       tags_format <- match.arg(tags_format)
 
-      where_clause <- switch(
-        filter,
-        active  = "WHERE status = 'active'",
-        deleted = "WHERE status IN ('deleted', 'purged')",
-        all     = ""
+      man <- manifest_tabulate(
+        dbPath = private$.dbPath,
+        table = "concept_set_manifest",
+        filter = filter,
+        tags_format = tags_format
       )
 
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
-      on.exit(DBI::dbDisconnect(conn))
-
-      sql <- paste(
-        "SELECT id, label, category, tags, file_path, hash, created_at, deleted_at",
-        "FROM concept_set_manifest",
-        where_clause,
-        "ORDER BY id"
-      )
-
-      man <- DBI::dbGetQuery(conn, sql) |>
-        tibble::as_tibble()
-
-      # Process tags based on format
-      if (tags_format == "json") {
-        # Keep as-is
-        return(man)
-      } else if (tags_format == "nested") {
-        # Parse JSON string to nested tibble with tag_name/tag_value columns
-        man <- man |>
-          dplyr::mutate(
-            tags = purrr::map(tags, function(tags_json) {
-              parsed_tags <- safe_parse_tags(tags_json)
-              tibble::tibble(
-                tag_name = names(parsed_tags) %||% character(0),
-                tag_value = as.character(unlist(parsed_tags) %||% character(0))
-              )
-            })
-          )
-        return(man)
-      } else if (tags_format == "wide") {
-        # Expand tags into wide format (one column per tag key)
-        man <- man |>
-          dplyr::mutate(
-            tags_list = purrr::map(tags, safe_parse_tags)
-          ) |>
-          tidyr::unnest_wider(tags_list, names_sep = "_") |>
-          dplyr::select(-tags)
-        return(man)
-      }
+      return(man)
     },
 
-    #' @description View the concept set manifest in RStudio viewer
+    #' @description View the concept set manifest in an interactive table
     #'
-    #' Opens an interactive RStudio viewer showing key concept set metadata:
-    #' id, label, category, tags, and file_path. This is a convenience function
-    #' for exploring manifest contents without console clutter.
+    #' Opens a \code{DT::datatable()} showing key concept set metadata: id,
+    #' label, category, tags, status, and file_path. A convenience for exploring
+    #' the manifest without console clutter.
     #'
     #' @param filter Character. One of "active", "deleted", or "all".
     #'   Defaults to "active".
     #' @param tags_format Character. One of "nested", "json", or "wide".
-    #'   - "nested" (default): Tags as structured nested tibble
-    #'   - "json": Tags as raw JSON string
-    #'   - "wide": Tags expanded into individual columns
-    #'
+    #'   - "nested" (default): tags flattened to readable \code{key: value}
+    #'     pairs. A browser table cannot render the nested tibble that
+    #'     \code{tabulateManifest()} returns, so the viewer flattens it.
+    #'   - "json": tags as the raw stored JSON string
+    #'   - "wide": tags expanded into one column per tag key
+    #' @param tagDelimiter Character. Separator between tag pairs when
+    #'   \code{tags_format = "nested"}. Default \code{" | "}.
     #' @return Invisibly returns the tibble displayed in the viewer.
     viewManifest = function(filter = c("active", "deleted", "all"),
-                            tags_format = c("nested", "json", "wide")) {
+                            tags_format = c("nested", "json", "wide"),
+                            tagDelimiter = " | ") {
       filter <- match.arg(filter)
       tags_format <- match.arg(tags_format)
 
-      man <- self$tabulateManifest(filter = filter, tags_format = tags_format) |>
-        dplyr::select(id, label, category, tags, file_path)
+      man <- self$tabulateManifest(filter = filter, tags_format = "json")
+      shown <- manifest_view_table(
+        man = man,
+        tags_format = tags_format,
+        tag_delimiter = tagDelimiter
+      )
 
-      utils::View(man)
-      invisible(man)
+      print(DT::datatable(shown))
+
+      return(invisible(shown))
+    },
+
+    #' @description Generate a status report for the manifest
+    #'
+    #' Prints a summary table of every registered concept set. The cohort
+    #' manifest's report also carries the source route and the dependency
+    #' graph; concept sets have neither, so this shows what there is rather
+    #' than padding out empty columns.
+    #'
+    #' @return Invisible tibble with columns: id, label, category, status.
+    statusReport = function() {
+      report <- manifest_status_report(
+        dbPath = private$.dbPath,
+        table = "concept_set_manifest"
+      )
+
+      return(invisible(report))
+    },
+
+    #' @description Print a friendly view of the ConceptSetManifest
+    #'
+    #' Displays key metadata about the manifest and its contents. There is no
+    #' stale tier to report: nothing is generated into the CDM for a concept
+    #' set, so there is nothing for it to go stale against.
+    #'
+    #' @return Invisible self.
+    print = function() {
+      manifest_print_summary(
+        dbPath = private$.dbPath,
+        table = "concept_set_manifest"
+      )
+
+      return(invisible(self))
+    },
+
+    #' Reload the in-memory manifest from the SQLite database
+    #'
+    #' @description
+    #' Re-reads all active concept set records from SQLite and rebuilds the
+    #' in-memory list of ConceptSetDef objects. Useful after changes made to the
+    #' database outside this object.
+    #'
+    #' @return Invisible self.
+    reloadFromDb = function() {
+      private$load_manifest_from_db()
+
+      return(invisible(self))
     },
 
     #' Get the manifest path
@@ -725,7 +951,12 @@ ConceptSetManifest <- R6::R6Class(
 
     #' @description Register a local CIRCE JSON file in the manifest
     #'
-    #' @param filePath Character. Absolute or relative path to a valid CIRCE JSON file.
+    #' @param filePath Character. Path to the source concept set JSON file.
+    #'   Read and **copied** into `inputs/conceptSets/json/` under a name derived
+    #'   from `label`; the copy is what the manifest registers, so a row always
+    #'   points at a file inside the study repository. The caller's original file
+    #'   is left untouched. Two labels reducing to the same filename are rejected
+    #'   rather than overwriting each other.
     #' @param label Character. Display name for the concept set.
     #' @param category Character. Category for the concept set. Defaults to `"init"`.
     #' @param tags Named list. Optional extra metadata tags. Defaults to `list()`.
@@ -746,12 +977,48 @@ ConceptSetManifest <- R6::R6Class(
         cli::cli_abort("filePath must be a .json file, got: .{ext}")
       }
 
+      # Check the label before touching disk. Without this, a duplicate label
+      # fell through to the filename-collision guard in destination_for(),
+      # which reported it as a staging problem ("both labels map to
+      # 'x.json'") and compared the label to itself. addCirceCohort() has
+      # always checked here; this is the concept-set side catching up.
+      private$validate_label_unique(label)
+
+      # Stage the caller's file into inputs/conceptSets/json/ under a
+      # label-derived name and register the copy, so a row can never point
+      # outside the study repo - otherwise syncManifest() on another machine
+      # cannot find the file and soft-deletes the row.
+      destination <- private$destination_for(label = label, sourcePath = filePath)
+      staged_path <- manifest_stage_file(destination, filePath, private$.projectRoot)
+
+      # A registration that fails after the copy would leave an unregistered
+      # file behind, which syncManifest() then reports as an orphan.
+      registered <- FALSE
+      on.exit(
+        {
+          if (!registered) {
+            manifest_unstage_file(destination)
+          }
+        },
+        add = TRUE
+      )
+
+      # Uniqueness is checked on the staged path - the form actually stored.
+      # insert_concept_set() is handed the absolute staged path rather than this
+      # relative one: it relativizes what it is given, and relativizing an
+      # already-relative path resolves it against the working directory instead
+      # of the repo root.
+      rel_path <- manifest_path_relative(path = staged_path, project_root = private$.projectRoot)
+      private$validate_filepath_unique(rel_path)
+
       cs_id <- private$insert_concept_set(
         label = label,
         category = category,
         tags = tags,
-        file_path = filePath
+        file_path = staged_path
       )
+
+      registered <- TRUE
 
       cli::cli_alert_success("Added concept set {cs_id}: {label}")
       invisible(cs_id)
@@ -773,9 +1040,18 @@ ConceptSetManifest <- R6::R6Class(
     #'   concept set in place — same ID and file path, hash refreshed,
     #'   `category`/`tags`/atlasId replaced. An unchanged definition leaves the
     #'   file untouched. Default: TRUE (fail-safe).
+    #' @param atlasIndex Named list or NULL. An optional prebuilt atlasId lookup
+    #'   from `manifest_atlas_index()`, used instead of scanning the manifest.
+    #'   `importAtlasConceptSets()` builds one once and passes it to every row,
+    #'   which is what keeps a bulk import linear rather than quadratic. An
+    #'   index is a snapshot taken before the first insert, so a caller reusing
+    #'   one across several adds must ensure the atlasIds are distinct — which
+    #'   is why `importAtlasConceptSets()` rejects a duplicate atlasId in the
+    #'   load file. Leave `NULL` (default) for a standalone call.
     #'
     #' @return Invisible integer. The assigned concept set ID.
-    addAtlasConceptSet = function(atlasId, label, category = "init", tags = list(), atlasConnection = NULL, stopIfExists = TRUE) {
+    addAtlasConceptSet = function(atlasId, label, category = "init", tags = list(), atlasConnection = NULL, stopIfExists = TRUE,
+                                  atlasIndex = NULL) {
       if (is.null(atlasConnection)) {
         atlasConnection <- private$.atlasConnection
       }
@@ -799,16 +1075,41 @@ ConceptSetManifest <- R6::R6Class(
       # Ensure atlasId is always stored in tags for idempotent import matching
       tags$atlasId <- as.integer(atlasId)
 
-      existing_id <- private$find_active_id_by_label(label)
+      # The label is the manifest's identity, so it is the primary lookup.
+      existing_id <- private$find_registered_id(item = "label", value = label)
+
+      # Rename: the label moved, but this ATLAS concept set is already
+      # registered. Only consulted on the ATLAS route and only once the caller
+      # has asked for an in-place update, so atlasId stays what it is
+      # everywhere else — an API locator, not an identity. Without this a
+      # relabelled row reached the duplicate guard below and aborted, telling
+      # the caller to re-run under the *old* label (#121).
+      renamed_from <- NA_character_
+      if (is.na(existing_id) && !stopIfExists) {
+        prior <- private$find_atlas_registration_row(atlasId, index = atlasIndex)
+        if (nrow(prior) > 0) {
+          existing_id <- as.integer(prior$id[1])
+          renamed_from <- as.character(prior$label[1])
+        }
+      }
+
       if (!is.na(existing_id)) {
         if (stopIfExists) {
-          cli::cli_abort("Label '{label}' is already in use by concept set {existing_id}")
+          manifest_label_in_use_abort(
+            table = "concept_set_manifest",
+            label = label,
+            existing_id = existing_id
+          )
         }
 
         # Upsert path: refresh the registered concept set from ATLAS in place
-        cli::cli_alert_info("Concept set {.val {label}} already exists (ID {existing_id}) — updating from ATLAS in place")
+        if (is.na(renamed_from)) {
+          cli::cli_alert_info("Concept set {.val {label}} already exists (ID {existing_id}) - updating from ATLAS in place")
+        } else {
+          cli::cli_alert_info("ATLAS concept set {atlasId} is registered as {.val {renamed_from}} (ID {existing_id}) - relabelling to {.val {label}} and updating from ATLAS in place")
+        }
 
-        conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+        conn <- private$safe_connect()
         on.exit(DBI::dbDisconnect(conn))
 
         existing <- DBI::dbGetQuery(
@@ -825,13 +1126,13 @@ ConceptSetManifest <- R6::R6Class(
         if (is.null(registered_atlas_id)) {
           cli::cli_abort(c(
             "Concept set {.val {label}} (ID {existing_id}) was not registered from ATLAS (no atlasId tag).",
-            i = "addAtlasConceptSet() only updates concept sets it registered — check the label, or update it via its original route."
+            i = "addAtlasConceptSet() only updates concept sets it registered - check the label, or update it via its original route."
           ))
         }
         if (as.integer(registered_atlas_id) != as.integer(atlasId)) {
           cli::cli_abort(c(
             "Concept set {.val {label}} (ID {existing_id}) is registered as ATLAS id {registered_atlas_id}, but atlasId {atlasId} was passed.",
-            i = "This looks like an accidental label collision — nothing was changed.",
+            i = "This looks like an accidental label collision - nothing was changed.",
             i = "To intentionally repoint the concept set to a different ATLAS id, first update its atlasId tag with {.code updateConceptSetTags()}."
           ))
         }
@@ -841,28 +1142,37 @@ ConceptSetManifest <- R6::R6Class(
           error = function(e) cli::cli_abort("Failed to fetch concept set {atlasId} from ATLAS: {e$message}")
         )
 
-        # Refresh metadata regardless of content change
-        new_tags_json <- if (length(tags) > 0) jsonlite::toJSON(tags, auto_unbox = TRUE) else NA_character_
+        # Refresh metadata regardless of content change. The label is passed
+        # too so a rename lands; update_concept_set_def() excludes self from its
+        # uniqueness check, so re-passing an unchanged label is a no-op.
+        if (length(tags) > 0) {
+          new_tags_json <- jsonlite::toJSON(tags, auto_unbox = TRUE)
+        } else {
+          new_tags_json <- NA_character_
+        }
         metadata_changed <- !identical(as.character(category), as.character(existing$category[1])) ||
-          !identical(as.character(new_tags_json), as.character(existing$tags[1]))
-        private$update_concept_set_def(conceptSetId = existing_id, category = category, tags = tags, silent = TRUE)
+          !identical(as.character(new_tags_json), as.character(existing$tags[1])) ||
+          !is.na(renamed_from)
+        private$update_concept_set_def(
+          conceptSetId = existing_id, label = label, category = category, tags = tags, silent = TRUE
+        )
 
         # Write to a temp file first so a failed write cannot clobber the
         # registered JSON, and unchanged definitions leave the file untouched.
         # Resolve the stored path so the copy lands next to the registered file
         # regardless of the caller's working directory.
-        file_path <- private$resolve_file_path(existing$file_path[1])
+        file_path <- resolve_stored_path(stored_path = existing$file_path[1], project_root = private$.projectRoot)
         tmp_json <- tempfile(fileext = ".json")
         readr::write_lines(cs_def$expression[1], tmp_json)
-        new_hash <- rlang::hash(readr::read_file(tmp_json))
-        definition_changed <- !identical(new_hash, existing$hash[1])
+        new_hash <- manifest_file_hash(tmp_json)
+        definition_changed <- !manifest_file_hash_matches(existing$hash[1], tmp_json)
 
         if (!definition_changed) {
           unlink(tmp_json)
           if (metadata_changed) {
-            cli::cli_alert_info("Concept set {existing_id}: {label} — definition unchanged, metadata updated")
+            cli::cli_alert_info("Concept set {existing_id}: {label} - definition unchanged, metadata updated")
           } else {
-            cli::cli_alert_info("Concept set {existing_id}: {label} — definition and metadata unchanged")
+            cli::cli_alert_info("Concept set {existing_id}: {label} - definition and metadata unchanged")
           }
           return(invisible(existing_id))
         }
@@ -882,20 +1192,22 @@ ConceptSetManifest <- R6::R6Class(
         private$load_manifest_from_db()
 
         if (metadata_changed) {
-          cli::cli_alert_success("Updated ATLAS concept set {existing_id}: {label} — definition and metadata updated")
+          cli::cli_alert_success("Updated ATLAS concept set {existing_id}: {label} - definition and metadata updated")
         } else {
-          cli::cli_alert_success("Updated ATLAS concept set {existing_id}: {label} — definition updated, metadata unchanged")
+          cli::cli_alert_success("Updated ATLAS concept set {existing_id}: {label} - definition updated, metadata unchanged")
         }
         return(invisible(existing_id))
       }
 
       # Guard: the same ATLAS concept set must not be imported twice under
-      # different labels
-      dup <- private$find_active_atlas_registration(atlasId)
+      # different labels. Only reachable with stopIfExists = TRUE — the rename
+      # path above handles the relabel case.
+      dup <- private$find_atlas_registration_row(atlasId, index = atlasIndex)
       if (nrow(dup) > 0) {
         cli::cli_abort(c(
           "ATLAS concept set {atlasId} is already registered as concept set {dup$id[1]} ({dup$label[1]}).",
-          i = "To update it, call addAtlasConceptSet() with that label and {.code stopIfExists = FALSE}, or run {.code updateAtlasConceptSets()}."
+          i = "To update it in place, re-run with {.code stopIfExists = FALSE}; that also relabels it to {.val {label}} if the label has changed.",
+          i = "{.code updateAtlasConceptSets()} refreshes definitions but never changes a label."
         ))
       }
 
@@ -914,7 +1226,14 @@ ConceptSetManifest <- R6::R6Class(
         dir.create(json_dir, recursive = TRUE)
       }
 
-      cs_name <- ifelse(!is.null(cs_def$saveName[1]) && cs_def$saveName[1] != "", cs_def$saveName[1], label)
+      # ATLAS supplies saveName (already snake_case, and carrying the ATLAS id
+      # which is part of the import identity) - it keeps winning. The fallback
+      # used the raw label, so a label containing "/" would try to write into a
+      # subdirectory; route it through the shared filename helper instead.
+      cs_name <- manifest_label_to_filename(label)
+      if (!is.null(cs_def$saveName[1]) && cs_def$saveName[1] != "") {
+        cs_name <- cs_def$saveName[1]
+      }
       json_path <- fs::path(json_dir, paste0(cs_name, ".json"))
       readr::write_lines(expression_json, json_path) # make line ending always \\n
 
@@ -963,13 +1282,17 @@ ConceptSetManifest <- R6::R6Class(
       checkmate::assert_list(tags, names = "named")
       checkmate::assert_flag(stopIfExists)
 
-      existing_id <- private$find_active_id_by_label(label)
+      existing_id <- private$find_registered_id(item = "label", value = label)
       if (!is.na(existing_id)) {
         if (stopIfExists) {
-          cli::cli_abort("Label '{label}' is already in use by concept set {existing_id}")
+          manifest_label_in_use_abort(
+            table = "concept_set_manifest",
+            label = label,
+            existing_id = existing_id
+          )
         }
 
-        conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+        conn <- private$safe_connect()
         before <- DBI::dbGetQuery(
           conn,
           "SELECT category, tags FROM concept_set_manifest WHERE id = ?",
@@ -978,19 +1301,23 @@ ConceptSetManifest <- R6::R6Class(
         DBI::dbDisconnect(conn)
 
         # Upsert path: update the existing concept set in place
-        cli::cli_alert_info("Concept set {.val {label}} already exists (ID {existing_id}) — updating in place")
+        cli::cli_alert_info("Concept set {.val {label}} already exists (ID {existing_id}) - updating in place")
         # updateCaprConceptSet() reports whether the JSON definition itself changed
         self$updateCaprConceptSet(caprConceptSet, label = label)
 
         # Replace metadata wholesale (matching addAtlasConceptSet): tags not
         # re-supplied here are dropped
-        new_tags_json <- if (length(tags) > 0) jsonlite::toJSON(tags, auto_unbox = TRUE) else NA_character_
+        if (length(tags) > 0) {
+          new_tags_json <- jsonlite::toJSON(tags, auto_unbox = TRUE)
+        } else {
+          new_tags_json <- NA_character_
+        }
         metadata_changed <- !identical(as.character(category), as.character(before$category[1])) ||
           !identical(as.character(new_tags_json), as.character(before$tags[1]))
         private$update_concept_set_def(conceptSetId = existing_id, category = category, tags = tags, silent = TRUE)
 
         if (metadata_changed) {
-          cli::cli_alert_info("Concept set {existing_id}: {label} — metadata updated (category/tags)")
+          cli::cli_alert_info("Concept set {existing_id}: {label} - metadata updated (category/tags)")
         }
         return(invisible(existing_id))
       }
@@ -1046,7 +1373,7 @@ ConceptSetManifest <- R6::R6Class(
 
       checkmate::assert_string(label, min.chars = 1)
 
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       existing <- DBI::dbGetQuery(
@@ -1069,7 +1396,7 @@ ConceptSetManifest <- R6::R6Class(
       if (!is.null(registered_tags$atlasId)) {
         cli::cli_abort(c(
           "Concept set {.val {label}} (ID {existing$id[1]}) is registered from ATLAS (atlasId {registered_tags$atlasId}).",
-          "i" = "This looks like an accidental label collision — nothing was changed.",
+          "i" = "This looks like an accidental label collision - nothing was changed.",
           "i" = "Update it with {.code addAtlasConceptSet(stopIfExists = FALSE)} or {.code updateAtlasConceptSets()} instead."
         ))
       }
@@ -1077,15 +1404,15 @@ ConceptSetManifest <- R6::R6Class(
       cs_id <- as.integer(existing$id[1])
       # Resolve the stored path so the copy lands next to the registered file
       # regardless of the caller's working directory.
-      file_path <- private$resolve_file_path(existing$file_path[1])
+      file_path <- resolve_stored_path(stored_path = existing$file_path[1], project_root = private$.projectRoot)
 
       # Export to a temp file first so a failed write cannot clobber the
       # registered JSON, and unchanged definitions leave the file untouched
       tmp_json <- tempfile(fileext = ".json")
       Capr::writeConceptSet(caprConceptSet, tmp_json)
-      new_hash <- rlang::hash(readr::read_file(tmp_json))
+      new_hash <- manifest_file_hash(tmp_json)
 
-      if (identical(new_hash, existing$hash[1])) {
+      if (manifest_file_hash_matches(existing$hash[1], tmp_json)) {
         unlink(tmp_json)
         cli::cli_alert_info("Concept set {cs_id}: {label} is unchanged")
         return(invisible(cs_id))
@@ -1138,6 +1465,11 @@ ConceptSetManifest <- R6::R6Class(
     importAtlasConceptSets = function(conceptSetsLoad,
                                       atlasConnection = NULL,
                                       stopIfExists = TRUE) {
+      # Validate the load table before requiring a connection: a malformed
+      # load file is the caller's problem either way, and reporting it only
+      # after an ATLAS connection is configured hides it behind unrelated setup.
+      assert_no_retired_load_columns(conceptSetsLoad, "conceptSetsLoad")
+
       if (is.null(atlasConnection)) {
         atlasConnection <- private$.atlasConnection
       }
@@ -1160,9 +1492,20 @@ ConceptSetManifest <- R6::R6Class(
         cli::cli_abort("conceptSetsLoad missing required columns: {paste(missing_cols, collapse = ', ')}")
       }
 
+      # A load file naming the same ATLAS concept set, or the same label, twice
+      # is a user error -- and it has to be refused before the loop, because
+      # the atlasId lookup below is built once and would not see a row
+      # inserted earlier in the same import.
+      assert_no_duplicate_atlas_load_rows(conceptSetsLoad, what = "concept set")
+
       # Determine which concept sets are new and which already exist
       cm_atlas_subset <- self$queryConceptSetsByTagName(tagName = "atlasId", tags_format = "json")
       concept_set_load_2 <- check_which_atlas_exist(cm_atlas_subset, conceptSetsLoad)
+
+      # One scan, parsed once, reused by every add below -- see
+      # CohortManifest$importAtlasCohorts() for the quadratic behaviour this
+      # replaces.
+      atlas_index <- private$build_atlas_index()
 
       # Header
       cli::cli_rule("ATLAS Concept Set Import")
@@ -1195,7 +1538,7 @@ ConceptSetManifest <- R6::R6Class(
 
       # Fail fast on label collisions too, before any row is imported
       colliding <- new_concept_sets$label[
-        vapply(new_concept_sets$label, function(l) !is.na(private$find_active_id_by_label(l)), logical(1))
+        vapply(new_concept_sets$label, function(l) !is.na(private$find_registered_id(item = "label", value = l)), logical(1))
       ]
       if (length(colliding) > 0) {
         cli::cli_abort(c(
@@ -1217,7 +1560,8 @@ ConceptSetManifest <- R6::R6Class(
             label = row$label,
             category = ifelse(is.na(row$category), "None", row$category),
             tags = additional_tags,
-            atlasConnection = atlasConnection
+            atlasConnection = atlasConnection,
+            atlasIndex = atlas_index
           )
           assigned_ids[[row_index]] <- concept_set_id
         }
@@ -1237,7 +1581,8 @@ ConceptSetManifest <- R6::R6Class(
             category = ifelse(is.na(row$category), "None", row$category),
             tags = additional_tags,
             atlasConnection = atlasConnection,
-            stopIfExists = FALSE
+            stopIfExists = FALSE,
+            atlasIndex = atlas_index
           )
           assigned_ids[[row_index]] <- concept_set_id
         }
@@ -1469,7 +1814,7 @@ ConceptSetManifest <- R6::R6Class(
         dplyr::select(-dplyr::all_of("tags_list"))
 
       if (nrow(tcm) == 0) {
-        cli::cli_alert_warning("No concept sets missing tag '{tagName}' — all have it.")
+        cli::cli_alert_warning("No concept sets missing tag '{tagName}' - all have it.")
         return(NULL)
       }
 
@@ -1711,7 +2056,7 @@ ConceptSetManifest <- R6::R6Class(
     #'
     #' @return A tibble with columns: id, label, status (active/missing/deleted), deleted_at, file_exists
     validateManifest = function() {
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
       
       # Get all concept sets from database (including deleted ones)
@@ -1731,7 +2076,10 @@ ConceptSetManifest <- R6::R6Class(
       }
       
       # Add file_exists column (resolve stored paths before checking disk)
-      db_records$file_exists <- sapply(db_records$file_path, function(p) file.exists(private$resolve_file_path(p)))
+      db_records$file_exists <- sapply(
+        db_records$file_path,
+        function(p) file.exists(resolve_stored_path(stored_path = p, project_root = private$.projectRoot))
+      )
       
       # Convert to tibble and select columns
       result <- tibble::tibble(
@@ -1779,12 +2127,13 @@ ConceptSetManifest <- R6::R6Class(
     #' @param confirm Logical. If FALSE (default), prompts for interactive confirmation.
     #'   Pass TRUE to skip the prompt (suitable for scripts).
     #'
-    #' @return Invisibly returns TRUE if successful, FALSE otherwise.
+    #' @return Invisibly, the integer id marked deleted; an empty integer vector
+    #'   when nothing was deleted (unknown id, cancelled prompt, failed update).
     deleteConceptSet = function(id, confirm = FALSE) {
       checkmate::assert_int(id)
       checkmate::assert_flag(confirm)
       
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       # Retrieve cohort record
@@ -1796,13 +2145,17 @@ ConceptSetManifest <- R6::R6Class(
 
       if (nrow(cs_row) == 0) {
         cli::cli_alert_danger("Concept Set {id} not found in manifest")
-        invisible(NULL)
+        return(invisible(integer(0)))
       }
-      
+
       label     <- cs_row$label[1]
       file_path <- cs_row$file_path[1]
       has_path  <- !is.na(file_path) && nchar(trimws(file_path)) > 0
-      resolved_path <- if (has_path) private$resolve_file_path(file_path) else NA_character_
+      if (has_path) {
+        resolved_path <- resolve_stored_path(stored_path = file_path, project_root = private$.projectRoot)
+      } else {
+        resolved_path <- NA_character_
+      }
 
 
       # Request confirmation if not already confirmed
@@ -1813,17 +2166,52 @@ ConceptSetManifest <- R6::R6Class(
         response <- readline("Type 'yes' to confirm: ")
         if (!grepl("^yes$", trimws(tolower(response)))) {
           cli::cli_alert_info("Cancelled.")
-          return(invisible(NULL))
+          return(invisible(integer(0)))
         }
       }
 
-      # Delete file from disk if it exists and path is not empty
-      file_deleted <- FALSE
-      if (has_path && file.exists(resolved_path)) {
+      # Mark as deleted in SQLite (soft delete with audit trail) BEFORE touching
+      # the file. The two failure modes are not equally bad: a file with no row is
+      # inert (M11) -- never hashed, generated or exported -- while a row still
+      # 'active' whose file is gone claims an input that is not there, and breaks
+      # on the next load. The original order deleted the file first, so a failed
+      # UPDATE left exactly the broken state (#177).
+      rows_updated <- tryCatch(
+        {
+          DBI::dbExecute(
+            conn,
+            "UPDATE concept_set_manifest SET status = 'deleted', deleted_at = CURRENT_TIMESTAMP WHERE id = ?",
+            list(id)
+          )
+        },
+        error = function(e) {
+          cli::cli_alert_danger("Failed to mark concept set {id} as deleted: {e$message}")
+          # The handler's value is read by the check below. The #177 defect was a
+          # `return()` in a handler nothing consumed, so execution fell through to
+          # the success message.
+          return(0L)
+        }
+      )
+
+      if (rows_updated < 1) {
+        cli::cli_alert_danger(
+          "Concept set {id} ({label}) was not marked as deleted; its file has been left on disk."
+        )
+        return(invisible(integer(0)))
+      }
+
+      # The row has left the registered set, so the object must stop reporting it.
+      # Without this the memory-backed readers (nConceptSets(), getManifest(),
+      # getConceptSetById()) keep returning a def whose file is about to vanish.
+      private$load_manifest_from_db()
+
+      # Delete file from disk if it exists and path is not empty. fs::file_delete()
+      # rather than unlink(): unlink() signals failure with a return code and
+      # raises nothing, so the tryCatch below could never fire.
+      if (has_path && fs::file_exists(resolved_path)) {
         tryCatch({
-          unlink(resolved_path)
+          fs::file_delete(resolved_path)
           cli::cli_alert_success("Deleted file: {file_path}")
-          file_deleted <- TRUE
         }, error = function(e) {
           cli::cli_alert_warning("Could not delete file {file_path}: {e$message}")
         })
@@ -1833,22 +2221,9 @@ ConceptSetManifest <- R6::R6Class(
         cli::cli_alert_info("No file to delete for concept set {id} (no file path recorded)")
       }
 
-      # Mark as deleted in SQLite (soft delete with audit trail)
-      tryCatch({
-        DBI::dbExecute(
-          conn,
-          "UPDATE concept_set_manifest SET status = 'deleted', deleted_at = CURRENT_TIMESTAMP WHERE id = ?",
-          list(id)
-        )
-      }, error = function(e) {
-        cli::cli_alert_danger("Failed to mark concept set as deleted: {e$message}")
-        return(invisible(NULL))
-      })
-
-      # Remove from in-memory manifest TODO
       cli::cli_alert_success("Marked concept set {id}: {label} as deleted (file removed from disk)")
-      invisible(NULL)
-      
+
+      return(invisible(as.integer(id)))
     },
 
     # ========== COMBINE CONCEPT SETS METHOD ==========
@@ -1872,6 +2247,12 @@ ConceptSetManifest <- R6::R6Class(
     #'   upsert path — it keeps its ID and file path, and `combinedCategory`/
     #'   `combinedTags` replace the registered metadata. Default: TRUE (fail-safe).
     #'
+    #' @param conceptSetEntries Data frame. Manifest entry rows (from a query
+    #'   method or `tabulateManifest()`) whose `id` column names the concept
+    #'   sets to combine. The preferred route: the rows carry their labels, so
+    #'   the log says what was combined rather than which ids. Provide this or
+    #'   `conceptSetIds`, not both.
+    #'
     #' @return Invisible integer. The ID of the newly created (or updated) combined concept set.
     #'
     #' @details
@@ -1893,11 +2274,12 @@ ConceptSetManifest <- R6::R6Class(
     #' - Capr package must be installed
     #' - All source concept sets must be active and have valid JSON files
     #'
-    combineConceptSets = function(conceptSetIds, 
+    combineConceptSets = function(conceptSetIds = NULL,
                                   combinedLabel,
                                   combinedCategory = "combined",
                                   combinedTags = list(),
-                                  stopIfExists = TRUE) {
+                                  stopIfExists = TRUE,
+                                  conceptSetEntries = NULL) {
       if (!requireNamespace("Capr", quietly = TRUE)) {
         cli::cli_abort(c(
           "Package {.pkg Capr} is required for combineConceptSets().",
@@ -1905,6 +2287,35 @@ ConceptSetManifest <- R6::R6Class(
         ))
       }
       
+      # Input route policy, matching the cohort builders:
+      # - Preferred: `conceptSetEntries`, rows from a query method, which carry
+      #   the labels so the log can name what was combined.
+      # - Backward compatible: raw `conceptSetIds`.
+      use_id_route <- !is.null(conceptSetIds)
+      use_entry_route <- !is.null(conceptSetEntries)
+
+      if (use_id_route && use_entry_route) {
+        cli::cli_abort("Provide either {.arg conceptSetIds} or {.arg conceptSetEntries}, not both.")
+      }
+
+      if (!use_id_route && !use_entry_route) {
+        cli::cli_abort("Provide one of {.arg conceptSetIds} or {.arg conceptSetEntries}.")
+      }
+
+      if (use_entry_route) {
+        conceptSetIds <- private$resolve_multi_entry_ids(
+          entries = conceptSetEntries,
+          arg_name = "conceptSetEntries",
+          min_len = 2L
+        )
+      } else if (!isTRUE(getOption("picard.suppressIdRouteWarning", FALSE))) {
+        cli::cli_warn(c(
+          "Using {.arg conceptSetIds} is supported for backward compatibility.",
+          i = "Prefer {.arg conceptSetEntries} from manifest query results.",
+          i = "Set {.code options(picard.suppressIdRouteWarning = TRUE)} to suppress this warning in automation."
+        ))
+      }
+
       # Validation
       checkmate::assert_integerish(conceptSetIds, min.len = 2)
       conceptSetIds <- as.integer(conceptSetIds)
@@ -2034,12 +2445,13 @@ ConceptSetManifest <- R6::R6Class(
       checkmate::assert_string(tagName, min.chars = 1)
 
       # Get current tags
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       current_tags_json <- DBI::dbGetQuery(
         conn,
-        paste0("SELECT tags FROM concept_set_manifest WHERE id = ", conceptSetId, " AND status = 'active'")
+        "SELECT tags FROM concept_set_manifest WHERE id = ? AND status = 'active'",
+        list(as.integer(conceptSetId))
       )
 
       if (nrow(current_tags_json) == 0) {
@@ -2052,7 +2464,7 @@ ConceptSetManifest <- R6::R6Class(
       # Check if tag exists
       if (!tagName %in% names(current_tags)) {
         cli::cli_alert_warning("Tag '{tagName}' not found in concept set {conceptSetId}")
-        invisible(NULL)
+        return(invisible(NULL))
       }
 
       # Remove tag
@@ -2078,12 +2490,13 @@ ConceptSetManifest <- R6::R6Class(
       checkmate::assert_string(newValue, min.chars = 1)
 
       # Get current tags
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       current_tags_json <- DBI::dbGetQuery(
         conn,
-        paste0("SELECT tags FROM concept_set_manifest WHERE id = ", conceptSetId, " AND status = 'active'")
+        "SELECT tags FROM concept_set_manifest WHERE id = ? AND status = 'active'",
+        list(as.integer(conceptSetId))
       )
 
       if (nrow(current_tags_json) == 0) {
@@ -2107,7 +2520,7 @@ ConceptSetManifest <- R6::R6Class(
       # Update using existing method
       self$updateConceptSetTags(conceptSetId = conceptSetId, newTags = current_tags)
 
-      cli::cli_alert_success("Modified tag '{tagName}' in concept set {conceptSetId}: {old_value} → {newValue}")
+      cli::cli_alert_success("Modified tag '{tagName}' in concept set {conceptSetId}: {old_value} -> {newValue}")
       invisible(NULL)
     },
 
@@ -2124,12 +2537,13 @@ ConceptSetManifest <- R6::R6Class(
       checkmate::assert_string(tagValue, min.chars = 1)
 
       # Get current tags
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       current_tags_json <- DBI::dbGetQuery(
         conn,
-        paste0("SELECT tags FROM concept_set_manifest WHERE id = ", conceptSetId, " AND status = 'active'")
+        "SELECT tags FROM concept_set_manifest WHERE id = ? AND status = 'active'",
+        list(as.integer(conceptSetId))
       )
 
       if (nrow(current_tags_json) == 0) {
@@ -2157,12 +2571,13 @@ ConceptSetManifest <- R6::R6Class(
     getConceptSetTags = function(conceptSetId) {
       checkmate::assert_int(conceptSetId, lower = 1)
 
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       current_tags_json <- DBI::dbGetQuery(
         conn,
-        paste0("SELECT tags FROM concept_set_manifest WHERE id = ", conceptSetId, " AND status = 'active'")
+        "SELECT tags FROM concept_set_manifest WHERE id = ? AND status = 'active'",
+        list(as.integer(conceptSetId))
       )
 
       if (nrow(current_tags_json) == 0) {
@@ -2184,12 +2599,13 @@ ConceptSetManifest <- R6::R6Class(
       checkmate::assert_list(newTags, names = "named")
 
       # Get current tags
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       current_tags_json <- DBI::dbGetQuery(
         conn,
-        paste0("SELECT tags FROM concept_set_manifest WHERE id = ", conceptSetId, " AND status = 'active'")
+        "SELECT tags FROM concept_set_manifest WHERE id = ? AND status = 'active'",
+        list(as.integer(conceptSetId))
       )
 
       if (nrow(current_tags_json) == 0) {
@@ -2279,7 +2695,7 @@ ConceptSetManifest <- R6::R6Class(
       conceptSetIds <- as.integer(conceptSetIds)
       result <- list()
 
-      cli::cli_rule("Renaming tag '{oldTagName}' → '{newTagName}'")
+      cli::cli_rule("Renaming tag '{oldTagName}' -> '{newTagName}'")
 
       for (csid in conceptSetIds) {
         tags <- self$getConceptSetTags(csid)
@@ -2295,7 +2711,7 @@ ConceptSetManifest <- R6::R6Class(
           self$updateConceptSetTags(conceptSetId = csid, newTags = tags)
 
           result[[length(result) + 1]] <- list(id = csid, old_value = old_value)
-          cli::cli_alert_success("Concept set {csid}: renamed {oldTagName} → {newTagName}")
+          cli::cli_alert_success("Concept set {csid}: renamed {oldTagName} -> {newTagName}")
         }
       }
 
@@ -2309,7 +2725,7 @@ ConceptSetManifest <- R6::R6Class(
         result_tbl <- tibble::tibble()
       }
 
-      cli::cli_rule("Done — renamed tag in {length(result)} concept set(s)")
+      cli::cli_rule("Done - renamed tag in {length(result)} concept set(s)")
       invisible(result_tbl)
     },
 
@@ -2334,7 +2750,7 @@ ConceptSetManifest <- R6::R6Class(
 
       result <- list()
 
-      cli::cli_rule("Bulk modifying tag '{tagName}': '{oldValue}' → '{newValue}'")
+      cli::cli_rule("Bulk modifying tag '{tagName}': '{oldValue}' -> '{newValue}'")
 
       for (i in seq_len(nrow(cs_entries))) {
         csid <- cs_entries$id[i]
@@ -2361,7 +2777,7 @@ ConceptSetManifest <- R6::R6Class(
         result_tbl <- tibble::tibble()
       }
 
-      cli::cli_rule("Done — modified tag in {length(result)} concept set(s)")
+      cli::cli_rule("Done - modified tag in {length(result)} concept set(s)")
       invisible(result_tbl)
     },
 
@@ -2458,9 +2874,16 @@ ConceptSetManifest <- R6::R6Class(
           next
         }
 
-        expression_json <- c(cs_def$expression[1], "\n") |> paste(collapse = "") # make sure matches file read
-        remote_hash <- rlang::hash(expression_json)
-        has_changed <- !identical(remote_hash, current_hash)
+        # Hash what the write would actually produce, by performing it against
+        # a temp file, rather than simulating it by hand. The previous form
+        # appended "\n" to mimic readr::write_lines() -- correct only while
+        # that call keeps behaving exactly that way, and silently inverting the
+        # comparison if it ever stops.
+        tmp_json <- tempfile(fileext = ".json")
+        readr::write_lines(cs_def$expression[1], tmp_json)
+        remote_hash <- manifest_file_hash(tmp_json)
+        has_changed <- !manifest_file_hash_matches(current_hash, tmp_json)
+        unlink(tmp_json)
 
         if (has_changed) {
           cli::cli_alert_warning("{row_label} (ID {existing_id}): CHANGED")
@@ -2544,8 +2967,8 @@ ConceptSetManifest <- R6::R6Class(
       }
 
       # Get SQLite connection
-      dbPath <- private$.dbPath
-      sqlite_conn <- DBI::dbConnect(RSQLite::SQLite(), dbPath)
+            dbPath <- private$.dbPath
+      sqlite_conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(sqlite_conn))
 
       # Header
@@ -2583,17 +3006,19 @@ ConceptSetManifest <- R6::R6Class(
         }
 
         expression_json <- cs_def$expression[1]
-        expression_json_file <- c(expression_json, "\n") |> paste(collapse = "")
-        new_hash <- rlang::hash(expression_json_file)
 
         # Overwrite the registered JSON in place. Resolve the stored path so the
         # write lands on the registered file regardless of the caller's working
         # directory or which path convention the row uses.
-        json_path <- private$resolve_file_path(existing_path)
+        json_path <- resolve_stored_path(stored_path = existing_path, project_root = private$.projectRoot)
         if (!dir.exists(dirname(json_path))) {
           dir.create(dirname(json_path), recursive = TRUE)
         }
         readr::write_lines(expression_json, json_path)
+
+        # Hash the file that was just written, not a hand-built guess at its
+        # contents -- see updateAtlasCohorts() for the reasoning.
+        new_hash <- manifest_file_hash(json_path)
 
         # Update SQLite manifest
         DBI::dbExecute(
@@ -2610,6 +3035,49 @@ ConceptSetManifest <- R6::R6Class(
 
       cli::cli_alert_success("All {nrow(check_atlas_changes)} concept set(s) updated successfully")
       invisible(check_atlas_changes)
+    },
+
+    #' @description Delete concept-set files that have no manifest row
+    #'
+    #' @details
+    #' The mirror of \code{cleanupMissing()}: that repairs rows with no file,
+    #' this removes files with no row. \code{syncManifest()} reports them but
+    #' does not delete them -- a file with no row is inert, so the invariant
+    #' does not need enforcing by destruction. Only the top level of
+    #' \code{json/} is considered; anything nested is support material.
+    #'
+    #' @param confirm Logical. If FALSE (default), list the files and ask for
+    #'   confirmation. Pass TRUE to skip the prompt in automation.
+    #'
+    #' @return Invisible character vector of the paths removed.
+    cleanupOrphans = function(confirm = FALSE) {
+      checkmate::assert_flag(confirm)
+
+      orphaned_files <- private$find_orphan_files()
+
+      if (length(orphaned_files) == 0) {
+        cli::cli_alert_success("No unregistered files to clean up")
+        return(invisible(character(0)))
+      }
+
+      if (!confirm) {
+        cli::cli_alert_warning(
+          "This will permanently delete {length(orphaned_files)} unregistered file(s):"
+        )
+        for (f in orphaned_files) {
+          cli::cli_bullets(c("!" = "{fs::path_rel(f, start = private$.projectRoot)}"))
+        }
+        response <- readline("Type 'yes' to confirm: ")
+        if (!grepl("^yes$", trimws(tolower(response)))) {
+          cli::cli_alert_info("Cancelled -- nothing was deleted")
+          return(invisible(character(0)))
+        }
+      }
+
+      removal <- private$remove_orphan_files(orphaned_files)
+
+      cli::cli_alert_success("Removed {length(removal$paths)} unregistered file(s)")
+      return(invisible(removal$paths))
     },
 
     #' @description Clean up missing concept sets from manifest
@@ -2664,173 +3132,152 @@ ConceptSetManifest <- R6::R6Class(
     #' Stored file paths are resolved against the study repository root before any
     #' disk comparison, and hashes are computed from file contents only, so a row
     #' is reported as \code{"hash_updated"} only when the file's contents actually
-    #' changed — never because its stored path used an older convention. To
-    #' rewrite legacy stored paths to the current repo-root-relative form, run
-    #' \code{normalizeConceptSetManifestPaths()} once.
+    #' changed — never because its stored path used an older convention, and
+    #' never because its stored hash predates the current hash format. A row
+    #' whose hash is merely in the older format, and which still describes its
+    #' file exactly, is rewritten and reported as \code{"hash_rebaselined"}
+    #' instead. To
+    #' Legacy stored paths were rewritten to the repo-root-relative form when the
+    #' manifest was migrated to schema v1, so every stored path is a single
+    #' convention by the time this method sees it.
     #'
-    #' @param strict_mode Logical. If TRUE (default), automatically removes orphaned files found
-    #'   on disk. If FALSE, only warns about them without deletion. Default: TRUE.
+    #' @param orphanAction Character. What to do about concept-set files that have
+    #'   no manifest row. \code{"warn"} (the default) reports them and leaves them
+    #'   alone; \code{"remove"} deletes them. Prefer \code{$cleanupOrphans()}.
+    #'   Only the top level of \code{json/} is scanned.
     #'
     #' @return Data frame with columns: id, label, action
-    #'   (\code{"hash_updated"}, \code{"missing_flagged"}, \code{"unchanged"}, or
+    #'   (\code{"hash_updated"}, \code{"hash_rebaselined"},
+    #'    \code{"missing_flagged"}, \code{"unchanged"}, or
     #'    \code{"auto_removed_orphan"}).
-    syncManifest = function(strict_mode = TRUE) {
-      checkmate::assert_flag(strict_mode)
+    syncManifest = function(orphanAction = c("warn", "remove")) {
+      orphanAction <- match.arg(orphanAction)
       
       concept_sets_folder <- private$.manifestDir
-      json_dir <- file.path(concept_sets_folder, "json")
 
-      # Collect all JSON files currently on disk (as normalized absolute paths)
-      on_disk <- c()
-
-      if (dir.exists(json_dir)) {
-        on_disk <- c(on_disk, list.files(json_dir, pattern = "\\.json$",
-                                         full.names = TRUE, recursive = TRUE))
-      }
-
-      on_disk <- if (length(on_disk) > 0) {
-        as.character(fs::path_norm(fs::path_abs(on_disk)))
-      } else {
-        character(0)
-      }
+      # JSON files currently on disk, as normalized absolute paths. Lockstep
+      # with CohortManifest$syncManifest(), which lists json/ and sql/.
+      on_disk <- manifest_input_files(fs::path(concept_sets_folder, "json"), "json")
 
       # Pull current records from the SQLite manifest
-      conn <- DBI::dbConnect(RSQLite::SQLite(), private$.dbPath)
+      conn <- private$safe_connect()
       on.exit(DBI::dbDisconnect(conn))
 
       db_records <- DBI::dbGetQuery(
         conn,
         "SELECT id, label, category, tags, file_path, hash, status
          FROM concept_set_manifest
-         WHERE status IN ('active', 'deleted')"
+         WHERE status = 'active'"
       )
 
       # Resolved-absolute form of every stored path, so disk/DB comparisons are
       # independent of which path convention a row was written with.
-      db_resolved <- if (nrow(db_records) > 0) {
-        vapply(db_records$file_path,
-               function(p) as.character(private$resolve_file_path(p)),
-               character(1))
+      if (nrow(db_records) > 0) {
+        db_resolved <- purrr::map_chr(
+          db_records$file_path,
+          ~ as.character(resolve_stored_path(stored_path = .x, project_root = private$.projectRoot))
+        )
       } else {
-        character(0)
+        db_resolved <- character(0)
       }
 
-      results <- data.frame(
-        id     = integer(),
-        label  = character(),
-        action = character(),
-        stringsAsFactors = FALSE
-      )
+      # Accumulated as a list and bound once at the end; see the note in
+      # CohortManifest$syncManifest().
+      result_rows <- list()
 
       cli::cli_rule("Syncing Concept Set Manifest")
 
       # ── Step 1: check files already in the manifest ──────────────────────────
-      for (i in seq_len(nrow(db_records))) {
-        rec        <- db_records[i, ]
-        rec_id     <- rec$id
-        rec_label  <- rec$label
-        rec_status <- rec$status
-        file_path  <- db_resolved[i]
-
-        if (rec_status == "active" && !file.exists(file_path)) {
-          # File has gone missing — soft-delete
-          DBI::dbExecute(
-            conn,
-            "UPDATE concept_set_manifest SET status = 'deleted', deleted_at = CURRENT_TIMESTAMP WHERE id = ?",
-            list(rec_id)
-          )
-          # Remove from in-memory list
-          private$.manifest <- Filter(function(cs) cs$getId() != rec_id, private$.manifest)
-          cli::cli_alert_warning("Missing: {rec_label} (ID {rec_id}) — soft-deleted")
-          results <- rbind(results, data.frame(id = rec_id, label = rec_label,
-                                               action = "missing_flagged", stringsAsFactors = FALSE))
-          next
-        }
-
-        if (!file.exists(file_path)) {
-          next  # already deleted/purged record with missing file — skip
-        }
-
-        # Recompute hash and compare
-        tryCatch({
-          tmp_def <- ConceptSetDef$new(label = rec_label, category = rec$category, tags = list(), filePath = file_path)
-          new_hash <- tmp_def$getHash()
-
-          if (new_hash != rec$hash) {
-            DBI::dbExecute(
-              conn,
-              "UPDATE concept_set_manifest SET hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-              list(new_hash, rec_id)
-            )
-            # Update in-memory entry if present
-            idx <- which(sapply(private$.manifest, function(cs) cs$getId() == rec_id))
-
-            if (length(idx) > 0) {
-              tmp_def$setId(as.integer(rec_id))
-
-              if (!is.na(rec$tags) && rec$tags != "") {
-                tmp_def$tags <- jsonlite::fromJSON(rec$tags, simplifyVector = FALSE)
-              }
-
-              private$.manifest[[idx]] <- tmp_def
-            }
-
-            cli::cli_alert_warning("Hash updated: {rec_label} (ID {rec_id})")
-            results <- rbind(results, data.frame(id = rec_id, label = rec_label,
-                                                 action = "hash_updated", stringsAsFactors = FALSE))
-          } else {
-            results <- rbind(results, data.frame(id = rec_id, label = rec_label,
-                                                 action = "unchanged", stringsAsFactors = FALSE))
+      #
+      # One transaction around the whole loop: it soft-deletes rows whose file
+      # is gone and rehashes rows whose file drifted, and a failure partway used
+      # to leave the manifest half-synced. No dependency graph here, so no
+      # cascade -- but the pair still wants atomicity. Lockstep with
+      # CohortManifest$syncManifest(), which carries the full note on why
+      # nothing in here may open a second connection.
+      sync_failed <- TRUE
+      on.exit(
+        {
+          if (sync_failed) {
+            private$load_manifest_from_db()
           }
-        }, error = function(e) {
-          cli::cli_alert_danger("Error checking {rec_label}: {e$message}")
-        })
-      }
+        },
+        add = TRUE
+      )
+
+      DBI::dbWithTransaction(conn, {
+        for (i in seq_len(nrow(db_records))) {
+          rec        <- db_records[i, ]
+          rec_status <- rec$status
+          file_path  <- db_resolved[i]
+
+          if (rec_status == "active" && !fs::file_exists(file_path)) {
+            result_rows <- c(
+              result_rows,
+              private$flag_missing_concept_set(rec = rec, conn = conn)
+            )
+            next
+          }
+
+          if (!fs::file_exists(file_path)) {
+            next  # already deleted/purged record with missing file - skip
+          }
+
+          result_rows <- c(
+            result_rows,
+            private$refresh_concept_set_hash(
+              rec = rec,
+              file_path = file_path,
+              conn = conn
+            )
+          )
+        }
+      })
+      sync_failed <- FALSE
 
       # ── Step 2: Auto-remove orphaned files not in manifest ──────────────────
+      # A row with no file is broken; a file with no row is inert. Report by
+      # default, remove only when asked. Lockstep with
+      # CohortManifest$syncManifest().
       orphaned_files <- on_disk[!(on_disk %in% db_resolved)]
 
       if (length(orphaned_files) > 0) {
-        if (strict_mode) {
-          cli::cli_rule("Removing {length(orphaned_files)} orphaned file(s) from disk")
-          
-          for (f in orphaned_files) {
-            f_rel <- fs::path_rel(f)
-            tryCatch({
-              unlink(f)
-              cli::cli_alert_success("Deleted orphaned file: {f_rel}")
-              results <- rbind(results, data.frame(id = NA_integer_, 
-                                                    label = tools::file_path_sans_ext(basename(f_rel)),
-                                                    action = "auto_removed_orphan", 
-                                                    stringsAsFactors = FALSE))
-            }, error = function(e) {
-              cli::cli_alert_warning("Could not delete orphaned file {f_rel}: {e$message}")
-            })
-          }
+        if (identical(orphanAction, "remove")) {
+          removal <- private$remove_orphan_files(orphaned_files)
+          result_rows <- c(result_rows, removal$rows)
         } else {
-          # Warn-only mode (for testing or audit trails)
-          cli::cli_alert_warning("{length(orphaned_files)} orphaned file(s) on disk not in manifest:")
-          for (f in utils::head(orphaned_files, 5)) {
-            f_rel <- fs::path_rel(f)
-            cli::cli_bullets(c("!" = "{f_rel}"))
-          }
-          if (length(orphaned_files) > 5) {
-            cli::cli_bullets(c("!" = "... and {length(orphaned_files) - 5} more"))
-          }
-          cli::cli_alert_info("Set {.code strict_mode = TRUE} to auto-remove these files.")
+          report_orphan_files(orphaned_files, kind = "concept_set", project_root = private$.projectRoot)
         }
       }
 
-      # ── Summary ──────────────────────────────────────────────────────────────
+      if (length(result_rows) == 0) {
+        results <- data.frame(
+          id     = integer(),
+          label  = character(),
+          action = character(),
+          stringsAsFactors = FALSE
+        )
+      } else {
+        results <- dplyr::bind_rows(result_rows)
+      }
+
       n_updated <- sum(results$action == "hash_updated")
+      n_rebaselined <- sum(results$action == "hash_rebaselined")
       n_missing <- sum(results$action == "missing_flagged")
       n_orphan_removed <- sum(results$action == "auto_removed_orphan")
       n_same    <- sum(results$action == "unchanged")
 
       cli::cli_rule()
       cli::cli_alert_success(
-        "Sync complete — Updated: {n_updated} | Missing: {n_missing} | Orphaned removed: {n_orphan_removed} | Unchanged: {n_same}"
+        "Sync complete - Updated: {n_updated} | Missing: {n_missing} | Orphaned removed: {n_orphan_removed} | Unchanged: {n_same}"
       )
+      # Reported separately from "Updated": these rows had their stored hash
+      # rewritten into the current format, but their definitions did not change.
+      if (n_rebaselined > 0) {
+        cli::cli_alert_info(
+          "Re-baselined {n_rebaselined} hash{?es} to the current format; no definitions changed."
+        )
+      }
 
       return(results)
     },
@@ -2895,7 +3342,7 @@ ConceptSetManifest <- R6::R6Class(
       resolved_label <- cs_def$label
       
       # Validate ExecutionSettings
-      private$validateExecutionSettings()
+      private$validate_execution_settings()
 
       csJson <- cs_def$getJson()
       cs_sql <- CirceR::buildConceptSetQuery(csJson)
@@ -3014,7 +3461,7 @@ ConceptSetManifest <- R6::R6Class(
     extractSourceCodes = function(sourceVocabs = c("ICD10CM"),
                                   outputFolder = here::here("inputs/conceptSets")) {
       # Validate executionSettings is available
-      private$validateExecutionSettings()
+      private$validate_execution_settings()
 
       # Define valid source vocabularies
       valid_vocabs <- c("ICD9CM", "ICD10CM", "HCPCS", "CPT4", "LOINC", "NDC")
@@ -3199,7 +3646,7 @@ ConceptSetManifest <- R6::R6Class(
     #'
     extractIncludedCodes = function(outputFolder = here::here("inputs/conceptSets")) {
       # Validate executionSettings is available
-      private$validateExecutionSettings()
+      private$validate_execution_settings()
 
       # Check if openxlsx2 is available
       if (!requireNamespace("openxlsx2", quietly = TRUE)) {

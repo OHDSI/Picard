@@ -46,8 +46,12 @@ ConceptSetDef <- R6::R6Class(
       # Store JSON string
       private$.json <- json_content
 
-      # Create hash of JSON string
-      private$.hash <- rlang::hash(private$.json)
+      # Hash the file's bytes through the shared producer in manifest_hash.R,
+      # which is the only place in the package that decides what a hash is.
+      # This is the value stored in the manifest `hash` column, so it is
+      # byte-exact rather than canonicalized -- drift detection has to see a
+      # reformat of the registered file.
+      private$.hash <- manifest_file_hash(filePath)
     }
   ),
 
@@ -119,7 +123,9 @@ ConceptSetDef <- R6::R6Class(
 
     #' Get the JSON hash
     #'
-    #' @return Character. MD5 hash of the current JSON definition.
+    #' @return Character. Prefixed SHA256 hash of the raw bytes of the concept
+    #'   set JSON file on disk (`sha256:<hex>`). This is the value stored in the
+    #'   manifest `hash` column.
     getHash = function() {
       private$.hash
     },

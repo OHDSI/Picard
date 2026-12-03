@@ -77,6 +77,19 @@ Requires that executionSettings has been set and includes:
 \item cohortTable (destination table name)
 \item tempEmulationSchema if needed for the database platform
 }
+
+The mirror of \code{cleanupMissing()}: that repairs rows with no file,
+this removes files with no row.
+
+\code{syncManifest()} reports unregistered files but does not delete
+them, because a file with no row is inert -- nothing hashes, generates or
+exports it -- so the 1 row = 1 file invariant does not need enforcing by
+destruction. Deletion is therefore something you call, not something a
+load does on your behalf.
+
+Only the top level of \code{json/}, \code{sql/} and \code{derived/} is
+considered. Registered definitions are always written flat into those
+folders, so anything nested is builder support material and out of scope.
 }
 \section{Methods}{
 \subsection{Public methods}{
@@ -88,6 +101,7 @@ Requires that executionSettings has been set and includes:
     \item \href{#method-CohortManifest-tabulateManifest}{\code{CohortManifest$tabulateManifest()}}
     \item \href{#method-CohortManifest-viewManifest}{\code{CohortManifest$viewManifest()}}
     \item \href{#method-CohortManifest-reviewStaleCohorts}{\code{CohortManifest$reviewStaleCohorts()}}
+    \item \href{#method-CohortManifest-clearDerivedCohorts}{\code{CohortManifest$clearDerivedCohorts()}}
     \item \href{#method-CohortManifest-reloadFromDb}{\code{CohortManifest$reloadFromDb()}}
     \item \href{#method-CohortManifest-getDbPath}{\code{CohortManifest$getDbPath()}}
     \item \href{#method-CohortManifest-getProjectRoot}{\code{CohortManifest$getProjectRoot()}}
@@ -151,6 +165,7 @@ Requires that executionSettings has been set and includes:
     \item \href{#method-CohortManifest-buildOPriorT}{\code{CohortManifest$buildOPriorT()}}
     \item \href{#method-CohortManifest-buildTPriorO}{\code{CohortManifest$buildTPriorO()}}
     \item \href{#method-CohortManifest-buildCensorCohort}{\code{CohortManifest$buildCensorCohort()}}
+    \item \href{#method-CohortManifest-cleanupOrphans}{\code{CohortManifest$cleanupOrphans()}}
     \item \href{#method-CohortManifest-cleanupMissing}{\code{CohortManifest$cleanupMissing()}}
     \item \href{#method-CohortManifest-clone}{\code{CohortManifest$clone()}}
   }
@@ -224,8 +239,12 @@ file is absent from disk
 
 Because the definition hash is over the rendered SQL, a cosmetic
 reformat of a cohort's JSON that renders to identical SQL does not move
-the hash. The stored file path is excluded, so path normalization does
-not force spurious reruns.
+the hash. JSON-valued columns are canonicalized the same way: whitespace
+is normalized and object keys are sorted recursively, so supplying the
+same tags in a different order does not move the hash, while reordering
+a JSON array does -- an array's order is part of its meaning. The stored
+file path is excluded, so path normalization does not force spurious
+reruns.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{CohortManifest$getManifestHash()}
@@ -310,15 +329,16 @@ run. Use \code{filter = "stale"} to see just those, or read the
 \if{html}{\out{<a id="method-CohortManifest-viewManifest"></a>}}
 \if{latex}{\out{\hypertarget{method-CohortManifest-viewManifest}{}}}
 \subsection{\code{CohortManifest$viewManifest()}}{
-  View the cohort manifest in RStudio viewer
+  View the cohort manifest in an interactive table
 
-Opens an interactive RStudio viewer showing key cohort metadata:
-id, label, category, tags, status, and file_path. This is a convenience
-function for exploring manifest contents without console clutter.
+Opens a \code{DT::datatable()} showing key cohort metadata: id, label,
+category, tags, status, and file_path. A convenience for exploring the
+manifest without console clutter.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{CohortManifest$viewManifest(
   filter = c("active", "deleted", "stale", "all"),
+  tags_format = c("nested", "json", "wide"),
   tagDelimiter = " | "
 )}
     \if{html}{\out{</div>}}
@@ -330,7 +350,16 @@ function for exploring manifest contents without console clutter.
 Defaults to "active", which shows every registered cohort — including
 ones marked \code{'stale'} (pending regeneration). See
 \code{tabulateManifest()} for the full filter semantics.}
-      \item{\code{tagDelimiter}}{a character used to seperate tags in the view. Default is |}
+      \item{\code{tags_format}}{Character. One of "nested", "json", or "wide".
+\itemize{
+\item "nested" (default): tags flattened to readable \code{key: value}
+pairs. A browser table cannot render the nested tibble that
+\code{tabulateManifest()} returns, so the viewer flattens it.
+\item "json": tags as the raw stored JSON string
+\item "wide": tags expanded into one column per tag key
+}}
+      \item{\code{tagDelimiter}}{Character. Separator between tag pairs when
+\code{tags_format = "nested"}. Default \code{" | "}.}
     }
     \if{html}{\out{</div>}}
   }
@@ -351,7 +380,7 @@ was last executed. Stale cohorts are still fully registered members of the study
 valid SQL; they just need to be re-executed. \code{executeCohortGeneration()}
 will run them automatically regardless of checksum state, and clear the flag.
 
-Use \code{resetCohortManifest(scope = "derived")} followed by re-running your build
+Use \code{$clearDerivedCohorts()} followed by re-running your build
 script if you need to change build parameters rather than just re-execute.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
@@ -361,6 +390,48 @@ script if you need to change build parameters rather than just re-execute.
   \subsection{Returns}{
     A tibble with columns: id, label, cohort_type, category, depends_on, updated_at.
 Returns \code{NULL} invisibly if no stale cohorts exist.
+Clear the derived cohort tier
+  }
+}
+
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-CohortManifest-clearDerivedCohorts"></a>}}
+\if{latex}{\out{\hypertarget{method-CohortManifest-clearDerivedCohorts}{}}}
+\subsection{\code{CohortManifest$clearDerivedCohorts()}}{
+  Drops every derived cohort row and its generated SQL so the derived tier
+can be rebuilt with new parameters. Base cohorts (\code{circe},
+\code{custom}) and their source files are untouched, and the manifest
+database itself survives -- this is an authoring-loop operation, safe to
+run repeatedly, not a teardown.
+
+Derived cohorts are identified by exclusion (any \code{cohort_type} that
+is not \code{circe} or \code{custom}), so a cohort type added later is
+covered without this method having to know about it.
+
+\code{inputs/cohorts/derived/} holds build output, not source: every file
+in it is regenerated from a manifest row plus a template, so clearing it
+loses nothing that cannot be rebuilt. Hand-written SQL belongs in
+\code{inputs/cohorts/sql/} and is untouched.
+
+Replaces \code{resetCohortManifest(scope = "derived")}, which has been
+removed: a routine authoring action should not sit one string literal away
+from \code{scope = "full"}, which also drops the study's OMOP cohort
+tables.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{CohortManifest$clearDerivedCohorts(confirm = TRUE)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{confirm}}{Logical. If TRUE (default), the user must type "yes" to
+proceed. Set to FALSE for non-interactive use.}
+    }
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    Integer. The number of derived cohort records removed.
 Reload the in-memory manifest from the SQLite database
   }
 }
@@ -371,7 +442,7 @@ Reload the in-memory manifest from the SQLite database
 \subsection{\code{CohortManifest$reloadFromDb()}}{
   Re-reads all active cohort records from SQLite and rebuilds the in-memory
 list of CohortDef objects. Useful after external changes to the database
-(e.g., after \code{resetCohortManifest(scope = "derived")}).
+(e.g., after \code{$clearDerivedCohorts()}).
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{CohortManifest$reloadFromDb()}
@@ -503,7 +574,8 @@ the cohort in the manifest.
   category,
   tags = list(),
   atlasConnection = NULL,
-  stopIfExists = TRUE
+  stopIfExists = TRUE,
+  atlasIndex = NULL
 )}
     \if{html}{\out{</div>}}
   }
@@ -523,6 +595,14 @@ the current definition from ATLAS and updates the registered cohort in
 place — same ID and file path, hash refreshed, \code{category}/\code{tags}/atlasId
 replaced, derived dependents marked 'stale'. An unchanged definition
 leaves the file untouched. Default: TRUE (fail-safe).}
+      \item{\code{atlasIndex}}{Named list or NULL. An optional prebuilt atlasId lookup
+from \code{manifest_atlas_index()}, used instead of scanning the manifest.
+\code{importAtlasCohorts()} builds one once and passes it to every row,
+which is what keeps a bulk import linear rather than quadratic. An
+index is a snapshot taken before the first insert, so a caller reusing
+one across several adds must ensure the atlasIds are distinct — which
+is why \code{importAtlasCohorts()} rejects a duplicate atlasId in the load
+file. Leave \code{NULL} (default) for a standalone call.}
     }
     \if{html}{\out{</div>}}
   }
@@ -652,8 +732,19 @@ nothing is changed.
 \subsection{\code{CohortManifest$addSqlCohort()}}{
   Add a custom SQL cohort
 
-Registers an existing SQL file in the manifest. The file must already exist
-on disk (typically in \verb{sql/}).
+Registers a SQL file in the manifest. The file is \strong{copied} into
+\verb{inputs/cohorts/sql/} under a name derived from \code{label}, and the copy is
+what the manifest registers - so a row always points at a file inside the
+study repository and the manifest stays portable across machines. The
+caller's original file is left untouched.
+
+The label fixes the filename at first registration only: a later
+\code{updateCohortLabel()} changes the label but never moves the file, and an
+upsert (\code{stopIfExists = FALSE}) restages over the already-registered file
+rather than creating a second one.
+
+Two labels that reduce to the same filename (e.g. \code{"T2D broad"} and
+\code{"T2D (broad)"}) are rejected rather than silently overwriting each other.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{CohortManifest$addSqlCohort(
@@ -668,7 +759,8 @@ on disk (typically in \verb{sql/}).
   \subsection{Arguments}{
     \if{html}{\out{<div class="arguments">}}
     \describe{
-      \item{\code{filePath}}{Character. Path to the SQL file.}
+      \item{\code{filePath}}{Character. Path to the source SQL file. Read and copied,
+not registered in place.}
       \item{\code{label}}{Character. Display name for the cohort.}
       \item{\code{category}}{Character. Required classification.}
       \item{\code{tags}}{Named list. Optional metadata tags.}
@@ -759,9 +851,15 @@ inputs leaves the cohort exactly as it was. Default: TRUE (fail-safe).}
 \subsection{\code{CohortManifest$addCirceCohort()}}{
   Add a Circe JSON cohort from disk
 
-Registers an existing Circe-compatible JSON file in the manifest.
-The file must already exist on disk (typically in \verb{json/}).
-Validates that the JSON is valid Circe format using CirceR.
+Registers a Circe-compatible JSON file in the manifest. The JSON is
+validated with CirceR first, then \strong{copied} into \verb{inputs/cohorts/json/}
+under a name derived from \code{label}; the copy is what gets registered, so a
+row always points at a file inside the study repository. The caller's
+original file is left untouched.
+
+As with \code{addSqlCohort()}, the label fixes the filename at first
+registration only, and two labels reducing to the same filename are
+rejected rather than overwriting each other.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{CohortManifest$addCirceCohort(filePath, label, category, tags = list())}
@@ -770,7 +868,8 @@ Validates that the JSON is valid Circe format using CirceR.
   \subsection{Arguments}{
     \if{html}{\out{<div class="arguments">}}
     \describe{
-      \item{\code{filePath}}{Character. Path to the Circe JSON file.}
+      \item{\code{filePath}}{Character. Path to the source Circe JSON file. Read and
+copied, not registered in place.}
       \item{\code{label}}{Character. Display name for the cohort.}
       \item{\code{category}}{Character. Required classification.}
       \item{\code{tags}}{Named list. Optional metadata tags.}
@@ -2002,40 +2101,57 @@ Sync the manifest against cohort files on disk
 \if{html}{\out{<a id="method-CohortManifest-syncManifest"></a>}}
 \if{latex}{\out{\hypertarget{method-CohortManifest-syncManifest}{}}}
 \subsection{\code{CohortManifest$syncManifest()}}{
-  Scans the \code{json/} and \code{sql/} subdirectories of the cohorts folder, reconciles
-them against the SQLite manifest, and updates both the database and the in-memory list:
+  Scans the top level of \code{json/}, \code{sql/} and \code{derived/},
+reconciles them against the SQLite manifest, and updates both the database
+and the in-memory list:
 \itemize{
-\item Active manifest records whose file no longer exists are soft-deleted,
+\item Registered records whose file no longer exists are soft-deleted,
 along with their derived dependents (which cannot generate without the parent).
-\item Existing files whose SQL hash has changed are updated in the manifest.
-\item Orphaned files on disk not in manifest are automatically deleted.
+\item Existing files whose contents have changed are rehashed in the manifest.
+\item Files with no manifest row are \strong{reported, not deleted} — see
+\code{orphanAction} and \code{$cleanupOrphans()}.
 }
-Only the \code{json/} and \code{sql/} source directories are scanned — derived cohorts
-managed via \code{build*()} methods are not touched.
+The folders scanned and the \code{cohort_type} rows they are compared
+against both come from one declaration, so all ten cohort types are
+reconciled — including the \code{build*()} types, which were previously
+invisible to this method in both directions.
+
+Only the \strong{top level} of those folders is scanned. Registered definitions
+are always written flat, so anything nested is builder support material
+and is neither reported nor touched.
 
 Stored file paths are resolved against the study repository root before
 any disk comparison, and hashes are computed from file contents only, so a
 row is reported as \code{"hash_updated"} only when the file's contents
-actually changed — never because its stored path used an older convention.
-To rewrite legacy stored paths to the current repo-root-relative form, run
-\code{normalizeCohortManifestPaths()} once; \code{syncManifest()} does not
-do this.
+actually changed — never because its stored path used an older convention,
+and never because its stored hash predates the current hash format. A row
+whose hash is merely in the older format, and which still describes its
+file exactly, is rewritten and reported as \code{"hash_rebaselined"}
+instead: no cascade, no staleness, no rerun.
+Legacy stored paths were rewritten to the repo-root-relative form when
+the manifest was migrated to schema v1, so every stored path is a single
+convention by the time \code{syncManifest()} sees it.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
-    \preformatted{CohortManifest$syncManifest(strict_mode = TRUE)}
+    \preformatted{CohortManifest$syncManifest(orphanAction = c("warn", "remove"))}
     \if{html}{\out{</div>}}
   }
   \subsection{Arguments}{
     \if{html}{\out{<div class="arguments">}}
     \describe{
-      \item{\code{strict_mode}}{Logical. If TRUE (default), automatically removes orphaned files found
-on disk. If FALSE, only warns about them without deletion. Default: TRUE.}
+      \item{\code{orphanAction}}{Character. What to do about definition files that have
+no manifest row. \code{"warn"} (the default) reports them and leaves them
+alone; \code{"remove"} deletes them. A row with no file is broken — it
+claims an input that is not there — but a file with no row is inert, so
+the invariant does not need enforcing by destruction. Prefer
+\code{$cleanupOrphans()} over re-syncing with \code{"remove"}.}
     }
     \if{html}{\out{</div>}}
   }
   \subsection{Returns}{
     Data frame with columns: id, label, action
-(\code{"hash_updated"}, \code{"missing_flagged"}, \code{"cascade_deleted"},
+(\code{"hash_updated"}, \code{"hash_rebaselined"},
+\code{"missing_flagged"}, \code{"cascade_deleted"},
 \code{"unchanged"}, \code{"auto_removed_orphan"}).
 Clean cohort data from the DBMS for deleted manifest entries
   }
@@ -2200,7 +2316,9 @@ deepest-first. Default: FALSE (fail-safe).}
     \if{html}{\out{</div>}}
   }
   \subsection{Returns}{
-    Invisible NULL.
+    Invisibly, an integer vector of the ids marked deleted, deepest
+dependent first; empty when nothing was deleted (unknown id, cancelled
+prompt, failed update).
   }
 }
 
@@ -2431,6 +2549,30 @@ inputs is a no-op. Default: TRUE (fail-safe).}
   }
   \subsection{Returns}{
     Invisible integer. The assigned cohort ID.
+  }
+}
+
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-CohortManifest-cleanupOrphans"></a>}}
+\if{latex}{\out{\hypertarget{method-CohortManifest-cleanupOrphans}{}}}
+\subsection{\code{CohortManifest$cleanupOrphans()}}{
+  Delete definition files that have no manifest row
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{CohortManifest$cleanupOrphans(confirm = FALSE)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{confirm}}{Logical. If FALSE (default) the files to be deleted are
+listed and confirmation is requested. Pass TRUE to skip the prompt in
+automation.}
+    }
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    Invisible character vector of the paths removed.
   }
 }
 

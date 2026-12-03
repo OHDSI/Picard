@@ -27,6 +27,5 @@ same directory. The search stops with an error if it reaches the filesystem
 root without finding them.
 }
 \seealso{
-\code{\link[=normalizeCohortManifestPaths]{normalizeCohortManifestPaths()}},
-\code{\link[=normalizeConceptSetManifestPaths]{normalizeConceptSetManifestPaths()}}
+\code{\link[=loadCohortManifest]{loadCohortManifest()}}, \code{\link[=loadConceptSetManifest]{loadConceptSetManifest()}}
 }
