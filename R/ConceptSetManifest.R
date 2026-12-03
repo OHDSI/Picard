@@ -572,7 +572,7 @@ ConceptSetManifest <- R6::R6Class(
       rec_label <- rec$label
 
       private$soft_delete_row(rec_id = rec_id, conn = conn)
-      cli::cli_alert_warning("Missing: {rec_label} (ID {rec_id}) — soft-deleted")
+      cli::cli_alert_warning("Missing: {rec_label} (ID {rec_id}) - soft-deleted")
 
       result_row <- data.frame(
         id = rec_id,
@@ -1104,9 +1104,9 @@ ConceptSetManifest <- R6::R6Class(
 
         # Upsert path: refresh the registered concept set from ATLAS in place
         if (is.na(renamed_from)) {
-          cli::cli_alert_info("Concept set {.val {label}} already exists (ID {existing_id}) — updating from ATLAS in place")
+          cli::cli_alert_info("Concept set {.val {label}} already exists (ID {existing_id}) - updating from ATLAS in place")
         } else {
-          cli::cli_alert_info("ATLAS concept set {atlasId} is registered as {.val {renamed_from}} (ID {existing_id}) — relabelling to {.val {label}} and updating from ATLAS in place")
+          cli::cli_alert_info("ATLAS concept set {atlasId} is registered as {.val {renamed_from}} (ID {existing_id}) - relabelling to {.val {label}} and updating from ATLAS in place")
         }
 
         conn <- private$safe_connect()
@@ -1126,13 +1126,13 @@ ConceptSetManifest <- R6::R6Class(
         if (is.null(registered_atlas_id)) {
           cli::cli_abort(c(
             "Concept set {.val {label}} (ID {existing_id}) was not registered from ATLAS (no atlasId tag).",
-            i = "addAtlasConceptSet() only updates concept sets it registered — check the label, or update it via its original route."
+            i = "addAtlasConceptSet() only updates concept sets it registered - check the label, or update it via its original route."
           ))
         }
         if (as.integer(registered_atlas_id) != as.integer(atlasId)) {
           cli::cli_abort(c(
             "Concept set {.val {label}} (ID {existing_id}) is registered as ATLAS id {registered_atlas_id}, but atlasId {atlasId} was passed.",
-            i = "This looks like an accidental label collision — nothing was changed.",
+            i = "This looks like an accidental label collision - nothing was changed.",
             i = "To intentionally repoint the concept set to a different ATLAS id, first update its atlasId tag with {.code updateConceptSetTags()}."
           ))
         }
@@ -1170,9 +1170,9 @@ ConceptSetManifest <- R6::R6Class(
         if (!definition_changed) {
           unlink(tmp_json)
           if (metadata_changed) {
-            cli::cli_alert_info("Concept set {existing_id}: {label} — definition unchanged, metadata updated")
+            cli::cli_alert_info("Concept set {existing_id}: {label} - definition unchanged, metadata updated")
           } else {
-            cli::cli_alert_info("Concept set {existing_id}: {label} — definition and metadata unchanged")
+            cli::cli_alert_info("Concept set {existing_id}: {label} - definition and metadata unchanged")
           }
           return(invisible(existing_id))
         }
@@ -1192,9 +1192,9 @@ ConceptSetManifest <- R6::R6Class(
         private$load_manifest_from_db()
 
         if (metadata_changed) {
-          cli::cli_alert_success("Updated ATLAS concept set {existing_id}: {label} — definition and metadata updated")
+          cli::cli_alert_success("Updated ATLAS concept set {existing_id}: {label} - definition and metadata updated")
         } else {
-          cli::cli_alert_success("Updated ATLAS concept set {existing_id}: {label} — definition updated, metadata unchanged")
+          cli::cli_alert_success("Updated ATLAS concept set {existing_id}: {label} - definition updated, metadata unchanged")
         }
         return(invisible(existing_id))
       }
@@ -1301,7 +1301,7 @@ ConceptSetManifest <- R6::R6Class(
         DBI::dbDisconnect(conn)
 
         # Upsert path: update the existing concept set in place
-        cli::cli_alert_info("Concept set {.val {label}} already exists (ID {existing_id}) — updating in place")
+        cli::cli_alert_info("Concept set {.val {label}} already exists (ID {existing_id}) - updating in place")
         # updateCaprConceptSet() reports whether the JSON definition itself changed
         self$updateCaprConceptSet(caprConceptSet, label = label)
 
@@ -1317,7 +1317,7 @@ ConceptSetManifest <- R6::R6Class(
         private$update_concept_set_def(conceptSetId = existing_id, category = category, tags = tags, silent = TRUE)
 
         if (metadata_changed) {
-          cli::cli_alert_info("Concept set {existing_id}: {label} — metadata updated (category/tags)")
+          cli::cli_alert_info("Concept set {existing_id}: {label} - metadata updated (category/tags)")
         }
         return(invisible(existing_id))
       }
@@ -1396,7 +1396,7 @@ ConceptSetManifest <- R6::R6Class(
       if (!is.null(registered_tags$atlasId)) {
         cli::cli_abort(c(
           "Concept set {.val {label}} (ID {existing$id[1]}) is registered from ATLAS (atlasId {registered_tags$atlasId}).",
-          "i" = "This looks like an accidental label collision — nothing was changed.",
+          "i" = "This looks like an accidental label collision - nothing was changed.",
           "i" = "Update it with {.code addAtlasConceptSet(stopIfExists = FALSE)} or {.code updateAtlasConceptSets()} instead."
         ))
       }
@@ -1814,7 +1814,7 @@ ConceptSetManifest <- R6::R6Class(
         dplyr::select(-dplyr::all_of("tags_list"))
 
       if (nrow(tcm) == 0) {
-        cli::cli_alert_warning("No concept sets missing tag '{tagName}' — all have it.")
+        cli::cli_alert_warning("No concept sets missing tag '{tagName}' - all have it.")
         return(NULL)
       }
 
@@ -2520,7 +2520,7 @@ ConceptSetManifest <- R6::R6Class(
       # Update using existing method
       self$updateConceptSetTags(conceptSetId = conceptSetId, newTags = current_tags)
 
-      cli::cli_alert_success("Modified tag '{tagName}' in concept set {conceptSetId}: {old_value} → {newValue}")
+      cli::cli_alert_success("Modified tag '{tagName}' in concept set {conceptSetId}: {old_value} -> {newValue}")
       invisible(NULL)
     },
 
@@ -2695,7 +2695,7 @@ ConceptSetManifest <- R6::R6Class(
       conceptSetIds <- as.integer(conceptSetIds)
       result <- list()
 
-      cli::cli_rule("Renaming tag '{oldTagName}' → '{newTagName}'")
+      cli::cli_rule("Renaming tag '{oldTagName}' -> '{newTagName}'")
 
       for (csid in conceptSetIds) {
         tags <- self$getConceptSetTags(csid)
@@ -2711,7 +2711,7 @@ ConceptSetManifest <- R6::R6Class(
           self$updateConceptSetTags(conceptSetId = csid, newTags = tags)
 
           result[[length(result) + 1]] <- list(id = csid, old_value = old_value)
-          cli::cli_alert_success("Concept set {csid}: renamed {oldTagName} → {newTagName}")
+          cli::cli_alert_success("Concept set {csid}: renamed {oldTagName} -> {newTagName}")
         }
       }
 
@@ -2725,7 +2725,7 @@ ConceptSetManifest <- R6::R6Class(
         result_tbl <- tibble::tibble()
       }
 
-      cli::cli_rule("Done — renamed tag in {length(result)} concept set(s)")
+      cli::cli_rule("Done - renamed tag in {length(result)} concept set(s)")
       invisible(result_tbl)
     },
 
@@ -2750,7 +2750,7 @@ ConceptSetManifest <- R6::R6Class(
 
       result <- list()
 
-      cli::cli_rule("Bulk modifying tag '{tagName}': '{oldValue}' → '{newValue}'")
+      cli::cli_rule("Bulk modifying tag '{tagName}': '{oldValue}' -> '{newValue}'")
 
       for (i in seq_len(nrow(cs_entries))) {
         csid <- cs_entries$id[i]
@@ -2777,7 +2777,7 @@ ConceptSetManifest <- R6::R6Class(
         result_tbl <- tibble::tibble()
       }
 
-      cli::cli_rule("Done — modified tag in {length(result)} concept set(s)")
+      cli::cli_rule("Done - modified tag in {length(result)} concept set(s)")
       invisible(result_tbl)
     },
 
@@ -3220,7 +3220,7 @@ ConceptSetManifest <- R6::R6Class(
           }
 
           if (!fs::file_exists(file_path)) {
-            next  # already deleted/purged record with missing file — skip
+            next  # already deleted/purged record with missing file - skip
           }
 
           result_rows <- c(
@@ -3269,7 +3269,7 @@ ConceptSetManifest <- R6::R6Class(
 
       cli::cli_rule()
       cli::cli_alert_success(
-        "Sync complete — Updated: {n_updated} | Missing: {n_missing} | Orphaned removed: {n_orphan_removed} | Unchanged: {n_same}"
+        "Sync complete - Updated: {n_updated} | Missing: {n_missing} | Orphaned removed: {n_orphan_removed} | Unchanged: {n_same}"
       )
       # Reported separately from "Updated": these rows had their stored hash
       # rewritten into the current format, but their definitions did not change.

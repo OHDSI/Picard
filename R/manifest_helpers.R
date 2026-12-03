@@ -832,7 +832,7 @@ manifest_status_report <- function(dbPath, table) {
       report$depends_on,
       function(x) {
         if (is.na(x) || !nzchar(x)) {
-          return("—")
+          return("-")
         }
         shown <- tryCatch(
           paste(jsonlite::fromJSON(x), collapse = ", "),
@@ -1651,7 +1651,7 @@ resetCohortManifest <- function(cohortsFolderPath = here::here("inputs/cohorts")
         tmp_manifest$setExecutionSettings(executionSettings)
         tmp_manifest$dropCohortTables()
       } else {
-        cli::cli_alert_warning("Manifest database not found — skipping OMOP table drop.")
+        cli::cli_alert_warning("Manifest database not found - skipping OMOP table drop.")
       }
     }, error = function(e) {
       cli::cli_alert_warning("Could not drop OMOP cohort tables: {e$message}")

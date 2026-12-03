@@ -160,7 +160,7 @@ shouldRerunTask <- function(
   } else {
     message <- cli::format_inline(
       "Task {.file {basename(taskFile)}} should be rerun:\n",
-      "{paste('  •', reasons, collapse = '\n')}"
+      "{paste('  \u2022', reasons, collapse = '\n')}"
     )
   }
 
@@ -593,16 +593,6 @@ recordTaskExecution <- function(
 }
 
 
-#' @title Compare a Current Hash Against the Recorded One
-#' @description Fail-safe comparison shared by the input/environment checks in
-#'   [shouldRerunTask()]. A rerun is required when the current hash cannot be
-#'   computed, when no hash was recorded on the previous run (first run, or a
-#'   history row written before the column existed), or when the hashes differ.
-#' @param current Character or NULL. The hash computed for this run.
-#' @param previous Character or NULL. The hash recorded on the previous run.
-#' @param name Character. Human-readable name used in the rerun reason.
-#' @return Character. A rerun reason, or `character(0)` when unchanged.
-#' @keywords internal
 #' @title Explain a renderer change behind a hash change
 #' @description
 #' Returns a one-line explanation when the recorded renderer fingerprint differs
@@ -635,6 +625,16 @@ recordTaskExecution <- function(
 }
 
 
+#' @title Compare a Current Hash Against the Recorded One
+#' @description Fail-safe comparison shared by the input/environment checks in
+#'   [shouldRerunTask()]. A rerun is required when the current hash cannot be
+#'   computed, when no hash was recorded on the previous run (first run, or a
+#'   history row written before the column existed), or when the hashes differ.
+#' @param current Character or NULL. The hash computed for this run.
+#' @param previous Character or NULL. The hash recorded on the previous run.
+#' @param name Character. Human-readable name used in the rerun reason.
+#' @return Character. A rerun reason, or `character(0)` when unchanged.
+#' @keywords internal
 .compareRecordedHash <- function(current, previous, name) {
   if (is.null(current) || is.na(current)) {
     return(paste0("Hash unavailable for ", name, " - forcing rerun"))
@@ -645,7 +645,7 @@ recordTaskExecution <- function(
   if (!identical(as.character(previous), as.character(current))) {
     return(paste0("Change detected in ", name))
   }
-  character(0)
+  return(character(0))
 }
 
 
@@ -739,9 +739,9 @@ displayTaskStatusReport <- function(limit = 20) {
     for (i in seq_len(nrow(blockData))) {
       row <- blockData[i, ]
       statusIcon <- switch(row$status,
-        "success" = "✓",
-        "failed" = "✗",
-        "skipped" = "⊘",
+        "success" = "\u2713",
+        "failed" = "\u2717",
+        "skipped" = "\u2298",
         "?"
       )
 

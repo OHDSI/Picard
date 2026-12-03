@@ -106,7 +106,7 @@ addBlock <- function(configBlock, configFilePath = here::here("config.yml"), ove
 
     if (blockName %in% existingBlocks) {
       if (overwrite) {
-        cli::cli_alert_warning("Block {.val {blockName}} already exists in config.yml — replacing")
+        cli::cli_alert_warning("Block {.val {blockName}} already exists in config.yml - replacing")
         # Read raw lines, find and remove the old block section
         lines <- readr::read_lines(configFilePath)
         blockStart <- grep(paste0("^", blockName, ":"), lines)
@@ -187,7 +187,7 @@ makeUlyssesStudySettings <- function(repoName,
                                      gitRemote = NULL,
                                      renvLockFile = NULL) {
   if (is.null(dbConnectionBlocks) || length(dbConnectionBlocks) == 0) {
-    cli::cli_alert_warning("No database connection blocks provided. config.yml will be generated as a skeleton — add blocks later with makeBlock() or edit config.yml directly.")
+    cli::cli_alert_warning("No database connection blocks provided. config.yml will be generated as a skeleton - add blocks later with makeBlock() or edit config.yml directly.")
   }
   UlyssesStudy$new(
     repoName = repoName,
@@ -366,7 +366,7 @@ createExecutionSettingsFromConfig <- function(
 
   if (identical(ctx$getMode(), "test")) {
     cli::cli_alert_info(
-      "Test pipeline version ({ctx$getPipelineVersion()}) — cohort table set to: {.val {cohortTable}}"
+      "Test pipeline version ({ctx$getPipelineVersion()}) - cohort table set to: {.val {cohortTable}}"
     )
   }
 

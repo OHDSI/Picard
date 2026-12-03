@@ -21,6 +21,15 @@ manifest_hash_prefix <- "sha256:"
 # (xxHash128, 32 unprefixed hex characters). Retained so an unprefixed stored
 # value can be *verified* rather than assumed stale -- see
 # `manifest_file_hash_matches()`. Delete one release after the transition.
+#
+# This value is reproducible only under the R version that wrote it.
+# `rlang::hash()` hashes R's serialization version 3 of the object, and that
+# header embeds the writer's R version, so an upgrade of R -- with no change to
+# picard or to the file -- moves every legacy hash. A legacy row therefore
+# verifies on the machine that registered it and reads as drift after an R
+# upgrade. Nothing here can repair that: the stored values are whatever older
+# picard wrote, and the coupling is the reason the current format hashes the
+# string directly (`serialize = FALSE` below) instead.
 manifest_hash_legacy_content <- function(content) {
   checkmate::assert_string(content, na.ok = FALSE)
 

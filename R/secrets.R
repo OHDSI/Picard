@@ -273,7 +273,7 @@ editSecrets <- function(secretsFilePath = "~/.picard/secrets.yml") {
     header <- tryCatch(
       fs::path_package("picard", "templates/secretsHeader.txt") |>
         readr::read_file(),
-      error = function(e) "# secrets.yml — Database & Atlas Credentials\n"
+      error = function(e) "# secrets.yml - Database & Atlas Credentials\n"
     )
 
     readr::write_file(x = header, file = secretsFilePath)
