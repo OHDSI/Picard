@@ -1365,6 +1365,10 @@ testthat::test_that("opening a pre-v1 manifest rewrites legacy paths and preserv
   after <- cm_test_all_rows(reopened)
   # every stored path is now repo-root-relative and resolvable
   testthat::expect_true(all(!fs::is_absolute_path(after$file_path)))
+  # ... and genuinely inside the repo. A `../..` chain climbing out of the root
+  # satisfies "not absolute" while still violating the invariant, and on Windows
+  # rejoining one to the root breaches the 260-character PATH_MAX.
+  testthat::expect_false(any(grepl("..", after$file_path, fixed = TRUE)))
   testthat::expect_true(all(fs::file_exists(fs::path(root, after$file_path))))
   # every row loaded as a CohortDef
   testthat::expect_equal(length(reopened$getManifest()), nrow(after))

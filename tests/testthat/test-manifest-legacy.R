@@ -268,3 +268,74 @@ testthat::test_that("a pre-existing duplicate keeps the narrower index rather th
     "CREATE UNIQUE INDEX idx_label_active ON cohort_manifest(label) WHERE status = 'active'"
   )
 })
+
+# --- Two spellings of one directory must not become a climbing path ----------
+#
+# A manifest object's project root is lexical (findStudyProjectRoot()), while
+# the path migration derives one from DBI::dbGetInfo()$dbname, which RSQLite
+# has already run through normalizePath(). Those two disagree whenever the root
+# is reachable by more than one spelling -- a symlinked parent here, an 8.3
+# short name on Windows, /var vs /private/var on macOS. Relativizing one
+# against the other used to emit a `../..` chain climbing out of the repo:
+# not a repo-root-relative path, and on Windows long enough to breach PATH_MAX
+# once rejoined to the root.
+testthat::test_that("a path and a differently-spelled root still relativize inside the repo", {
+  testthat::skip_on_os("windows")
+
+  base <- withr::local_tempdir()
+  real_root <- fs::path(base, "real", "repo")
+  fs::dir_create(fs::path(real_root, "inputs", "cohorts", "json"))
+  definition <- fs::path(real_root, "inputs", "cohorts", "json", "ckd.json")
+  readr::write_lines('{"items":[]}', definition)
+
+  # The same directory, reached through a symlinked parent.
+  fs::link_create(fs::path(base, "real"), fs::path(base, "link"))
+  linked_root <- fs::path(base, "link", "repo")
+
+  relative <- manifest_path_relative(path = as.character(definition), project_root = as.character(linked_root))
+
+  testthat::expect_equal(as.character(relative), "inputs/cohorts/json/ckd.json")
+  testthat::expect_false(fs::is_absolute_path(relative))
+  testthat::expect_false(grepl("..", relative, fixed = TRUE))
+
+  # And the stored value still resolves against the root the object cached.
+  resolved <- resolve_stored_path(stored_path = as.character(relative), project_root = as.character(linked_root))
+  testthat::expect_true(fs::file_exists(resolved))
+})
+
+# A file genuinely outside the repository has no root-relative form. It keeps
+# its absolute spelling rather than becoming a climbing path, because
+# resolve_stored_path() accepts an absolute stored path and the v0 -> v1
+# migration must not abort over a row it cannot express relatively.
+testthat::test_that("a path outside the repository stays absolute", {
+  base <- withr::local_tempdir()
+  root <- fs::path(base, "repo")
+  outside <- fs::path(base, "elsewhere", "shared.json")
+  fs::dir_create(root)
+  fs::dir_create(fs::path_dir(outside))
+  readr::write_lines('{"items":[]}', outside)
+
+  stored <- manifest_path_relative(path = as.character(outside), project_root = as.character(root))
+
+  testthat::expect_true(fs::is_absolute_path(stored))
+  testthat::expect_false(grepl("..", stored, fixed = TRUE))
+  testthat::expect_true(fs::file_exists(stored))
+})
+
+# canonical_path() has to answer for a destination that has not been written
+# yet -- every add*/build* route computes one before staging anything.
+testthat::test_that("canonical_path resolves a not-yet-written destination under a real directory", {
+  testthat::skip_on_os("windows")
+
+  base <- withr::local_tempdir()
+  fs::dir_create(fs::path(base, "real", "json"))
+  fs::link_create(fs::path(base, "real"), fs::path(base, "link"))
+
+  pending <- fs::path(base, "link", "json", "not_written_yet.json")
+  resolved <- canonical_path(as.character(pending))
+
+  testthat::expect_equal(
+    as.character(resolved),
+    as.character(fs::path(fs::path_real(fs::path(base, "real")), "json", "not_written_yet.json"))
+  )
+})

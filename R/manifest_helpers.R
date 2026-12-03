@@ -57,23 +57,85 @@ findStudyProjectRoot <- function(path = here::here()) {
   }
 }
 
+# Canonicalize a path the way the operating system does: absolute, normalized,
+# with symlinks resolved and - on Windows - 8.3 short names expanded.
+#
+# This exists because two spellings of the same directory must never reach
+# `fs::path_rel()` together. Picard derives the study root from two places that
+# spell it differently: a manifest object caches `findStudyProjectRoot()`, which
+# is lexical, while the path migration derives it from
+# `DBI::dbGetInfo(conn)$dbname`, which RSQLite has already run through
+# `normalizePath()`. Given `C:/Users/RUNNER~1/...` and
+# `C:/Users/runneradmin/...` - or `/var/...` and `/private/var/...` on macOS -
+# `path_rel()` finds only the volume in common and emits a `../../..` chain
+# climbing out of the repository. That is not a repo-root-relative path, and on
+# Windows rejoining it to the root exceeds the 260-character PATH_MAX.
+#
+# `fs::path_real()` is the canonicalizer, but it requires the path to exist and
+# callers legitimately pass a destination not yet written. So resolve the
+# longest existing ancestor and re-append the tail: a new file under a real
+# directory still inherits that directory's real spelling.
+#
+# @param path Character. Any path, absolute or relative to the working directory.
+# @return Character. The canonical absolute path.
+canonical_path <- function(path) {
+  checkmate::assert_string(path, min.chars = 1)
+
+  absolute <- fs::path_abs(path)
+
+  tail <- character(0)
+  candidate <- absolute
+  while (!fs::file_exists(candidate)) {
+    parent <- fs::path_dir(candidate)
+    if (identical(as.character(parent), as.character(candidate))) {
+      # Nothing on this path exists (an unmounted volume, say). Lexical
+      # normalization is all that is available.
+      lexical <- fs::path_norm(absolute)
+      return(lexical)
+    }
+    tail <- c(fs::path_file(candidate), tail)
+    candidate <- parent
+  }
+
+  real <- fs::path_real(candidate)
+  if (length(tail) == 0) {
+    return(real)
+  }
+
+  resolved <- fs::path_norm(fs::path(real, fs::path_join(tail)))
+  return(resolved)
+}
+
 # Express `path` relative to the study repository root. This is the form written
 # into a manifest `file_path` column for newly registered files, so that loading
 # is independent of the caller's working directory.
+#
+# Both sides are canonicalized first so that one directory spelled two ways
+# cannot produce a `../..` chain - see canonical_path(). A path that genuinely
+# lies outside the repository has no root-relative form, so it keeps its
+# canonical absolute spelling: `resolve_stored_path()` accepts an absolute
+# stored path, and the v0 -> v1 migration must not abort over a row it cannot
+# express relatively.
 #
 # @param path Character. A file path (absolute or relative to the current
 #   working directory).
 # @param project_root Character. Absolute path to the study repository root
 #   (typically a manifest object's cached `private$.projectRoot`).
-# @return Character. `path` expressed relative to `project_root`.
+# @return Character. `path` expressed relative to `project_root`, or its
+#   canonical absolute form when it is not inside `project_root`.
 manifest_path_relative <- function(path, project_root) {
   checkmate::assert_string(path, min.chars = 1)
   checkmate::assert_string(project_root, min.chars = 1)
 
-  fs::path_rel(
-    path = fs::path_abs(path),
-    start = fs::path_abs(project_root)
-  )
+  absolute <- canonical_path(path)
+  root <- canonical_path(project_root)
+
+  if (!fs::path_has_parent(absolute, root)) {
+    return(absolute)
+  }
+
+  relative <- fs::path_rel(path = absolute, start = root)
+  return(relative)
 }
 
 # Resolve a path read out of a manifest row to an absolute path on disk.
