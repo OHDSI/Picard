@@ -1,3 +1,22 @@
+# The quarto publish target is OPTIONAL (D1/D3), so a study may legitimately not
+# have one. Every Study Hub entry point goes through this rather than failing
+# inside quarto with a missing-directory error.
+#
+# @return The Study Hub directory, invisibly.
+require_study_hub <- function(projectPath) {
+  docsPath <- fs::path(projectPath, "dissemination/publish/quarto") |>
+    fs::path_expand()
+
+  if (!fs::dir_exists(docsPath)) {
+    cli::cli_abort(c(
+      "This study has no {.val quarto} publish target: {.path {docsPath}} does not exist.",
+      i = "Add one with {.code makePublishTarget(\"quarto\")}, or declare it at init via {.arg publishTargets}."
+    ))
+  }
+
+  return(invisible(docsPath))
+}
+
 # This function takes the README and NEWS md files and updates to qmd for rendering
 knitIndexAndNews <- function(projectPath) {
 
@@ -8,7 +27,7 @@ knitIndexAndNews <- function(projectPath) {
 
   writeFileAndNotify(
     x = readMeQmd,
-    repoPath = fs::path(projectPath, "dissemination/quarto"),
+    repoPath = fs::path(projectPath, "dissemination/publish/quarto"),
     fileName = "index.qmd"
   )
 
@@ -18,7 +37,7 @@ knitIndexAndNews <- function(projectPath) {
   )
   writeFileAndNotify(
     x = newsQmd,
-    repoPath = fs::path(projectPath, "dissemination/quarto"),
+    repoPath = fs::path(projectPath, "dissemination/publish/quarto"),
     fileName = "news.qmd"
   )
   invisible(projectPath)
@@ -37,7 +56,7 @@ initStudyHubFiles <- function(repoName,
   ## Make folders for quarto
   foldersToCreate <- c("R", "images")
   fs::dir_create(
-    fs::path(repoPath, "dissemination/quarto", foldersToCreate)
+    fs::path(repoPath, "dissemination/publish/quarto", foldersToCreate)
   )
   # add key files
   egp <- readr::read_file(
@@ -47,7 +66,7 @@ initStudyHubFiles <- function(repoName,
 
   writeFileAndNotify(
     x = egp,
-    repoPath = fs::path(repoPath, "dissemination/quarto"),
+    repoPath = fs::path(repoPath, "dissemination/publish/quarto"),
     fileName = "egp.qmd"
   )
 
@@ -58,7 +77,7 @@ initStudyHubFiles <- function(repoName,
 
   writeFileAndNotify(
     x = hubQuarto,
-    repoPath = fs::path(repoPath, "dissemination/quarto"),
+    repoPath = fs::path(repoPath, "dissemination/publish/quarto"),
     fileName = "_quarto.yml"
   )
 
@@ -69,7 +88,7 @@ initStudyHubFiles <- function(repoName,
 
   writeFileAndNotify(
     x = resultsFile,
-    repoPath = fs::path(repoPath, "dissemination/quarto"),
+    repoPath = fs::path(repoPath, "dissemination/publish/quarto"),
     fileName = "results.qmd"
   )
 
@@ -80,7 +99,7 @@ initStudyHubFiles <- function(repoName,
 
   writeFileAndNotify(
     x = cssFile,
-    repoPath = fs::path(repoPath, "dissemination/quarto"),
+    repoPath = fs::path(repoPath, "dissemination/publish/quarto"),
     fileName = "style.css"
   )
 
@@ -100,13 +119,12 @@ buildStudyHub <- function(projectPath = here::here(), previewHub = TRUE) {
 
   require_pkg("quarto", "render the Study Hub")
 
+  docsPath <- require_study_hub(projectPath = projectPath)
+
   cli::cat_rule("Build Study Hub")
 
   cli::cat_bullet("Update Index and NEWS files", bullet = "info", bullet_col = "blue")
   knitIndexAndNews(projectPath)
-
-  docsPath <- fs::path(projectPath, "dissemination/quarto") |>
-    fs::path_expand()
 
   cli::cat_bullet("Render Study Hub", bullet = "info", bullet_col = "blue")
   quarto::quarto_render(
@@ -115,7 +133,7 @@ buildStudyHub <- function(projectPath = here::here(), previewHub = TRUE) {
   )
 
   if (previewHub) {
-    indexFilePath <- fs::path(projectPath, "dissemination/quarto/_site/index.html")
+    indexFilePath <- fs::path(projectPath, "dissemination/publish/quarto/_site/index.html")
     #check <- fs::file_exists(indexFilePath)
     cli::cat_bullet("Preview Study Hub", bullet = "pointer", bullet_col = "yellow")
     #launch preview
@@ -171,10 +189,7 @@ publishStudyHubPosit <- function(projectPath = here::here(),
   checkmate::assert_flag(noBrowser)
 
   projectPath <- fs::path_expand(projectPath)
-  docsPath <- fs::path(projectPath, "dissemination/quarto")
-  if (!fs::dir_exists(docsPath)) {
-    cli::cli_abort("Study Hub directory not found: {.path {docsPath}}")
-  }
+  docsPath <- require_study_hub(projectPath = projectPath)
 
   cli::cli_rule("Publish Study Hub")
   knitIndexAndNews(projectPath)

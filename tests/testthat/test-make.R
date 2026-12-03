@@ -121,16 +121,21 @@ testthat::test_that("makeUlyssesStudySettings initializes a standard repository 
     "analysis/tasks",
     "exec/logs",
     "exec/results",
-    "dissemination/quarto",
-    "dissemination/export/merge",
-    "dissemination/export/pretty",
-    "dissemination/export/studyHubOutput",
-    "dissemination/documents",
-    "extras"
+    "dissemination/export",
+    "dissemination/pretty/R"
   )
 
   for (rel_path in expected_dirs) {
     testthat::expect_true(fs::dir_exists(fs::path(repo_path, rel_path)), info = rel_path)
+  }
+
+  # Publishing is step 5 and optional (D1/D3): a study that declares no
+  # publishTargets gets no dissemination/publish/ folder at all.
+  testthat::expect_false(fs::dir_exists(fs::path(repo_path, "dissemination/publish")))
+
+  # Folders left to their make*() helper rather than the scaffold.
+  for (rel_path in c("analysis/src/sql", "inputs/cohorts/R/sql", "extras", "dissemination/documents")) {
+    testthat::expect_false(fs::dir_exists(fs::path(repo_path, rel_path)), info = rel_path)
   }
 
   expected_files <- c(
@@ -226,13 +231,68 @@ testthat::test_that("initUlyssesRepo with allowExisting adds missing files witho
   testthat::expect_true(all(c("exec/", "AGENTS.md", ".agent/") %in% gitignore))
 
   for (rel_path in c("config.yml", "NEWS.md", "main.R", "AGENTS.md", "existing_repo.Rproj",
-                     "inputs/cohorts/R/import_atlas_cohort.R", "dissemination/quarto/_quarto.yml")) {
+                     "inputs/cohorts/R/import_atlas_cohort.R")) {
     testthat::expect_true(fs::file_exists(fs::path(repo_path, rel_path)), info = rel_path)
   }
 
   # An existing git repository is left for the user to commit.
   testthat::expect_error(gert::git_log(repo = repo_path))
   testthat::expect_true("main.R" %in% gert::git_status(repo = repo_path)$file)
+})
+
+testthat::test_that("publish targets are scaffolded only when declared, and can be added later", {
+  root_dir <- withr::local_tempdir()
+
+  sm <- makeStudyMeta(
+    studyTitle = "Publish Target Study",
+    therapeuticArea = "TA_PLACEHOLDER",
+    studyType = "Characterization",
+    contributors = list(
+      setContributor(name = "Example Contributor", email = "contributor@example.org", role = "developer")
+    )
+  )
+
+  uly <- makeUlyssesStudySettings(
+    repoName = "publish_repo",
+    repoFolder = as.character(root_dir),
+    studyMeta = sm,
+    publishTargets = c("workbook", "deck")
+  )
+  testthat::expect_equal(uly$publishTargets, c("workbook", "deck"))
+
+  suppressMessages(uly$initUlyssesRepo(verbose = FALSE, openProject = FALSE))
+  repo_path <- fs::path(root_dir, "publish_repo")
+
+  # Declared targets exist, each with its own R/ for scripts (X-15).
+  for (rel_path in c("dissemination/publish/workbook/R", "dissemination/publish/deck/R")) {
+    testthat::expect_true(fs::dir_exists(fs::path(repo_path, rel_path)), info = rel_path)
+  }
+  # An undeclared target is absent, and so are the Study Hub files.
+  testthat::expect_false(fs::dir_exists(fs::path(repo_path, "dissemination/publish/quarto")))
+
+  # Added mid-study: the quarto target recovers studyTitle from the README.
+  suppressMessages(makePublishTarget("quarto", projectPath = repo_path))
+  testthat::expect_true(fs::file_exists(fs::path(repo_path, "dissemination/publish/quarto/_quarto.yml")))
+  testthat::expect_match(
+    readr::read_file(fs::path(repo_path, "dissemination/publish/quarto/_quarto.yml")),
+    "Publish Target Study",
+    fixed = TRUE
+  )
+
+  # Re-adding an existing target is a no-op, not an error.
+  testthat::expect_no_error(
+    suppressMessages(makePublishTarget("workbook", projectPath = repo_path))
+  )
+
+  # Unsupported targets are rejected at both entry points.
+  testthat::expect_error(makePublishTarget("pdf", projectPath = repo_path), "quarto")
+  testthat::expect_error(
+    suppressWarnings(makeUlyssesStudySettings(
+      repoName = "bad_repo", repoFolder = as.character(root_dir),
+      studyMeta = sm, publishTargets = "ppt"
+    )),
+    "subset"
+  )
 })
 
 testthat::test_that("addBlock appends and overwrite logic works for config.yml", {
