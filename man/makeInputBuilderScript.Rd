@@ -7,7 +7,7 @@
 makeInputBuilderScript(
   type,
   category = c("cohorts", "conceptSets"),
-  projectPath = here::here(),
+  projectPath = NULL,
   open = TRUE
 )
 }
@@ -18,7 +18,9 @@ For concept sets: "importAtlas" or "importCapr"}
 
 \item{category}{Character. Category of manifest to build. Options: "cohorts" or "conceptSets"}
 
-\item{projectPath}{Character. Path to the project root (defaults to current project)}
+\item{projectPath}{Character or NULL. Any path inside the study repository;
+the root is found by walking up from it. NULL (the default) starts from the
+working directory.}
 
 \item{open}{Logical. Whether to open the file after creating it (default TRUE)}
 }

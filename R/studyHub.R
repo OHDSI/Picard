@@ -1,29 +1,96 @@
-# This function takes the README and NEWS md files and updates to qmd for rendering
-knitIndexAndNews <- function(projectPath) {
+# The quarto publish target is OPTIONAL (D1/D3), so a study may legitimately not
+# have one. Every Study Hub entry point goes through this rather than failing
+# inside quarto with a missing-directory error.
+#
+# @return The Study Hub directory, invisibly.
+require_study_hub <- function(projectPath) {
+  docsPath <- fs::path(projectPath, "dissemination/publish/quarto") |>
+    fs::path_expand()
 
-  # copy readme to index file
-  readMeQmd <- readr::read_lines(
-    file = fs::path(projectPath, "README.md")
-  )
+  if (!fs::dir_exists(docsPath)) {
+    cli::cli_abort(c(
+      "This study has no {.val quarto} publish target: {.path {docsPath}} does not exist.",
+      i = "Add one with {.code makePublishTarget(\"quarto\")}, or declare it at init via {.arg publishTargets}."
+    ))
+  }
 
-  writeFileAndNotify(
-    x = readMeQmd,
-    repoPath = fs::path(projectPath, "dissemination/quarto"),
-    fileName = "index.qmd"
-  )
-
-  # copy news to
-  newsQmd <- readr::read_lines(
-    file = fs::path(projectPath, "NEWS.md")
-  )
-  writeFileAndNotify(
-    x = newsQmd,
-    repoPath = fs::path(projectPath, "dissemination/quarto"),
-    fileName = "news.qmd"
-  )
-  invisible(projectPath)
+  return(invisible(docsPath))
 }
 
+# Stamp a generated copy with the marker the package already uses for files
+# written from another source (`inst/agent/*.md` carries the same one).
+#
+# Placed *after* a YAML header where one exists: quarto requires the header to
+# be the first thing in the file, so a banner above it would break rendering.
+# `egp.md` has one; `README.md` and `NEWS.md` do not.
+mark_generated_copy <- function(lines, sourceFile) {
+  banner <- c(
+    "<!-- AUTO-GENERATED FILE. DO NOT EDIT DIRECTLY -->",
+    glue::glue(
+      "<!-- Edit {sourceFile} at the repository root. This copy is overwritten ",
+      "on every Study Hub build. -->"
+    ),
+    ""
+  )
+
+  hasHeader <- length(lines) > 0 && identical(trimws(lines[1]), "---")
+  if (!hasHeader) {
+    ll <- c(banner, lines)
+    return(ll)
+  }
+
+  closers <- which(trimws(lines) == "---")
+  closers <- closers[closers > 1]
+  if (length(closers) == 0) {
+    ll <- c(banner, lines)
+    return(ll)
+  }
+
+  headerEnd <- closers[1]
+  ll <- c(lines[seq_len(headerEnd)], "", banner, lines[-seq_len(headerEnd)])
+  return(ll)
+}
+
+# Copy the repository's authoritative documents into the Study Hub.
+#
+# `README.md`, `NEWS.md` and `egp.md` live at the repository root and are the
+# single source for their content (D2). The hub gets generated copies --
+# `index.qmd`, `news.qmd`, `egp.qmd` -- refreshed on every build, so editing a
+# copy by hand is pointless: the next build overwrites it. Each carries the
+# DO-NOT-EDIT marker saying so.
+#
+# @return The Study Hub directory, invisibly.
+syncRootDocsToHub <- function(projectPath) {
+  docsPath <- fs::path(projectPath, "dissemination/publish/quarto")
+
+  rootDocs <- list(
+    list(source = "README.md", target = "index.qmd"),
+    list(source = "NEWS.md", target = "news.qmd"),
+    list(source = "egp.md", target = "egp.qmd")
+  )
+
+  for (doc in rootDocs) {
+    sourcePath <- fs::path(projectPath, doc$source)
+    if (!fs::file_exists(sourcePath)) {
+      cli::cli_abort(c(
+        "Cannot build the Study Hub: {.file {doc$source}} is missing from the repository root.",
+        i = "It is an authoritative study document and the hub copies it to {.file {doc$target}}."
+      ))
+    }
+
+    copyLines <- readr::read_lines(file = sourcePath) |>
+      mark_generated_copy(sourceFile = doc$source)
+
+    writeFileAndNotify(
+      x = copyLines,
+      repoPath = docsPath,
+      rootPath = projectPath,
+      fileName = doc$target
+    )
+  }
+
+  return(invisible(docsPath))
+}
 
 initStudyHubFiles <- function(repoName,
                               repoFolder,
@@ -37,19 +104,11 @@ initStudyHubFiles <- function(repoName,
   ## Make folders for quarto
   foldersToCreate <- c("R", "images")
   fs::dir_create(
-    fs::path(repoPath, "dissemination/quarto", foldersToCreate)
+    fs::path(repoPath, "dissemination/publish/quarto", foldersToCreate)
   )
-  # add key files
-  egp <- readr::read_file(
-    file = fs::path_package("picard", "templates/EGP.qmd")
-  ) |>
-    glue::glue(.open = "<<", .close = ">>")
-
-  writeFileAndNotify(
-    x = egp,
-    repoPath = fs::path(repoPath, "dissemination/quarto"),
-    fileName = "egp.qmd"
-  )
+  # egp.qmd is NOT authored here. `egp.md` at the repository root is the
+  # authoritative document (D2); syncRootDocsToHub() copies it in at the end of
+  # this function, the same way README.md and NEWS.md are copied.
 
   # set upd hub quarto
   hubQuarto <- fs::path_package("picard", "templates/quartoWebsite.yml") |>
@@ -58,7 +117,8 @@ initStudyHubFiles <- function(repoName,
 
   writeFileAndNotify(
     x = hubQuarto,
-    repoPath = fs::path(repoPath, "dissemination/quarto"),
+    repoPath = fs::path(repoPath, "dissemination/publish/quarto"),
+    rootPath = repoPath,
     fileName = "_quarto.yml"
   )
 
@@ -69,7 +129,8 @@ initStudyHubFiles <- function(repoName,
 
   writeFileAndNotify(
     x = resultsFile,
-    repoPath = fs::path(repoPath, "dissemination/quarto"),
+    repoPath = fs::path(repoPath, "dissemination/publish/quarto"),
+    rootPath = repoPath,
     fileName = "results.qmd"
   )
 
@@ -80,12 +141,13 @@ initStudyHubFiles <- function(repoName,
 
   writeFileAndNotify(
     x = cssFile,
-    repoPath = fs::path(repoPath, "dissemination/quarto"),
+    repoPath = fs::path(repoPath, "dissemination/publish/quarto"),
+    rootPath = repoPath,
     fileName = "style.css"
   )
 
   # update index and news
-  knitIndexAndNews(projectPath = repoPath)
+  syncRootDocsToHub(projectPath = repoPath)
 
   # done
   invisible(repoPath)
@@ -100,24 +162,23 @@ buildStudyHub <- function(projectPath = here::here(), previewHub = TRUE) {
 
   require_pkg("quarto", "render the Study Hub")
 
-  cli::cat_rule("Build Study Hub")
+  docsPath <- require_study_hub(projectPath = projectPath)
 
-  cli::cat_bullet("Update Index and NEWS files", bullet = "info", bullet_col = "blue")
-  knitIndexAndNews(projectPath)
+  cli::cli_rule("Build Study Hub")
 
-  docsPath <- fs::path(projectPath, "dissemination/quarto") |>
-    fs::path_expand()
+  cli::cli_alert_info("Updating index and NEWS files")
+  syncRootDocsToHub(projectPath = projectPath)
 
-  cli::cat_bullet("Render Study Hub", bullet = "info", bullet_col = "blue")
+  cli::cli_alert_info("Rendering Study Hub")
   quarto::quarto_render(
     input = docsPath,
     as_job = FALSE
   )
 
   if (previewHub) {
-    indexFilePath <- fs::path(projectPath, "dissemination/quarto/_site/index.html")
+    indexFilePath <- fs::path(projectPath, "dissemination/publish/quarto/_site/index.html")
     #check <- fs::file_exists(indexFilePath)
-    cli::cat_bullet("Preview Study Hub", bullet = "pointer", bullet_col = "yellow")
+    cli::cli_alert_info("Previewing Study Hub")
     #launch preview
     utils::browseURL(indexFilePath)
   }
@@ -171,13 +232,10 @@ publishStudyHubPosit <- function(projectPath = here::here(),
   checkmate::assert_flag(noBrowser)
 
   projectPath <- fs::path_expand(projectPath)
-  docsPath <- fs::path(projectPath, "dissemination/quarto")
-  if (!fs::dir_exists(docsPath)) {
-    cli::cli_abort("Study Hub directory not found: {.path {docsPath}}")
-  }
+  docsPath <- require_study_hub(projectPath = projectPath)
 
   cli::cli_rule("Publish Study Hub")
-  knitIndexAndNews(projectPath)
+  syncRootDocsToHub(projectPath = projectPath)
   cli::cli_alert_info("Publishing Study Hub from {.path {fs::path_rel(docsPath)}}")
 
   publish_args <- list(

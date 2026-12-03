@@ -5,7 +5,7 @@
 \title{Reset Cohort Manifest}
 \usage{
 resetCohortManifest(
-  cohortsFolderPath = here::here("inputs/cohorts"),
+  cohortsFolderPath = NULL,
   scope = c("manifest", "full"),
   executionSettings = NULL,
   archive = FALSE,
@@ -13,8 +13,11 @@ resetCohortManifest(
 )
 }
 \arguments{
-\item{cohortsFolderPath}{Character. Path to the cohorts folder. Defaults to
-\code{here::here("inputs/cohorts")}.}
+\item{cohortsFolderPath}{Character or NULL. Any path inside the study
+repository; the root is discovered with \code{\link[=findStudyProjectRoot]{findStudyProjectRoot()}} by walking
+up from it, and the manifest is always read from
+\verb{<root>/inputs/cohorts/}. NULL (the default) starts from the working
+directory.}
 
 \item{scope}{Character. One of \code{"manifest"} (default) or \code{"full"}.
 Both delete the manifest database --- this function is a teardown. To clear

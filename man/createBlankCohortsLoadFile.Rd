@@ -4,14 +4,14 @@
 \alias{createBlankCohortsLoadFile}
 \title{Create Blank Cohorts Load File}
 \usage{
-createBlankCohortsLoadFile(
-  cohortsFolderPath = here::here("inputs/cohorts"),
-  openFile = TRUE
-)
+createBlankCohortsLoadFile(cohortsFolderPath = NULL, openFile = TRUE)
 }
 \arguments{
-\item{cohortsFolderPath}{Character. Path where the blank file will be created.
-Defaults to \code{here::here("inputs/cohorts")}. Creates the folder if it doesn't exist.}
+\item{cohortsFolderPath}{Character or NULL. Any path inside the study
+repository; the root is discovered with \code{\link[=findStudyProjectRoot]{findStudyProjectRoot()}} by walking
+up from it, and the manifest is always read from
+\verb{<root>/inputs/cohorts/}. NULL (the default) starts from the working
+directory.}
 
 \item{openFile}{Logical. If TRUE, opens the created file in the editor.
 Defaults to TRUE.}

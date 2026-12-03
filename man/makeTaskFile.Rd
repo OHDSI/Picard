@@ -8,7 +8,7 @@ makeTaskFile(
   nameOfTask,
   author = NULL,
   description = NULL,
-  projectPath = here::here(),
+  projectPath = NULL,
   openFile = TRUE
 )
 }
@@ -19,7 +19,9 @@ makeTaskFile(
 
 \item{description}{a description of the analysis task. Defaults to template text if NULL}
 
-\item{projectPath}{the path to the project}
+\item{projectPath}{Character or NULL. Any path inside the study repository;
+the root is found by walking up from it. NULL (the default) starts from the
+working directory.}
 
 \item{openFile}{toggle on whether the file should be opened}
 }

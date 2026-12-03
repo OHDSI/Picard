@@ -4,10 +4,12 @@
 \alias{initAgentMode}
 \title{Initialize or Restore Agent Mode for Cloned Repository}
 \usage{
-initAgentMode(projectPath = here::here(), verbose = TRUE, reset = FALSE)
+initAgentMode(projectPath = NULL, verbose = TRUE, reset = FALSE)
 }
 \arguments{
-\item{projectPath}{Character. Path to the Picard repository. Defaults to current working directory.}
+\item{projectPath}{Character or NULL. Any path inside the study repository;
+the root is found by walking up from it. NULL (the default) starts from the
+working directory.}
 
 \item{verbose}{Logical. Display informative messages during initialization. Default: TRUE}
 

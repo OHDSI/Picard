@@ -121,23 +121,41 @@ testthat::test_that("makeUlyssesStudySettings initializes a standard repository 
     "analysis/tasks",
     "exec/logs",
     "exec/results",
-    "dissemination/quarto",
-    "dissemination/export/merge",
-    "dissemination/export/pretty",
-    "dissemination/export/studyHubOutput",
-    "dissemination/documents",
-    "extras"
+    "dissemination/export",
+    "dissemination/pretty/R"
   )
 
   for (rel_path in expected_dirs) {
     testthat::expect_true(fs::dir_exists(fs::path(repo_path, rel_path)), info = rel_path)
   }
 
+  # Publishing is step 5 and optional (D1/D3): a study that declares no
+  # publishTargets gets no dissemination/publish/ folder at all.
+  testthat::expect_false(fs::dir_exists(fs::path(repo_path, "dissemination/publish")))
+
+  # Folders left to their make*() helper rather than the scaffold.
+  for (rel_path in c("analysis/src/sql", "inputs/cohorts/R/sql", "extras", "dissemination/documents")) {
+    testthat::expect_false(fs::dir_exists(fs::path(repo_path, rel_path)), info = rel_path)
+  }
+
+  # .gitattributes pins LF in the working tree. Manifest hashes are computed by
+  # reading definition files back off disk, so a CRLF checkout would make every
+  # input hash differently and show every cohort as drifted (cf. M7, which fixed
+  # the same defect on the write side).
+  gitattributes <- readr::read_lines(fs::path(repo_path, ".gitattributes"))
+  testthat::expect_true(any(grepl("^\\* text=auto eol=lf", gitattributes)))
+  testthat::expect_true(any(grepl("^\\*\\.json text eol=lf", gitattributes)))
+  # The committed manifests are SQLite databases; newline normalization would
+  # corrupt them, so they are marked binary rather than left to git's heuristic.
+  testthat::expect_true(any(grepl("^\\*\\.sqlite binary", gitattributes)))
+
   expected_files <- c(
     "config.yml",
     "README.md",
     "NEWS.md",
     "main.R",
+    "egp.md",
+    ".gitattributes",
     "AGENTS.md",
     ".agent/reference-docs/01-repository-structure.md",
     ".agent/skills/picard-capr-cohorts/SKILL.md",
@@ -226,13 +244,309 @@ testthat::test_that("initUlyssesRepo with allowExisting adds missing files witho
   testthat::expect_true(all(c("exec/", "AGENTS.md", ".agent/") %in% gitignore))
 
   for (rel_path in c("config.yml", "NEWS.md", "main.R", "AGENTS.md", "existing_repo.Rproj",
-                     "inputs/cohorts/R/import_atlas_cohort.R", "dissemination/quarto/_quarto.yml")) {
+                     "inputs/cohorts/R/import_atlas_cohort.R")) {
     testthat::expect_true(fs::file_exists(fs::path(repo_path, rel_path)), info = rel_path)
   }
 
   # An existing git repository is left for the user to commit.
   testthat::expect_error(gert::git_log(repo = repo_path))
   testthat::expect_true("main.R" %in% gert::git_status(repo = repo_path)$file)
+})
+
+testthat::test_that("file-adding verbs resolve the study from the path, not from here::here()", {
+  root_dir <- withr::local_tempdir()
+
+  make_study <- function(name) {
+    sm <- makeStudyMeta(
+      studyTitle = "Resolver Study",
+      therapeuticArea = "TA_PLACEHOLDER",
+      studyType = "Characterization",
+      contributors = list(
+        setContributor(name = "Example Contributor", email = "contributor@example.org", role = "developer")
+      )
+    )
+    uly <- makeUlyssesStudySettings(
+      repoName = name,
+      repoFolder = as.character(root_dir),
+      studyMeta = sm
+    )
+    suppressMessages(uly$initUlyssesRepo(verbose = FALSE, openProject = FALSE))
+    return(fs::path(root_dir, name))
+  }
+
+  study_a <- make_study("resolver_a")
+  study_b <- make_study("resolver_b")
+
+  src_files <- function(repo) {
+    as.character(fs::path_file(fs::dir_ls(fs::path(repo, "analysis/src"), type = "file")))
+  }
+
+  # An explicit projectPath is honoured from an unrelated working directory.
+  withr::with_dir(tempdir(), {
+    suppressMessages(makeSrcFile(fileName = "explicit", projectPath = as.character(study_a), openFile = FALSE))
+  })
+  testthat::expect_true("explicit.R" %in% src_files(study_a))
+
+  # NULL resolves by walking up, so a subdirectory of the study works.
+  withr::with_dir(fs::path(study_a, "analysis", "tasks"), {
+    suppressMessages(makeSrcFile(fileName = "from_subdir", openFile = FALSE))
+  })
+  testthat::expect_true("from_subdir.R" %in% src_files(study_a))
+
+  # The working directory wins over here::here(), which memoizes its answer for
+  # the session and would otherwise keep targeting whichever study came first.
+  withr::with_dir(study_b, {
+    suppressMessages(makeSrcFile(fileName = "in_b", openFile = FALSE))
+  })
+  testthat::expect_true("in_b.R" %in% src_files(study_b))
+  testthat::expect_false("in_b.R" %in% src_files(study_a))
+
+  # Pointed at a directory that is not a study, every verb aborts -- and leaves
+  # nothing behind. An unresolved fs::dir_create(recurse = TRUE) used to
+  # half-build a study skeleton before failing on the missing config.yml.
+  not_a_study <- fs::path(root_dir, "not_a_study")
+  fs::dir_create(not_a_study)
+
+  testthat::expect_error(
+    makeSrcFile(fileName = "f", projectPath = as.character(not_a_study), openFile = FALSE),
+    "study repository root"
+  )
+  testthat::expect_error(
+    makeSrcSqlFile(fileName = "f", projectPath = as.character(not_a_study), openFile = FALSE),
+    "study repository root"
+  )
+  testthat::expect_error(
+    makeTaskFile(nameOfTask = "t", projectPath = as.character(not_a_study), openFile = FALSE),
+    "study repository root"
+  )
+  testthat::expect_error(
+    makeDisseminationScript(name = "d", projectPath = as.character(not_a_study), open = FALSE),
+    "study repository root"
+  )
+
+  testthat::expect_length(fs::dir_ls(not_a_study, recurse = TRUE, all = TRUE), 0)
+})
+
+testthat::test_that("study metadata is persisted under config.yml's default block and reads back", {
+  root_dir <- withr::local_tempdir()
+
+  sm <- makeStudyMeta(
+    # A colon in the title would corrupt hand-assembled YAML; serialization goes
+    # through yaml::as.yaml() so it must survive the round trip.
+    studyTitle = "FILD: a title, with a colon",
+    therapeuticArea = "Respiratory",
+    studyType = "Characterization",
+    contributors = list(
+      setContributor(name = "Contributor One", email = "one@example.org", role = "developer"),
+      setContributor(name = "Contributor Two", email = "two@example.org", role = "reviewer")
+    ),
+    studyTags = c("OMOP", "OHDSI"),
+    studyDescription = "A study of things."
+  )
+
+  uly <- makeUlyssesStudySettings(
+    repoName = "meta_repo",
+    repoFolder = as.character(root_dir),
+    studyMeta = sm,
+    dbConnectionBlocks = list(makeBlock(
+      configBlockName = "optum_dod",
+      cdmDatabaseSchema = "cdm",
+      databaseName = "optum_v1",
+      cohortTable = "ct",
+      databaseLabel = "Optum DOD",
+      dbServer = "srv",
+      workDatabaseSchema = "work",
+      tempEmulationSchema = "work"
+    ))
+  )
+  suppressMessages(uly$initUlyssesRepo(verbose = FALSE, openProject = FALSE))
+
+  repo_path <- fs::path(root_dir, "meta_repo")
+  config_path <- fs::path(repo_path, "config.yml")
+
+  # The metadata lives under `default:`, which picard already reads with
+  # config::get(). Nothing new appears at the top level, so database config-block
+  # discovery -- setdiff(names(configList), reservedFields) -- is unaffected.
+  configList <- yaml::read_yaml(config_path, eval.expr = FALSE)
+  testthat::expect_setequal(names(configList), c("default", "optum_dod"))
+  testthat::expect_equal(
+    setdiff(names(configList), c("version", "projectName", "default")),
+    "optum_dod"
+  )
+
+  testthat::expect_equal(config::get("studyTitle", file = config_path), "FILD: a title, with a colon")
+  testthat::expect_equal(config::get("projectName", file = config_path), "meta_repo")
+  testthat::expect_equal(config::get("version", file = config_path), "0.0.1")
+
+  # The existing validators still accept the file.
+  withr::with_dir(repo_path, {
+    testthat::expect_no_error(suppressMessages(validateConfigYaml()))
+    testthat::expect_no_error(suppressMessages(validateConfigBlockCompleteness(configBlock = "optum_dod")))
+  })
+
+  # Round trip: loadStudyMeta() rebuilds an equivalent StudyMeta.
+  sm2 <- loadStudyMeta(projectPath = repo_path)
+  testthat::expect_s3_class(sm2, "StudyMeta")
+  testthat::expect_equal(
+    picard:::study_meta_to_list(sm2),
+    picard:::study_meta_to_list(sm)
+  )
+
+  # A study whose config predates the metadata change is told what is missing.
+  # This has to be a real study on disk, not a lone config.yml in a temp dir:
+  # loadStudyMeta() resolves the study root before reading any field, so a
+  # directory that is not a study aborts earlier, on the resolution step.
+  readr::write_lines(
+    "default:\n  projectName: meta_repo\n  version: 0.0.1",
+    config_path
+  )
+  testthat::expect_error(loadStudyMeta(projectPath = repo_path), "studyTitle")
+
+  # And a directory that is not a study at all fails on resolution instead.
+  not_a_study <- withr::local_tempdir()
+  testthat::expect_error(loadStudyMeta(projectPath = not_a_study), "study repository root")
+})
+
+testthat::test_that("egp.md is authored at the root and copied into the Study Hub", {
+  root_dir <- withr::local_tempdir()
+
+  sm <- makeStudyMeta(
+    studyTitle = "EGP Title Study",
+    therapeuticArea = "TA_PLACEHOLDER",
+    studyType = "Characterization",
+    contributors = list(
+      setContributor(name = "Example Contributor", email = "contributor@example.org", role = "developer")
+    )
+  )
+
+  uly <- makeUlyssesStudySettings(
+    repoName = "egp_repo",
+    repoFolder = as.character(root_dir),
+    studyMeta = sm,
+    publishTargets = "quarto"
+  )
+  suppressMessages(uly$initUlyssesRepo(verbose = FALSE, openProject = FALSE))
+
+  repo_path <- fs::path(root_dir, "egp_repo")
+  root_egp <- fs::path(repo_path, "egp.md")
+  hub_egp <- fs::path(repo_path, "dissemination/publish/quarto/egp.qmd")
+
+  # The root document is authored from the template with the study title filled in.
+  testthat::expect_true(fs::file_exists(root_egp))
+  root_lines <- readr::read_lines(root_egp)
+  testthat::expect_equal(root_lines[1], "# EGP Title Study")
+  testthat::expect_false(any(grepl("<<studyTitle>>", root_lines, fixed = TRUE)))
+
+  # The hub copy is exactly the root document plus the DO-NOT-EDIT marker, so a
+  # hand edit to the copy is pointless -- the next build overwrites it.
+  testthat::expect_true(fs::file_exists(hub_egp))
+  hub_lines <- readr::read_lines(hub_egp)
+  testthat::expect_match(hub_lines[1], "AUTO-GENERATED", fixed = TRUE)
+  testthat::expect_match(hub_lines[2], "egp.md", fixed = TRUE)
+  testthat::expect_equal(hub_lines[-(1:3)], root_lines)
+
+  # README.md and NEWS.md are copied the same way, for the same reason.
+  for (copy in c("index.qmd", "news.qmd")) {
+    first <- readr::read_lines(fs::path(repo_path, "dissemination/publish/quarto", copy), n_max = 1)
+    testthat::expect_match(first, "AUTO-GENERATED", fixed = TRUE, info = copy)
+  }
+
+  # A re-sync overwrites a hand edit to the copy.
+  readr::write_lines("# tampered", hub_egp)
+  suppressMessages(picard:::syncRootDocsToHub(projectPath = as.character(repo_path)))
+  testthat::expect_equal(readr::read_lines(hub_egp)[-(1:3)], root_lines)
+
+  # The root document is required: the hub cannot be built without it.
+  fs::file_delete(root_egp)
+  testthat::expect_error(
+    picard:::syncRootDocsToHub(projectPath = as.character(repo_path)),
+    "egp.md"
+  )
+})
+
+testthat::test_that("egp.md is scaffolded even when no publish target is declared", {
+  root_dir <- withr::local_tempdir()
+
+  sm <- makeStudyMeta(
+    studyTitle = "No Hub Study",
+    therapeuticArea = "TA_PLACEHOLDER",
+    studyType = "Characterization",
+    contributors = list(
+      setContributor(name = "Example Contributor", email = "contributor@example.org", role = "developer")
+    )
+  )
+  uly <- makeUlyssesStudySettings(
+    repoName = "no_hub_repo",
+    repoFolder = as.character(root_dir),
+    studyMeta = sm
+  )
+  suppressMessages(uly$initUlyssesRepo(verbose = FALSE, openProject = FALSE))
+
+  repo_path <- fs::path(root_dir, "no_hub_repo")
+
+  # egp.md is a pipeline document, not part of the optional publish layer, so it
+  # exists whether or not the study publishes a Study Hub.
+  testthat::expect_true(fs::file_exists(fs::path(repo_path, "egp.md")))
+  testthat::expect_false(fs::dir_exists(fs::path(repo_path, "dissemination/publish")))
+
+  # Adding the hub later brings the copy in from the root.
+  suppressMessages(makePublishTarget("quarto", projectPath = as.character(repo_path)))
+  testthat::expect_true(fs::file_exists(fs::path(repo_path, "dissemination/publish/quarto/egp.qmd")))
+})
+
+testthat::test_that("publish targets are scaffolded only when declared, and can be added later", {
+  root_dir <- withr::local_tempdir()
+
+  sm <- makeStudyMeta(
+    studyTitle = "Publish Target Study",
+    therapeuticArea = "TA_PLACEHOLDER",
+    studyType = "Characterization",
+    contributors = list(
+      setContributor(name = "Example Contributor", email = "contributor@example.org", role = "developer")
+    )
+  )
+
+  uly <- makeUlyssesStudySettings(
+    repoName = "publish_repo",
+    repoFolder = as.character(root_dir),
+    studyMeta = sm,
+    publishTargets = c("workbook", "deck")
+  )
+  testthat::expect_equal(uly$publishTargets, c("workbook", "deck"))
+
+  suppressMessages(uly$initUlyssesRepo(verbose = FALSE, openProject = FALSE))
+  repo_path <- fs::path(root_dir, "publish_repo")
+
+  # Declared targets exist, each with its own R/ for scripts (X-15).
+  for (rel_path in c("dissemination/publish/workbook/R", "dissemination/publish/deck/R")) {
+    testthat::expect_true(fs::dir_exists(fs::path(repo_path, rel_path)), info = rel_path)
+  }
+  # An undeclared target is absent, and so are the Study Hub files.
+  testthat::expect_false(fs::dir_exists(fs::path(repo_path, "dissemination/publish/quarto")))
+
+  # Added mid-study: the quarto target recovers studyTitle from the README.
+  suppressMessages(makePublishTarget("quarto", projectPath = repo_path))
+  testthat::expect_true(fs::file_exists(fs::path(repo_path, "dissemination/publish/quarto/_quarto.yml")))
+  testthat::expect_match(
+    readr::read_file(fs::path(repo_path, "dissemination/publish/quarto/_quarto.yml")),
+    "Publish Target Study",
+    fixed = TRUE
+  )
+
+  # Re-adding an existing target is a no-op, not an error.
+  testthat::expect_no_error(
+    suppressMessages(makePublishTarget("workbook", projectPath = repo_path))
+  )
+
+  # Unsupported targets are rejected at both entry points.
+  testthat::expect_error(makePublishTarget("pdf", projectPath = repo_path), "quarto")
+  testthat::expect_error(
+    suppressWarnings(makeUlyssesStudySettings(
+      repoName = "bad_repo", repoFolder = as.character(root_dir),
+      studyMeta = sm, publishTargets = "ppt"
+    )),
+    "subset"
+  )
 })
 
 testthat::test_that("addBlock appends and overwrite logic works for config.yml", {

@@ -446,6 +446,19 @@ setupAtlasSecretsKeyring <- function(secretsFilePath = "~/.picard/secrets.yml") 
   invisible(secretsFilePath)
 }
 
+# One bullet per credential, with the value interpolated by cli from a variable
+# in scope. Pre-building the strings and handing them to cli_bullets() -- which
+# glue-interpolates its input -- would break on any credential containing a
+# brace, and the atlas branch did not even parse: it used glue_col's
+# `{yellow {val}}` markup inside plain glue::glue().
+printCredentials <- function(keys) {
+  for (key in keys) {
+    value <- keyring::key_get("picard", username = key)
+    cli::cli_bullets(c("i" = "{key}: {.val {value}}"))
+  }
+  return(invisible(keys))
+}
+
 #' Review keyring credentials for picard service
 #'
 #' Lists all credentials stored in the "picard" keyring service with their
@@ -484,31 +497,16 @@ reviewKeyringCredentials <- function() {
   db_keys <- all_keys$username[grepl("_dbms|_server|_port|_user|_password|_connectionString", all_keys$username)]
   atlas_keys <- all_keys$username[grepl("^atlas_", all_keys$username)]
 
-  # get each credential
-  # first db_keys
-  db_val <- vector('list', length(db_keys))
-  for (i in seq_along(db_val)) {
-    val <- keyring::key_get("picard", username = db_keys[i])
-    db_val[i] <- glue::glue_col("{db_keys[i]}: {yellow {val}}")
-  }
-  
 
-  # next atlas
-  atlas_val <- vector('list', length(atlas_keys))
-  for (i in seq_along(atlas_val)) {
-    val <- keyring::key_get("picard", username = atlas_keys[i])
-    atlas_val[i] <- glue::glue("{atlas_keys[i]}: {yellow {val}}")
-  }
-  atlas_val <- do.call('c', atlas_val)
 
-  if (length(db_val) > 0) {
+  if (length(db_keys) > 0) {
     cli::cli_h2("Database Server Credentials in picard")
-    cli::cli_bullets(setNames(db_val, rep("i", length(db_val))))
+    printCredentials(keys = db_keys)
   }
 
-  if (length(atlas_val) > 0) {
+  if (length(atlas_keys) > 0) {
     cli::cli_h2("Atlas Credentials in picard")
-    cli::cli_bullets(setNames(atlas_val, rep("i", length(atlas_val))))
+    printCredentials(keys = atlas_keys)
   }
 
   invisible(all_keys)

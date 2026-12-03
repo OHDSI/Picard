@@ -4,12 +4,14 @@
 \alias{updateStudyVersion}
 \title{Function to update the study version}
 \usage{
-updateStudyVersion(versionNumber, projectPath = here::here())
+updateStudyVersion(versionNumber, projectPath = NULL)
 }
 \arguments{
 \item{versionNumber}{the semantic version number to set as the new project version: 1.0.0}
 
-\item{projectPath}{the path of the project, defaults to the directory of the active Ulysses project}
+\item{projectPath}{Character or NULL. Any path inside the study repository;
+the root is found by walking up from it. NULL (the default) starts from the
+working directory.}
 }
 \value{
 Invisibly returns the version number

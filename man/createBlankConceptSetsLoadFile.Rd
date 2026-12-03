@@ -4,14 +4,14 @@
 \alias{createBlankConceptSetsLoadFile}
 \title{Create Blank Concept Sets Load File}
 \usage{
-createBlankConceptSetsLoadFile(
-  conceptSetsFolderPath = here::here("inputs/conceptSets"),
-  openFile = TRUE
-)
+createBlankConceptSetsLoadFile(conceptSetsFolderPath = NULL, openFile = TRUE)
 }
 \arguments{
-\item{conceptSetsFolderPath}{Character. Path to the conceptSets folder.
-Defaults to \code{here::here("inputs/conceptSets")}.}
+\item{conceptSetsFolderPath}{Character or NULL. Any path inside the study
+repository; the root is discovered with \code{\link[=findStudyProjectRoot]{findStudyProjectRoot()}} by walking
+up from it, and the manifest is always read from
+\verb{<root>/inputs/conceptSets/}. NULL (the default) starts from the working
+directory.}
 
 \item{openFile}{Logical. If TRUE, opens the created file in the editor.
 Defaults to TRUE.}

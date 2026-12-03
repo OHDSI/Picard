@@ -5,7 +5,7 @@
 \title{Load Concept Set Manifest}
 \usage{
 loadConceptSetManifest(
-  conceptSetsFolderPath = here::here("inputs/conceptSets"),
+  conceptSetsFolderPath = NULL,
   executionSettings = NULL,
   autoSync = TRUE,
   orphanAction = c("warn", "remove"),
@@ -13,11 +13,11 @@ loadConceptSetManifest(
 )
 }
 \arguments{
-\item{conceptSetsFolderPath}{Character. Path to the conceptSets folder, or
-anywhere inside the study repository. Defaults to
-\code{here::here("inputs/conceptSets")}. The repository root is discovered with
-\code{\link[=findStudyProjectRoot]{findStudyProjectRoot()}} and the manifest is always read from
-\verb{<root>/inputs/conceptSets/conceptSetManifest.sqlite}.}
+\item{conceptSetsFolderPath}{Character or NULL. Any path inside the study
+repository; the root is discovered with \code{\link[=findStudyProjectRoot]{findStudyProjectRoot()}} by walking
+up from it, and the manifest is always read from
+\verb{<root>/inputs/conceptSets/}. NULL (the default) starts from the working
+directory.}
 
 \item{executionSettings}{ExecutionSettings object. Optional.}
 

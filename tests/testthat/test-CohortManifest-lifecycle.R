@@ -1217,3 +1217,82 @@ testthat::test_that("a re-baselined row is unchanged on the next sync", {
     "unchanged"
   )
 })
+
+# Testing: the manifest free functions resolve which study they act on by
+# walking up from the given path (or the working directory), rather than
+# trusting a `here::here()` default that memoizes its answer for the session.
+testthat::test_that("manifest helpers resolve the study from the path, not here::here()", {
+  root_dir <- withr::local_tempdir()
+
+  make_study <- function(name) {
+    sm <- makeStudyMeta(
+      studyTitle = "Resolver Study",
+      therapeuticArea = "TA_PLACEHOLDER",
+      studyType = "Characterization",
+      contributors = list(
+        setContributor(name = "Example Contributor", email = "contributor@example.org", role = "developer")
+      )
+    )
+    uly <- makeUlyssesStudySettings(
+      repoName = name,
+      repoFolder = as.character(root_dir),
+      studyMeta = sm
+    )
+    suppressMessages(uly$initUlyssesRepo(verbose = FALSE, openProject = FALSE))
+    return(fs::path(root_dir, name))
+  }
+
+  study_a <- make_study("mf_a")
+  study_b <- make_study("mf_b")
+
+  cohort_db <- function(repo) fs::path(repo, "inputs/cohorts/cohortManifest.sqlite")
+  concept_db <- function(repo) fs::path(repo, "inputs/conceptSets/conceptSetManifest.sqlite")
+
+  # NULL resolves by walking up, so a subdirectory of the study works and only
+  # that study is touched.
+  withr::with_dir(fs::path(study_a, "analysis", "tasks"), {
+    suppressMessages(initCohortManifest())
+  })
+  testthat::expect_true(fs::file_exists(cohort_db(study_a)))
+  testthat::expect_false(fs::file_exists(cohort_db(study_b)))
+
+  # The working directory wins over here::here(), which would keep naming
+  # whichever study the session saw first.
+  withr::with_dir(study_b, {
+    suppressMessages(initConceptSetManifest())
+  })
+  testthat::expect_true(fs::file_exists(concept_db(study_b)))
+  testthat::expect_false(fs::file_exists(concept_db(study_a)))
+
+  not_a_study <- fs::path(root_dir, "not_a_study")
+  fs::dir_create(not_a_study)
+
+  # createBlank*() used to fs::dir_create() wherever it was pointed, with no
+  # check that the target was a study.
+  testthat::expect_error(
+    createBlankCohortsLoadFile(cohortsFolderPath = as.character(not_a_study), openFile = FALSE),
+    "study repository root"
+  )
+  testthat::expect_error(
+    createBlankConceptSetsLoadFile(conceptSetsFolderPath = as.character(not_a_study), openFile = FALSE),
+    "study repository root"
+  )
+  testthat::expect_length(fs::dir_ls(not_a_study, recurse = TRUE, all = TRUE), 0)
+
+  # reset*() is the one that matters most: it builds its delete targets from
+  # this path, so an unresolved argument naming another study would have deleted
+  # that study's inputs.
+  testthat::expect_error(
+    resetCohortManifest(cohortsFolderPath = as.character(not_a_study), confirm = FALSE),
+    "study repository root"
+  )
+  testthat::expect_error(
+    resetConceptSetManifest(conceptSetsFolderPath = as.character(not_a_study), confirm = FALSE),
+    "study repository root"
+  )
+
+  # Scoped to a real study it still tears that study down, and only that one.
+  suppressMessages(resetCohortManifest(cohortsFolderPath = as.character(study_a), confirm = FALSE))
+  testthat::expect_false(fs::file_exists(cohort_db(study_a)))
+  testthat::expect_true(fs::file_exists(concept_db(study_b)))
+})

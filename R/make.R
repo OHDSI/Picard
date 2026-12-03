@@ -171,6 +171,198 @@ setDbConfigBlock <- function(configBlockName,
   )
 }
 
+# Flatten a StudyMeta object into a plain list for YAML serialization. Keys are
+# kept even when NULL (rendered as `~`) so the generated `config.yml` documents
+# the full shape rather than only the fields a given study filled in.
+study_meta_to_list <- function(studyMeta) {
+  contributors <- purrr::map(
+    studyMeta$contributors,
+    function(contributor) {
+      ll <- list(
+        name = contributor$name,
+        email = contributor$email,
+        role = contributor$role
+      )
+      return(ll)
+    }
+  )
+
+  metaList <- list(
+    studyTitle = studyMeta$studyTitle,
+    therapeuticArea = studyMeta$therapeuticArea,
+    studyType = studyMeta$studyType,
+    studyDescription = studyMeta$studyDescription,
+    contributors = contributors,
+    studyTags = studyMeta$studyTags,
+    studyLinks = studyMeta$studyLinks
+  )
+  return(metaList)
+}
+
+# Render a StudyMeta object as YAML indented for inclusion under `config.yml`'s
+# `default:` block, which is where picard already keeps repo-wide settings
+# (`projectName`, `version`) and reads them back with `config::get()`.
+#
+# Serialization goes through `yaml::as.yaml()` rather than string assembly so a
+# title containing a colon, a quote or a newline cannot corrupt the file.
+study_meta_yaml_block <- function(studyMeta) {
+  metaList <- study_meta_to_list(studyMeta = studyMeta)
+  yamlLines <- yaml::as.yaml(metaList) |>
+    stringr::str_split_1(pattern = "\n")
+  yamlLines <- yamlLines[nzchar(yamlLines)]
+
+  indented <- paste0("  ", yamlLines) |>
+    glue::glue_collapse(sep = "\n")
+  return(indented)
+}
+
+#' @title Load a study's metadata from config.yml
+#' @description Read back the study metadata that \code{initUlyssesRepo()} wrote into
+#'   \code{config.yml}'s \code{default:} block and rebuild it as a
+#'   \code{StudyMeta} object.
+#'
+#'   \code{config.yml} is the repository's structured record of the options the study
+#'   was initialized with, so this is the supported way to recover them. \code{README.md}
+#'   is a rendered cover page, not a source.
+#' @param projectPath Character or NULL. Any path inside the study repository;
+#'   the root is found by walking up from it. NULL (the default) starts from the
+#'   working directory.
+#' @returns A \code{StudyMeta} R6 object.
+#' @export
+loadStudyMeta <- function(projectPath = NULL) {
+  projectPath <- resolveStudyPath(projectPath = projectPath)
+
+  configFilePath <- fs::path(projectPath, "config.yml")
+  if (!fs::file_exists(configFilePath)) {
+    cli::cli_abort("No {.file config.yml} at {.path {projectPath}}.")
+  }
+
+  readField <- function(field) {
+    value <- config::get(field, file = configFilePath)
+    return(value)
+  }
+
+  studyTitle <- readField("studyTitle")
+  if (is.null(studyTitle)) {
+    cli::cli_abort(c(
+      "{.file config.yml} carries no {.field studyTitle}.",
+      i = "Repositories scaffolded before study metadata moved into {.file config.yml} do not have it. Add the fields under {.code default:} by hand, or pass the values directly."
+    ))
+  }
+
+  contributors <- purrr::map(
+    readField("contributors"),
+    function(contributor) {
+      ll <- ContributorLine$new(
+        name = contributor$name,
+        email = contributor$email,
+        role = contributor$role
+      )
+      return(ll)
+    }
+  )
+
+  studyMeta <- StudyMeta$new(
+    studyTitle = studyTitle,
+    therapeuticArea = readField("therapeuticArea"),
+    studyType = readField("studyType"),
+    contributors = contributors,
+    studyLinks = readField("studyLinks"),
+    studyTags = readField("studyTags"),
+    studyDescription = readField("studyDescription")
+  )
+  return(studyMeta)
+}
+
+# Single source of truth for the publish targets picard supports (D3). Keyed by
+# the folder name created under `dissemination/publish/`; the value is the
+# user-facing label.
+#
+# Publish is step 5 of the run and is OPTIONAL (D1), so none of these folders is
+# scaffolded unless a study declares it -- see `makeUlyssesStudySettings()`'s
+# `publishTargets` and `makePublishTarget()`.
+picard_publish_targets <- function() {
+  targets <- c(
+    quarto = "Quarto website",
+    workbook = "Excel workbook",
+    deck = "PowerPoint deck"
+  )
+  return(targets)
+}
+
+# Create one publish target's folder tree. Sources live under `<target>/R/` so a
+# target's scripts stay separable from its build output, which is gitignored
+# (X-15). `quarto` does not route through here: `initStudyHubFiles()` owns that
+# target's folders and its template files.
+create_publish_target_folder <- function(repoPath, target) {
+  targetPath <- fs::path(repoPath, "dissemination/publish", target)
+  fs::dir_create(fs::path(targetPath, "R"), recurse = TRUE)
+  fs::file_create(fs::path(targetPath, "R", ".gitkeep"))
+  return(invisible(targetPath))
+}
+
+#' @title Add a publish target to an existing study repository
+#' @description Create the folders for one optional publish target under
+#'   \code{dissemination/publish/}. Publishing is step 5 of a pipeline run and is
+#'   optional, so these folders are not scaffolded by
+#'   \code{initUlyssesRepo()} unless the study declared them via
+#'   \code{makeUlyssesStudySettings()}'s \code{publishTargets}. Use this function to
+#'   add one later, mid-study.
+#'
+#'   Three targets are supported: \code{"quarto"} (a Study Hub website),
+#'   \code{"workbook"} (an Excel workbook) and \code{"deck"} (a PowerPoint deck).
+#'   \code{"quarto"} additionally writes the Study Hub template files;
+#'   the other two create \code{<target>/R/} for the scripts that build them.
+#' @param target Character. One of \code{"quarto"}, \code{"workbook"} or \code{"deck"}.
+#' @param projectPath Character or NULL. Any path inside the study repository;
+#'   the root is found by walking up from it. NULL (the default) starts from the
+#'   working directory.
+#' @param studyTitle Character. Study title, used only by the \code{"quarto"}
+#'   target. When \code{NULL} (the default) it is read from \code{config.yml}'s
+#'   \code{default:} block. Pass it explicitly for a repository scaffolded before
+#'   study metadata moved into \code{config.yml}.
+#' @returns The created target path, invisibly.
+#' @export
+makePublishTarget <- function(target,
+                              projectPath = NULL,
+                              studyTitle = NULL) {
+  checkmate::assert_choice(x = target, choices = names(picard_publish_targets()))
+  projectPath <- resolveStudyPath(projectPath = projectPath)
+  checkmate::assert_string(x = studyTitle, null.ok = TRUE)
+
+  targetPath <- fs::path(projectPath, "dissemination/publish", target)
+  if (fs::dir_exists(targetPath)) {
+    cli::cli_alert_info(
+      "Publish target {.val {target}} already exists at {.path {fs::path_rel(targetPath, projectPath)}}"
+    )
+    return(invisible(targetPath))
+  }
+
+  if (target == "quarto") {
+    if (is.null(studyTitle)) {
+      studyTitle <- config::get("studyTitle", file = fs::path(projectPath, "config.yml"))
+    }
+    if (is.null(studyTitle)) {
+      cli::cli_abort(c(
+        "Cannot determine the study title for the {.val quarto} target.",
+        i = "{.file config.yml} carries no {.field studyTitle}. Pass {.arg studyTitle} explicitly."
+      ))
+    }
+    initStudyHubFiles(
+      repoName = as.character(fs::path_file(projectPath)),
+      repoFolder = as.character(fs::path_dir(projectPath)),
+      studyTitle = studyTitle
+    )
+  } else {
+    create_publish_target_folder(repoPath = projectPath, target = target)
+  }
+
+  cli::cli_alert_success(
+    "Added {picard_publish_targets()[[target]]} publish target at {.path {fs::path_rel(targetPath, projectPath)}}"
+  )
+  return(invisible(targetPath))
+}
+
 #' @title Make Ulysses Study Settings
 #' @param repoName the name of repo as a character string
 #' @param repoFolder the folder path where the repo is stored in local as a character string
@@ -178,6 +370,11 @@ setDbConfigBlock <- function(configBlockName,
 #' @param dbConnectionBlocks a list of DbConfigBlock R6 classes specifying the databases to connect (optional)
 #' @param gitRemote a remote url used to clone and set remote git
 #' @param renvLockFile file path to a renvLockFile file
+#' @param publishTargets Character vector of optional publish targets to scaffold:
+#'   any of \code{"quarto"} (Study Hub website), \code{"workbook"} (Excel workbook)
+#'   and \code{"deck"} (PowerPoint deck). Publishing is optional, so the default
+#'   \code{NULL} scaffolds no \code{dissemination/publish/} folders at all. Add one
+#'   later with \code{\link{makePublishTarget}}.
 #' @returns A UlyssesStudy R6 class with the ulysses study details to make
 #' @export
 makeUlyssesStudySettings <- function(repoName,
@@ -185,7 +382,8 @@ makeUlyssesStudySettings <- function(repoName,
                                      studyMeta,
                                      dbConnectionBlocks = NULL,
                                      gitRemote = NULL,
-                                     renvLockFile = NULL) {
+                                     renvLockFile = NULL,
+                                     publishTargets = NULL) {
   if (is.null(dbConnectionBlocks) || length(dbConnectionBlocks) == 0) {
     cli::cli_alert_warning("No database connection blocks provided. config.yml will be generated as a skeleton - add blocks later with makeBlock() or edit config.yml directly.")
   }
@@ -195,7 +393,8 @@ makeUlyssesStudySettings <- function(repoName,
     studyMeta = studyMeta,
     dbConnectionBlocks = dbConnectionBlocks,
     gitRemote = gitRemote,
-    renvLockFile = renvLockFile
+    renvLockFile = renvLockFile,
+    publishTargets = publishTargets
   )
 }
 
@@ -416,16 +615,19 @@ setOutputFolder <- function(executionSettings, pipelineVersion, taskName, execPa
 #' @param nameOfTask The name of the analysis task script
 #' @param author the name of the person authoring the file. Defaults to template text if NULL
 #' @param description a description of the analysis task. Defaults to template text if NULL
-#' @param projectPath the path to the project
+#' @param projectPath Character or NULL. Any path inside the study repository;
+#'   the root is found by walking up from it. NULL (the default) starts from the
+#'   working directory.
 #' @param openFile toggle on whether the file should be opened
 #' @export
 makeTaskFile <- function(
     nameOfTask,
     author = NULL,
     description = NULL,
-    projectPath = here::here(),
+    projectPath = NULL,
     openFile = TRUE) {
 
+  projectPath <- resolveStudyPath(projectPath = projectPath)
   analysisFolderPath <- fs::path(projectPath, "analysis/tasks")
   dirF <- fs::dir_ls(path = analysisFolderPath, type = "file")
   nFiles <- length(dirF) + 1
@@ -457,26 +659,16 @@ makeTaskFile <- function(
     )
 
 
-  txt <- glue::glue_col("Write {cyan {taskName}} to {yellow {analysisFolderPath}}")
-  cli::cat_bullet(
-    txt,
-    bullet = "tick",
-    bullet_col = "green"
-  )
-
-  # write the new file to analysis/task
+  taskFilePath <- fs::path(analysisFolderPath, newName, ext = "R")
   readr::write_file(
     x = taskTemplate,
-    file = fs::path(analysisFolderPath, newName, ext = "R")
+    file = taskFilePath
   )
+  cli::cli_alert_success("Created {.file {fs::path_rel(taskFilePath, start = projectPath)}}")
 
   if (openFile) {
-    rstudio_navigate_to_file(file = fs::path(analysisFolderPath, newName, ext = "R"))
-    cli::cat_bullet(
-      "Navigating to new task file",
-      bullet = "info",
-      bullet_col = "blue"
-    )
+    rstudio_navigate_to_file(file = taskFilePath)
+    cli::cli_alert_info("Opening {.file {fs::path_file(taskFilePath)}} for edits")
   }
 
   invisible(taskTemplate)
@@ -489,7 +681,9 @@ makeTaskFile <- function(
 #' @param fileName The name of the source file (e.g., "custom_analysis_functions")
 #' @param author The name of the author. Defaults to template text if NULL
 #' @param description A brief description of what the utilities in this file do. Defaults to template text if NULL
-#' @param projectPath The path to the project (defaults to current project)
+#' @param projectPath Character or NULL. Any path inside the study repository;
+#'   the root is found by walking up from it. NULL (the default) starts from the
+#'   working directory.
 #' @param openFile Whether to open the file after creating it (default TRUE)
 #' @return Invisible character string containing the template content
 #' @details Source files are utility files that contain reusable functions sourced by one or more task files.
@@ -512,9 +706,10 @@ makeSrcFile <- function(
     fileName,
     author = NULL,
     description = NULL,
-    projectPath = here::here(),
+    projectPath = NULL,
     openFile = TRUE) {
 
+  projectPath <- resolveStudyPath(projectPath = projectPath)
   srcFolderPath <- fs::path(projectPath, "analysis/src")
 
   # Ensure src directory exists
@@ -549,27 +744,16 @@ makeSrcFile <- function(
       .close = ">>"
     )
 
-  # Display message
-  txt <- glue::glue_col("Write {cyan {fileName}.R} to {yellow {srcFolderPath}}")
-  cli::cat_bullet(
-    txt,
-    bullet = "tick",
-    bullet_col = "green"
-  )
-
-  # Write the file
+  srcFilePath <- fs::path(srcFolderPath, fileName, ext = "R")
   readr::write_file(
     x = srcTemplate,
-    file = fs::path(srcFolderPath, fileName, ext = "R")
+    file = srcFilePath
   )
+  cli::cli_alert_success("Created {.file {fs::path_rel(srcFilePath, start = projectPath)}}")
 
   if (openFile) {
-    rstudio_navigate_to_file(file = fs::path(srcFolderPath, fileName, ext = "R"))
-    cli::cat_bullet(
-      "Navigating to new source file",
-      bullet = "info",
-      bullet_col = "blue"
-    )
+    rstudio_navigate_to_file(file = srcFilePath)
+    cli::cli_alert_info("Opening {.file {fs::path_file(srcFilePath)}} for edits")
   }
 
   invisible(srcTemplate)
@@ -582,7 +766,9 @@ makeSrcFile <- function(
 #' @param fileName The name of the SQL file (e.g., "condition_occurrence_query")
 #' @param author The name of the author. Defaults to template text if NULL
 #' @param description A brief description of what this query does. Defaults to template text if NULL
-#' @param projectPath The path to the project (defaults to current project)
+#' @param projectPath Character or NULL. Any path inside the study repository;
+#'   the root is found by walking up from it. NULL (the default) starts from the
+#'   working directory.
 #' @param openFile Whether to open the file after creating it (default TRUE)
 #' @return Invisible character string containing the template content
 #' @details SQL files in src/sql are parameterized queries meant to be rendered with SqlRender::render()
@@ -605,9 +791,10 @@ makeSrcSqlFile <- function(
     fileName,
     author = NULL,
     description = NULL,
-    projectPath = here::here(),
+    projectPath = NULL,
     openFile = TRUE) {
 
+  projectPath <- resolveStudyPath(projectPath = projectPath)
   sqlFolderPath <- fs::path(projectPath, "analysis/src/sql")
 
   # Ensure sql directory exists
@@ -640,27 +827,16 @@ makeSrcSqlFile <- function(
       studyName = studyName
     )
 
-  # Display message
-  txt <- glue::glue_col("Write {cyan {fileName}.sql} to {yellow {sqlFolderPath}}")
-  cli::cat_bullet(
-    txt,
-    bullet = "tick",
-    bullet_col = "green"
-  )
-
-  # Write the file
+  sqlFilePath <- fs::path(sqlFolderPath, fileName, ext = "sql")
   readr::write_file(
     x = sqlTemplate,
-    file = fs::path(sqlFolderPath, fileName, ext = "sql")
+    file = sqlFilePath
   )
+  cli::cli_alert_success("Created {.file {fs::path_rel(sqlFilePath, start = projectPath)}}")
 
   if (openFile) {
-    rstudio_navigate_to_file(file = fs::path(sqlFolderPath, fileName, ext = "sql"))
-    cli::cat_bullet(
-      "Navigating to new SQL file",
-      bullet = "info",
-      bullet_col = "blue"
-    )
+    rstudio_navigate_to_file(file = sqlFilePath)
+    cli::cli_alert_info("Opening {.file {fs::path_file(sqlFilePath)}} for edits")
   }
 
   invisible(sqlTemplate)
@@ -971,7 +1147,9 @@ ensure_agent_gitignore <- function(repoPath) {
 #'   Agent mode provides any coding agent (Claude Code, GitHub Copilot, Cursor, etc.) with study
 #'   context through a root AGENTS.md file plus reference docs and skills in `.agent/`.
 #'
-#' @param projectPath Character. Path to the Picard repository. Defaults to current working directory.
+#' @param projectPath Character or NULL. Any path inside the study repository;
+#'   the root is found by walking up from it. NULL (the default) starts from the
+#'   working directory.
 #' @param verbose Logical. Display informative messages during initialization. Default: TRUE
 #' @param reset Logical. If TRUE, replace any existing agent files with fresh copies from
 #'   the installed picard (and Capr) version. This deletes `AGENTS.md` and the entire
@@ -1013,7 +1191,8 @@ ensure_agent_gitignore <- function(repoPath) {
 #'   # After upgrading picard, refresh agent files to the installed version
 #'   initAgentMode(reset = TRUE)
 #' }
-initAgentMode <- function(projectPath = here::here(), verbose = TRUE, reset = FALSE) {
+initAgentMode <- function(projectPath = NULL, verbose = TRUE, reset = FALSE) {
+  projectPath <- resolveStudyPath(projectPath = projectPath)
   checkmate::assert_flag(reset)
   projectPath <- fs::path_expand(projectPath)
   repoPath <- projectPath
@@ -1132,7 +1311,9 @@ initAgentMode <- function(projectPath = here::here(), verbose = TRUE, reset = FA
 #'   For cohorts: "importAtlas", "importCapr", "importSql", or "buildDependentCohorts"
 #'   For concept sets: "importAtlas" or "importCapr"
 #' @param category Character. Category of manifest to build. Options: "cohorts" or "conceptSets"
-#' @param projectPath Character. Path to the project root (defaults to current project)
+#' @param projectPath Character or NULL. Any path inside the study repository;
+#'   the root is found by walking up from it. NULL (the default) starts from the
+#'   working directory.
 #' @param open Logical. Whether to open the file after creating it (default TRUE)
 #' @return Invisibly returns the template content as a character string
 #' @details
@@ -1165,8 +1346,10 @@ initAgentMode <- function(projectPath = here::here(), verbose = TRUE, reset = FA
 #' }
 makeInputBuilderScript <- function(type,
                            category = c("cohorts", "conceptSets"),
-                           projectPath = here::here(),
+                           projectPath = NULL,
                            open = TRUE) {
+
+  projectPath <- resolveStudyPath(projectPath = projectPath)
 
   # Validate arguments
   category <- match.arg(category)
@@ -1225,24 +1408,12 @@ makeInputBuilderScript <- function(type,
       .close = ">>"
     )
   
-  # Display message
-  txt <- glue::glue_col("Create {cyan {fileName}.R} in {yellow {fs::path_rel(builderFolderPath)}}")
-  cli::cat_bullet(
-    txt,
-    bullet = "tick",
-    bullet_col = "green"
-  )
-  
-  # Write the file
   readr::write_file(x = loadScriptTemplate, file = filePath)
-  
+  cli::cli_alert_success("Created {.file {fs::path_rel(filePath, start = projectPath)}}")
+
   if (open) {
     rstudio_navigate_to_file(file = filePath)
-    cli::cat_bullet(
-      "Opening builder script",
-      bullet = "info",
-      bullet_col = "blue"
-    )
+    cli::cli_alert_info("Opening {.file {fs::path_file(filePath)}} for edits")
   }
   
   invisible(loadScriptTemplate)
@@ -1259,7 +1430,9 @@ makeInputBuilderScript <- function(type,
 #' @param name Character. Name/description of the dissemination script purpose
 #'   (e.g., "format_results", "excel_export", "studyhub_upload"). Will be converted to snake_case.
 #'   Defaults to "format_results" if not specified.
-#' @param projectPath Character. Path to the project root directory.
+#' @param projectPath Character or NULL. Any path inside the study repository;
+#'   the root is found by walking up from it. NULL (the default) starts from the
+#'   working directory.
 #'   Defaults to \code{here::here()}.
 #' @param open Logical. If TRUE (default), opens the created script in RStudio editor
 #'   for immediate editing.
@@ -1299,8 +1472,10 @@ makeInputBuilderScript <- function(type,
 #' @export
 makeDisseminationScript <- function(
     name = "format_results",
-    projectPath = here::here(),
+    projectPath = NULL,
     open = TRUE) {
+
+  projectPath <- resolveStudyPath(projectPath = projectPath)
 
   # Create dissemination directory structure
   diss_folder_path <- fs::path(projectPath, "dissemination/pretty/R")
@@ -1332,24 +1507,12 @@ makeDisseminationScript <- function(
   disseminationTemplate <- readr::read_file(templatePath) |>
     glue::glue(study_name = studyName, .open = "<<", .close = ">>")
 
-  # Display message
-  txt <- glue::glue_col("Create {cyan {file_name}.R} in {yellow {fs::path_rel(diss_folder_path)}}")
-  cli::cat_bullet(
-    txt,
-    bullet = "tick",
-    bullet_col = "green"
-  )
-
-  # Write the file
   readr::write_file(x = disseminationTemplate, file = filePath)
+  cli::cli_alert_success("Created {.file {fs::path_rel(filePath, start = projectPath)}}")
 
   if (open) {
     rstudio_navigate_to_file(file = filePath)
-    cli::cat_bullet(
-      "Opening dissemination script",
-      bullet = "info",
-      bullet_col = "blue"
-    )
+    cli::cli_alert_info("Opening {.file {fs::path_file(filePath)}} for edits")
   }
 
   invisible(disseminationTemplate)

@@ -1,11 +1,14 @@
 #' @title Function to update the study version
 #' @param versionNumber the semantic version number to set as the new project version: 1.0.0
-#' @param projectPath the path of the project, defaults to the directory of the active Ulysses project
+#' @param projectPath Character or NULL. Any path inside the study repository;
+#'   the root is found by walking up from it. NULL (the default) starts from the
+#'   working directory.
 #' @description Updates the version across the project including config.yml, README.md, and NEWS.md.
 #'   Prompts the user to document changes from the pipeline run as bullet points which are added to NEWS.
 #' @return Invisibly returns the version number
 #' @export
-updateStudyVersion <- function(versionNumber, projectPath = here::here()) {
+updateStudyVersion <- function(versionNumber, projectPath = NULL) {
+  projectPath <- resolveStudyPath(projectPath = projectPath)
   
   cli::cli_rule("Update Study Version")
   
@@ -445,12 +448,8 @@ execute_task <- function(taskFile, configBlock, pipelineVersion = "dev",
                         renvLockHash = renvLockHash)
   }
 
-  cli::cat_rule(glue::glue_col("Run Task: {yellow {taskFile}}"))
-  cli::cat_bullet(
-    glue::glue_col("Using config: {green {configBlock}}"),
-    bullet = "info",
-    bullet_col = "blue"
-  )
+  cli::cli_rule("Run Task: {.file {taskFile}}")
+  cli::cli_alert_info("Using config block {.val {configBlock}}")
 
 
   fullTaskFilePath <- fs::path("analysis/tasks", taskFile) |>
@@ -1275,11 +1274,12 @@ addMainFile <- function(repoName, repoFolder, configBlocks, studyName) {
     readr::read_file() |>
     glue::glue()
 
-  actionItem(glue::glue_col("Initialize Main Exec File: {green {fs::path(repoPath, 'main.R')}}"))
+  mainPath <- fs::path(repoPath, "main.R")
   readr::write_file(
     x = mainR,
-    file = fs::path(repoPath, "main.R")
+    file = mainPath
   )
+  cli::cli_alert_success("Created {.file {fs::path_rel(mainPath, start = repoPath)}}")
   invisible(mainR)
 
 }
@@ -1312,11 +1312,12 @@ addTestMainFile <- function(repoName, repoFolder, configBlocks, studyName) {
     readr::read_file() |>
     glue::glue()
   
-  actionItem(glue::glue_col("Initialize Test Main Exec File: {green {fs::path(extrasPath, 'test_main.R')}}"))
+  testMainPath <- fs::path(extrasPath, "test_main.R")
   readr::write_file(
     x = testMainR,
-    file = fs::path(extrasPath, "test_main.R")
+    file = testMainPath
   )
+  cli::cli_alert_success("Created {.file {fs::path_rel(testMainPath, start = repoPath)}}")
   invisible(testMainR)
 }
 

@@ -37,6 +37,9 @@ UlyssesStudy <- R6::R6Class(
     #' @param dbConnectionBlocks List of DbConfigBlock objects. Optional database configurations.
     #' @param gitRemote Character string. Optional URL for git remote repository.
     #' @param renvLockFile Character string. Optional path to renv lock file for reproducibility.
+    #' @param publishTargets Character vector. Optional publish targets to scaffold --
+    #'   any of `"quarto"`, `"workbook"` and `"deck"`. Publishing is optional, so the
+    #'   default `NULL` scaffolds no `dissemination/publish/` folders.
     #'
     #' @return Invisibly returns self for method chaining.
     initialize = function(repoName,
@@ -44,7 +47,8 @@ UlyssesStudy <- R6::R6Class(
                           studyMeta,
                           dbConnectionBlocks = NULL,
                           gitRemote = NULL,
-                          renvLockFile = NULL
+                          renvLockFile = NULL,
+                          publishTargets = NULL
     ) {
 
       checkmate::assert_string(x = repoName, min.chars = 1)
@@ -66,6 +70,13 @@ UlyssesStudy <- R6::R6Class(
 
       checkmate::assert_string(x = renvLockFile, null.ok = TRUE)
       private[[".renvLockFile"]] <- renvLockFile
+
+      checkmate::assert_subset(
+        x = publishTargets,
+        choices = names(picard_publish_targets()),
+        empty.ok = TRUE
+      )
+      private[[".publishTargets"]] <- unique(publishTargets)
     },
 
     #' @description
@@ -135,6 +146,7 @@ UlyssesStudy <- R6::R6Class(
     .dbConnectionBlocks = NULL,
     .gitRemote = NULL,
     .renvLockFile = NULL,
+    .publishTargets = NULL,
 
     # Helper method to get expanded repository path
     .getRepoPath = function() {
@@ -225,8 +237,9 @@ UlyssesStudy <- R6::R6Class(
       if (verbose) cli::cli_inform("Creating initialization files...")
       private$.initReadMe()
       private$.initNews()
+      private$.initEgp()
       private$.initConfigFile()
-      private$.initQuarto()
+      private$.initPublishTargets()
       private$.initMainExec()
       private$.initAgent()
 
@@ -235,10 +248,31 @@ UlyssesStudy <- R6::R6Class(
       invisible(NULL)
     },
 
+    # Written as a scaffold file rather than through usethis (which has no
+    # .gitattributes verb), so .initExistingRepo()'s copy-only-what-is-missing
+    # pass picks it up and never overwrites one a study already has.
+    .addGitAttributes = function() {
+      repoPath <- private$.getRepoPath()
+      attributesPath <- fs::path(repoPath, ".gitattributes")
+
+      gitAttributes <- fs::path_package("picard", "templates/gitattributes.txt") |>
+        readr::read_file()
+
+      readr::write_file(x = gitAttributes, file = attributesPath)
+      cli::cli_alert_success("Created {.file {fs::path_rel(attributesPath, start = repoPath)}}")
+
+      return(invisible(attributesPath))
+    },
+
     .addGitIgnore = function() {
       usethis::use_git_ignore(
         c(".Rproj.user", ".Ruserdata", ".Rhistory", ".RData",
-          ".Renviron", "errorReportSql.txt", ".agent/", "AGENTS.md", "exec/")
+          ".Renviron", "errorReportSql.txt", ".agent/", "AGENTS.md", "exec/",
+          # No longer scaffolded (D3). Ignored defensively so an ad-hoc junk
+          # drawer cannot commit whatever is dropped into it.
+          "extras/",
+          # Quarto build output (X-15).
+          "dissemination/publish/quarto/_site/", ".quarto/")
       )
     },
 
@@ -257,6 +291,7 @@ UlyssesStudy <- R6::R6Class(
         cli::cli_alert_success("Created {.file {fs::path_rel(projFile)}}")
         
         private$.addGitIgnore()
+        private$.addGitAttributes()
       }, error = function(e) {
         cli::cli_abort("Failed to initialize R project: {e$message}")
       })
@@ -284,6 +319,16 @@ UlyssesStudy <- R6::R6Class(
       invisible(NULL)
     },
 
+    .initEgp = function() {
+      repoPath <- private$.getRepoPath()
+      tryCatch({
+        initEgpFn(sm = private$.studyMeta, repoPath = repoPath)
+      }, error = function(e) {
+        cli::cli_abort("Failed to initialize EGP: {e$message}")
+      })
+      invisible(NULL)
+    },
+
     .makeConfigFile = function() {
       repoPath <- private$.getRepoPath()
       repoName <- private$.repoName
@@ -299,6 +344,8 @@ UlyssesStudy <- R6::R6Class(
           dbBlocks <- ""
         }
 
+        studyMetaBlock <- study_meta_yaml_block(studyMeta = private$.studyMeta)
+
         header <- fs::path_package(package = "picard", "templates/configHeader.txt") |>
           readr::read_file() |>
           glue::glue()
@@ -306,12 +353,13 @@ UlyssesStudy <- R6::R6Class(
         configFile <- c(header, dbBlocks) |>
           glue::glue_collapse(sep = "\n\n")
 
+        configPath <- fs::path(repoPath, "config.yml")
         readr::write_lines(
           x = configFile,
-          file = fs::path(repoPath, "config.yml")
+          file = configPath
         )
 
-        actionItem(glue::glue_col("Initialize Config: {green {fs::path(repoPath, private$.repoName, 'config.yml')}}"))
+        cli::cli_alert_success("Created {.file {fs::path_rel(configPath, start = repoPath)}}")
       }, error = function(e) {
         cli::cli_abort("Failed to initialize config: {e$message}")
       })
@@ -375,6 +423,31 @@ UlyssesStudy <- R6::R6Class(
       }
       
       invisible(NULL)
+    },
+
+    # Publishing is step 5 of a run and is OPTIONAL (D1/D3), so nothing under
+    # `dissemination/publish/` is scaffolded unless the study declared it. Runs
+    # after .initReadMe()/.initNews() because the quarto target copies both into
+    # index.qmd and news.qmd.
+    .initPublishTargets = function() {
+      targets <- private$.publishTargets
+      if (length(targets) == 0) {
+        return(invisible(targets))
+      }
+
+      repoPath <- private$.getRepoPath()
+      for (target in targets) {
+        if (target == "quarto") {
+          private$.initQuarto()
+        } else {
+          create_publish_target_folder(repoPath = repoPath, target = target)
+          cli::cli_alert_success(
+            "Created {picard_publish_targets()[[target]]} publish target in dissemination/publish/{target}"
+          )
+        }
+      }
+
+      return(invisible(targets))
     },
 
     .initQuarto = function() {
@@ -496,6 +569,18 @@ UlyssesStudy <- R6::R6Class(
     },
 
 
+
+    #' @field publishTargets Character vector of optional publish targets to scaffold. Can be read or set with validation.
+    publishTargets = function(value) {
+      if (missing(value)) return(private$.publishTargets)
+      checkmate::assert_subset(
+        x = value,
+        choices = names(picard_publish_targets()),
+        empty.ok = TRUE
+      )
+      private[[".publishTargets"]] <- unique(value)
+      cli::cli_alert_info("Updated {.field publishTargets}")
+    },
 
     #' @field studyMeta StudyMeta object containing study metadata and configuration. Can be read or set with class validation.
     studyMeta = function(value) {
@@ -1003,28 +1088,59 @@ DbConfigBlock <- R6::R6Class(
   )
 )
 
+# Scaffold the study repository's directory structure (D3).
+#
+# Two scoping notes, both deliberate:
+#
+# 1. `inputs/conceptSets/` has no `sql/` and no `derived/`, unlike `inputs/cohorts/`.
+#    This asymmetry is correct, not drift: concept sets have no derived tier and no SQL
+#    source route, and both deviations already carry entries in
+#    `manifest_parity_allowlist()`. Stated here because `test-manifest-parity.R`
+#    otherwise commits the two manifests to parity.
+#
+# 2. Some folders are created by their `make*()` helper rather than here, so that a
+#    study only grows the structure it uses:
+#      - `analysis/src/sql/`      -> `makeSrcSqlFile()`
+#      - `inputs/cohorts/R/sql/`  -> custom cohort-building templates
+#      - `dissemination/publish/<target>/` -> `makePublishTarget()`, or the study's
+#         declared `publishTargets` at init. Publishing is step 5 of a run and is
+#         OPTIONAL (D1), so a study that publishes nothing gets no `publish/` folder
+#         at all.
+#    Their absence from this list is intentional.
+#
+# `exec/` is gitignored (see `.addGitIgnore()`), so a `.gitkeep` under it would never be
+# tracked. Those folders are created without one.
+#
+# @return Character vector of the repo-relative folders created, invisibly.
 listDefaultFolders <- function(repoPath) {
-  analysisFolders <- c("src", "tasks")
-  execFolders <- c('logs', 'results')
-  inputFolders <- c("cohorts/json", "cohorts/sql", "cohorts/derived", "cohorts/R", "conceptSets/json", "conceptSets/R")
-  disseminationFolders <- c("quarto", "export/merge", "export/pretty", "export/studyHubOutput", "documents")
+  checkmate::assert_string(x = repoPath)
 
-  folders <- c(
-    paste('inputs', inputFolders, sep = "/"),
-    paste('analysis', analysisFolders, sep = "/"),
-    paste('exec', execFolders, sep = "/"),
-    paste('dissemination', disseminationFolders, sep = "/"),
-    'extras'
+  inputFolders <- c(
+    "cohorts/json", "cohorts/sql", "cohorts/derived", "cohorts/R",
+    "conceptSets/json", "conceptSets/R"
   )
-  
-  # Create directories and .gitkeep files to ensure empty folders are tracked by git
+  analysisFolders <- c("src", "tasks")
+  execFolders <- c("logs", "results")
+  disseminationFolders <- c("export", "pretty/R")
+
+  trackedFolders <- c(
+    paste("inputs", inputFolders, sep = "/"),
+    paste("analysis", analysisFolders, sep = "/"),
+    paste("dissemination", disseminationFolders, sep = "/")
+  )
+  ignoredFolders <- paste("exec", execFolders, sep = "/")
+  folders <- c(trackedFolders, ignoredFolders)
+
   for (folder in folders) {
-    dir_path <- fs::path(repoPath, folder)
-    fs::dir_create(dir_path, recurse = TRUE)
-    fs::file_create(fs::path(dir_path, ".gitkeep"))
+    fs::dir_create(fs::path(repoPath, folder), recurse = TRUE)
   }
-  
-  return(folders)
+
+  # A .gitkeep only earns its place where git would otherwise drop the empty folder.
+  for (folder in trackedFolders) {
+    fs::file_create(fs::path(repoPath, folder, ".gitkeep"))
+  }
+
+  return(invisible(folders))
 }
 
 
@@ -1081,12 +1197,13 @@ initReadMeFn <- function(sm, repoName, repoPath) {
   ) |>
     glue::glue_collapse(sep = "\n\n")
 
+  readMePath <- fs::path(repoPath, "README.md")
   readr::write_lines(
     x = readmeLines,
-    file = fs::path(repoPath, "README.md")
+    file = readMePath
   )
 
-  actionItem(glue::glue_col("Initialize Readme: {green {fs::path(repoPath, 'README.md')}}"))
+  cli::cli_alert_success("Created {.file {fs::path_rel(readMePath, start = repoPath)}}")
   invisible(readmeLines)
 }
 
@@ -1103,56 +1220,62 @@ initNewsFn <- function(repoName, repoPath) {
   newsLines <- c(header, items) |>
     glue::glue_collapse(sep = "\n")
 
+  newsPath <- fs::path(repoPath, "NEWS.md")
   readr::write_lines(
     x = newsLines,
-    file = fs::path(repoPath, "NEWS.md")
+    file = newsPath
   )
 
-  actionItem(glue::glue_col("Initialize NEWS: {green {fs::path(repoPath, 'NEWS.md')}}"))
+  cli::cli_alert_success("Created {.file {fs::path_rel(newsPath, start = repoPath)}}")
   invisible(newsLines)
 }
 
-updateNews <- function(versionNumber, projectPath = here::here(), openFile = TRUE) {
+# The Evidence Generation Plan is a key pipeline document, authored at the
+# repository root alongside README.md and NEWS.md (D2). The root copy is
+# authoritative: step 4 snapshots it into the export, and the Study Hub copies
+# it to publish/quarto/egp.qmd rather than owning its own version.
+initEgpFn <- function(sm, repoPath) {
 
-  repoName <- basename(projectPath)
-  newsFile <- readr::read_file(file = fs::path(projectPath, "NEWS.md"))
+  egpLines <- fs::path_package("picard", "templates/egp.md") |>
+    readr::read_file() |>
+    glue::glue(studyTitle = sm$studyTitle, .open = "<<", .close = ">>")
+
+  egpPath <- fs::path(repoPath, "egp.md")
+  readr::write_lines(
+    x = egpLines,
+    file = egpPath
+  )
+
+  cli::cli_alert_success("Created {.file {fs::path_rel(egpPath, start = repoPath)}}")
+  invisible(egpLines)
+}
+
+updateNews <- function(versionNumber, projectPath = NULL, openFile = TRUE) {
+  projectPath <- resolveStudyPath(projectPath = projectPath)
+
+  repoName <- fs::path_file(projectPath)
+  newsPath <- fs::path(projectPath, "NEWS.md")
+  newsFile <- readr::read_file(file = newsPath)
   newsHeader <- glue::glue("# {repoName} {versionNumber}\n\t-Run Date: {lubridate::today()}")
   updateNewsFile <- c(newsHeader, newsFile) |> glue::glue_collapse(sep = "\n\n")
-  readr::write_file(updateNewsFile, file = fs::path(projectPath, "NEWS.md"))
-  actionItem(glue::glue_col("Update NEWS: {green {fs::path(projectPath, 'NEWS.md')}}"))
-  cli::cat_bullet(
-    "Please add a bulleted description of changes to the new version!!!",
-    bullet = "warning",
-    bullet_col = "yellow"
-  )
+  readr::write_file(updateNewsFile, file = newsPath)
+
+  cli::cli_alert_success("Updated {.file {fs::path_rel(newsPath, start = projectPath)}}")
+  cli::cli_alert_warning("Add a bulleted description of changes to the new version.")
   if (openFile) {
-    rstudio_navigate_to_file(file = fs::path(projectPath, "NEWS.md"))
-    actionItem("Opening NEWS.md for edits")
+    rstudio_navigate_to_file(file = newsPath)
+    cli::cli_alert_info("Opening {.file NEWS.md} for edits")
   }
   invisible(updateNewsFile)
 }
 
 
-notification <- function(txt) {
-  cli::cat_bullet(
-    txt,
-    bullet = "info",
-    bullet_col = "blue"
-  )
-  invisible(txt)
-}
 
-actionItem <- function(txt) {
-  cli::cat_bullet(
-    txt,
-    bullet = "pointer",
-    bullet_col = "yellow"
-  )
-  invisible(txt)
-}
-
-
-writeFileAndNotify <- function(x, repoPath, fileName) {
+# `repoPath` is the directory written into, which is usually a subfolder of the
+# study. `rootPath` is the study root, supplied so the message can report a
+# repo-relative path; without it `fs::path_rel()` resolves against the working
+# directory and emits a climbing `../../..` path whenever the two differ.
+writeFileAndNotify <- function(x, repoPath, fileName, rootPath = NULL) {
 
   filePath <- fs::path(repoPath, fileName)
 
@@ -1161,7 +1284,12 @@ writeFileAndNotify <- function(x, repoPath, fileName) {
     file = filePath
   )
 
-  actionItem(glue::glue_col("Write {green {fileName}} to: {cyan {filePath}}"))
+  shownPath <- filePath
+  if (!is.null(rootPath)) {
+    shownPath <- fs::path_rel(filePath, start = rootPath)
+  }
+
+  cli::cli_alert_success("Created {.file {shownPath}}")
   invisible(filePath)
 }
 

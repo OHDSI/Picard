@@ -1,29 +1,7 @@
----
-title: <<studyTitle>>
-subtitle: Evidence Generation Plan 
-date: today
-format:
-  html:
-    fontsize: 14pt
-    number-sections: true
-    number-depth: 3
-    toc: true
-    toc-location: left
-    toc-depth: 2
-    toc-title: Contents
-    theme: cosmo
-    grid:
-      body-width: 2200px
-      sidebar-width: 200px
-      margin-width: 200px
-      gutter-width: 50px
----
 
-```{r setup, include=FALSE}
-knitr::opts_chunk$set(echo = FALSE)
-```
+# <<studyTitle>>
 
-# About This Document
+## About This Document
 
 This Evidence Generation Plan (EGP) defines the analytical experiment that your Picard pipeline will conduct. It specifies:
 
@@ -35,9 +13,9 @@ This Evidence Generation Plan (EGP) defines the analytical experiment that your 
 
 Your Picard code implements these specifications. Every analytical decision should trace back to something documented here. Delete these comments and replace them with your study-specific details.
 
-# Background {#sec-background}
+## Background {#sec-background}
 
-## Rationale {#sec-rationale}
+### Rationale {#sec-rationale}
 
 **MODIFY THIS SECTION**
 
@@ -47,7 +25,7 @@ Example: "This study characterizes treatment patterns in patients with Type 2 Di
 
 Your rationale here: [WRITE HERE]
 
-## Research Questions {#sec-questions}
+### Research Questions {#sec-questions}
 
 **MODIFY THIS SECTION**
 
@@ -62,7 +40,7 @@ Examples:
 Your research questions:
 [WRITE HERE]
 
-## Data Sources {#sec-data}
+### Data Sources {#sec-data}
 
 **MODIFY THIS SECTION**
 
@@ -82,7 +60,7 @@ Example template:
 Your data sources:
 [WRITE HERE]
 
-# Cohort Definitions {#sec-cohorts}
+## Cohort Definitions {#sec-cohorts}
 
 **MODIFY THIS SECTION - STRUCTURE DEPENDS ON YOUR STUDY DESIGN**
 
@@ -100,13 +78,13 @@ Example for a surveillance/prevalence study:
 Your cohort definitions:
 [WRITE HERE]
 
-# Analysis {{#sec-analysis}}
+## Analysis {#sec-analysis}
 
 **MODIFY THIS SECTION - STRUCTURE DEPENDS ON YOUR STUDY DESIGN**
 
 Specify exactly what you will measure and how.
 
-## Analysis 1: [Name Your Analysis]
+### Analysis 1: [Name Your Analysis]
 
 **What is being measured?**
 [e.g., "Prevalence of the condition in calendar year 2023"]
@@ -127,15 +105,15 @@ Specify exactly what you will measure and how.
 **Stratification (if any):**
 [e.g., "By age group, sex, calendar year"]
 
-## Analysis 2: [Name Your Second Analysis]
+### Analysis 2: [Name Your Second Analysis]
 
 [Repeat structure above]
 
 [ADD MORE ANALYSES AS NEEDED]
 
-# Appendix
+## Appendix
 
-## Links to Implementation (Optional)
+### Links to Implementation (Optional)
 
 Once you complete this EGP, each major section should have a corresponding Picard task:
 
