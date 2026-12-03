@@ -12,7 +12,7 @@ Post-processing occurs in three stages:
 2. **Schema Review** — Inspect data types and structure
 3. **Quality Control** — Validate cohort completeness and generate metadata
 
-Results are saved to `dissemination/export/merge/v{version}/` with reference files, QC reports, and optional dissemination scripts for final formatting.
+Results are saved to `dissemination/export/` with reference files, QC reports, and optional dissemination scripts for final formatting. There is no version folder: the export is one committed layer, overwritten each run, with git as the version store (retrieve a past release with `git show v1.2.0:dissemination/export/...`).
 
 ## Stage 1: Merge & Export Results
 
@@ -26,7 +26,7 @@ runPostProcessing(
   pipelineVersion = "1.0.0",
   dbIds = c("database_1", "database_2"),
   resultsPath = here::here("exec/results"),
-  exportPath = here::here("dissemination/export/merge"),
+  exportPath = here::here("dissemination/export"),
   cohortsFolderPath = here::here("inputs/cohorts"),
   testMode = FALSE
 )
@@ -86,7 +86,7 @@ runPostProcessing(
 
 ## Output Folder Structure
 
-After processing, results are organized in `dissemination/export/merge/v{version}/`:
+After processing, results are organized in `dissemination/export/`:
 
 ```
 v1.0.0/
@@ -263,7 +263,7 @@ runPostProcessing(
   pipelineVersion = "1.0.0",
   dbIds = c("database_1", "database_2"),
   resultsPath = here::here("exec/results"),
-  exportPath = here::here("dissemination/export/merge"),
+  exportPath = here::here("dissemination/export"),
   cohortsFolderPath = here::here("inputs/cohorts")
 )
 
@@ -288,7 +288,7 @@ importAndBind(
   taskName = "01_descriptiveStats",
   dbIds = c("omop_cdm", "another_cdm"),
   resultsPath = here::here("exec/results"),
-  exportPath = here::here("dissemination/export/merge")
+  exportPath = here::here("dissemination/export")
 )
 ```
 
@@ -303,7 +303,7 @@ library(picard)
 
 # Review schema of exported files
 schema <- reviewExportSchema(
-  exportPath = here::here("dissemination/export/merge/v1.0.0")
+  exportPath = here::here("dissemination/export")
 )
 
 # Check for specific data types
@@ -319,7 +319,7 @@ library(picard)
 
 # Validate cohorts in exported results
 validation <- validateCohortResults(
-  exportPath = here::here("dissemination/export/merge/v1.0.0"),
+  exportPath = here::here("dissemination/export"),
   resultsFileName = "cohortCounts.csv"
 )
 

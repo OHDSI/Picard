@@ -1721,9 +1721,8 @@ detect_pipeline_version <- function(projectPath) {
 #'     \item \code{pipelineVersion}: The version string (or NULL when unknown)
 #'     \item \code{databaseIds}: Vector of database IDs (or NULL)
 #'     \item \code{outputPath}: Base output directory for results
-#'     \item \code{resultsPath}: Merged results path for the version
-#'       (\code{dissemination/export/merge/v{version}}), or \code{NA_character_}
-#'       when the version is unknown
+#'     \item \code{resultsPath}: The merged export directory
+#'       (\code{dissemination/export})
 #'   }
 #'
 #' @details
@@ -1771,26 +1770,25 @@ createDisseminationEnv <- function(
     pipelineVersion = pipelineVersion,
     databaseIds = databaseIds,
     outputPath = outputPath,
-    resultsPath = if (!is.null(pipelineVersion)) {
-      fs::path(projectPath, "dissemination/export/merge", paste0("v", pipelineVersion))
-    } else {
-      NA_character_
-    }
+    # No longer version-dependent: D6 collapsed the export to one stable path, so
+    # there is no `v{version}` folder to point at and nothing to report as unknown.
+    resultsPath = fs::path(projectPath, "dissemination/export")
   )
 
   if (verbose) {
+    # `resultsPath` no longer depends on the version, so an unknown version is
+    # worth reporting but no longer makes the path unavailable.
     if (is.null(pipelineVersion)) {
       cli::cli_alert_warning(
-        "No pipeline version found in {.file config.yml}; {.code resultsPath} is unavailable. Supply {.arg pipelineVersion} to set it."
-      )
-    } else {
-      cli::cli_alert_info(
-        "Dissemination metadata: pipelineVersion = {.val {pipelineVersion}}, resultsPath = {.file {disseminationEnv$resultsPath}}"
+        "No pipeline version found in {.file config.yml}. Supply {.arg pipelineVersion} if a dissemination script needs it."
       )
     }
+    cli::cli_alert_info(
+      "Dissemination metadata: pipelineVersion = {.val {pipelineVersion %||% 'unknown'}}, resultsPath = {.file {disseminationEnv$resultsPath}}"
+    )
   }
 
-  disseminationEnv
+  return(disseminationEnv)
 }
 
 #' Source Dissemination Scripts

@@ -26,7 +26,7 @@ library(picard)
 #   - pipelineVersion: The version being disseminated (e.g., "1.0.0")
 #   - databaseIds: Vector of database IDs processed
 #   - outputPath: Base output directory for results
-#   - resultsPath: Merged results directory (dissemination/export/merge/v{version}/)
+#   - resultsPath: Merged export directory (dissemination/export/)
 
 # To test this script interactively (line by line) before running it via
 # sourceDisseminationScripts(), build the same object yourself:

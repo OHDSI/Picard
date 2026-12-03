@@ -40,7 +40,7 @@ The Ulysses repository organizes folders to match the flow of a real-world evide
 │    (Raw results by task, database, version)                     │
 │         ↓                                                        │
 │ 5. POST-PROCESSING & DISSEMINATION                              │
-│    dissemination/export/merge/ + dissemination/pretty/ +       │
+│    dissemination/export/ + dissemination/pretty/ +             │
 │    dissemination/quarto/                                        │
 │    (Merge results, format for release, build Study Hub website) │
 └─────────────────────────────────────────────────────────────────┘
@@ -51,7 +51,7 @@ The Ulysses repository organizes folders to match the flow of a real-world evide
 2. Load or create inputs (cohorts and concept sets)
 3. Execute analysis tasks (code in analysis/tasks runs using inputs)
 4. Raw results written to exec/results organized by database and version
-5. Post-processing: `runPostProcessing()` merges raw results across databases into `dissemination/export/merge/`, with reference files and QC reports
+5. Post-processing: `runPostProcessing()` merges raw results across databases into `dissemination/export/`, with reference files and QC reports
 6. Dissemination: numbered scripts in `dissemination/pretty/R/` format merged results via `sourceDisseminationScripts()`; the Study Hub (quarto website) renders narrative and results together
 
 ## Ulysses Repository Outline
@@ -336,7 +336,7 @@ This ensures all dependencies are explicit and documented, making task execution
 
 #### analysis/migrations/
 
-There is no `analysis/migrations/` folder in current Picard studies — post-processing and formatting now happen entirely under `dissemination/`, outside the versioned `analysis/` code. After `execStudyPipeline()` finishes, `runPostProcessing()` merges raw per-database results into `dissemination/export/merge/v{version}/`, and numbered scripts in `dissemination/pretty/R/` (created with `makeDisseminationScript()`, run with `sourceDisseminationScripts()`) handle the data wrangling and formatting that used to live in migration scripts — aggregating, standardizing, pivoting, deriving, and filtering results for dissemination. See [Post-Processing and Dissemination](post_processing.html) and the [Dissemination Folder](#dissemination-folder) section below for the full workflow.
+There is no `analysis/migrations/` folder in current Picard studies — post-processing and formatting now happen entirely under `dissemination/`, outside the versioned `analysis/` code. After `execStudyPipeline()` finishes, `runPostProcessing()` merges raw per-database results into `dissemination/export/`, and numbered scripts in `dissemination/pretty/R/` (created with `makeDisseminationScript()`, run with `sourceDisseminationScripts()`) handle the data wrangling and formatting that used to live in migration scripts — aggregating, standardizing, pivoting, deriving, and filtering results for dissemination. See [Post-Processing and Dissemination](post_processing.html) and the [Dissemination Folder](#dissemination-folder) section below for the full workflow.
 
 ### Inputs Folder
 
@@ -562,9 +562,9 @@ dissemination/pretty/
 
 **Workflow:**
 
-1. **Merge phase:** `runPostProcessing()` produces the versioned raw results in `dissemination/export/merge/v{version}/` described above.
+1. **Merge phase:** `runPostProcessing()` produces the merged raw results in `dissemination/export/` described above. The export carries no version segment --- it is one committed layer, overwritten each run, so `git diff v1.1.0 v1.2.0 -- dissemination/export/` compares two releases.
 2. **Author phase:** `makeDisseminationScript(name = "format_results")` creates a numbered template in `dissemination/pretty/R/`.
-3. **Format phase:** `sourceDisseminationScripts()` sources every script in `dissemination/pretty/R/` in alphabetical order, injecting a `disseminationEnv` object (`pipelineVersion`, `databaseIds`, `outputPath`, `resultsPath`) so each script can read from `dissemination/export/merge/` and write formatted Excel/CSV/JSON output to `dissemination/pretty/` (or wherever `outputPath` points) — for publication tables, Study Hub data, or both. While authoring a script, call `createDisseminationEnv()` directly to build the same object at the console and run the script line by line before wiring it into the full pipeline.
+3. **Format phase:** `sourceDisseminationScripts()` sources every script in `dissemination/pretty/R/` in alphabetical order, injecting a `disseminationEnv` object (`pipelineVersion`, `databaseIds`, `outputPath`, `resultsPath`) so each script can read from `dissemination/export/` and write formatted Excel/CSV/JSON output to `dissemination/pretty/` (or wherever `outputPath` points) — for publication tables, Study Hub data, or both. While authoring a script, call `createDisseminationEnv()` directly to build the same object at the console and run the script line by line before wiring it into the full pipeline.
 
 See [Post-Processing and Dissemination](post_processing.html) for the full walkthrough, including QC reports and advanced usage of `importAndBind()`/`reviewExportSchema()`/`validateCohortResults()`.
 

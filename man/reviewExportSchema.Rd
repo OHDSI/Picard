@@ -4,11 +4,11 @@
 \alias{reviewExportSchema}
 \title{Review Export File Schema}
 \usage{
-reviewExportSchema(exportPath = here::here("dissemination/export/merge"))
+reviewExportSchema(exportPath = here::here("dissemination/export"))
 }
 \arguments{
 \item{exportPath}{Character. Path to the export folder containing merged results.
-Defaults to "dissemination/export/merge"}
+Defaults to "dissemination/export"}
 }
 \value{
 Data frame with columns:

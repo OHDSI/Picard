@@ -5,13 +5,13 @@
 \title{Validate Cohort Results Completeness}
 \usage{
 validateCohortResults(
-  exportPath = here::here("dissemination/export/merge"),
+  exportPath = here::here("dissemination/export"),
   resultsFileName = NULL
 )
 }
 \arguments{
 \item{exportPath}{Character. Path to export folder containing results.
-Defaults to "dissemination/export/merge"}
+Defaults to "dissemination/export"}
 
 \item{resultsFileName}{Character. Name of the results file to validate (e.g., "cohortCounts.csv").
 If NULL, searches for a file with cohort_id, cohort_entries, and cohort_subjects columns.}
