@@ -2433,7 +2433,7 @@ CohortManifest <- R6::R6Class(
     #' caller's original file is left untouched.
     #'
     #' The label fixes the filename at first registration only: a later
-    #' [updateCohortLabel()] changes the label but never moves the file, and an
+    #' `updateCohortLabel()` changes the label but never moves the file, and an
     #' upsert (`stopIfExists = FALSE`) restages over the already-registered file
     #' rather than creating a second one.
     #'
@@ -2541,7 +2541,7 @@ CohortManifest <- R6::R6Class(
     #' row always points at a file inside the study repository. The caller's
     #' original file is left untouched.
     #'
-    #' As with [addSqlCohort()], the label fixes the filename at first
+    #' As with `addSqlCohort()`, the label fixes the filename at first
     #' registration only, and two labels reducing to the same filename are
     #' rejected rather than overwriting each other.
     #'
