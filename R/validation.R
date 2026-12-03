@@ -288,38 +288,6 @@ validateConfigYaml <- function(configFilePath = NULL) {
 # Pre-flight Validators
 # ============================================================================
 
-#' @title Validate Results Folder is Fresh
-#' @description Checks that the versioned results folder does not already contain
-#'   output files. An existing but empty folder is allowed; a folder with files
-#'   indicates a version collision and will block execution.
-#' @param pipelineVersion Character. The pipeline version string (e.g., "1.2.3").
-#' @param resultsPath Character. Path to the results root folder.
-#'   Defaults to "exec/results" relative to the project root.
-#' @return Logical TRUE invisibly if check passes. Stops with error if collision detected.
-#' @keywords internal
-validateResultsFolderFresh <- function(pipelineVersion,
-                                       resultsPath = here::here("exec/results")) {
-  versionPath <- fs::path(resultsPath, pipelineVersion)
-
-  if (!dir.exists(versionPath)) {
-    return(invisible(TRUE))
-  }
-
-  existingFiles <- fs::dir_ls(versionPath, recurse = TRUE, type = "file")
-
-  if (length(existingFiles) > 0) {
-    cli::cli_abort(c(
-      "Results folder already contains data for version {.val {pipelineVersion}}",
-      "i" = "Path: {.path {fs::path_rel(versionPath)}}",
-      "i" = "{length(existingFiles)} existing file{?s}",
-      "i" = "Increment your pipeline version or remove the existing results"
-    ))
-  }
-
-  invisible(TRUE)
-}
-
-
 #' @title Validate Config Blocks Exist in config.yml
 #' @description Checks that every config block name in the supplied vector
 #'   corresponds to a top-level key in config.yml. Catches typos before
@@ -425,6 +393,52 @@ validateDatabaseConnectivity <- function(configBlock) {
   }
 
   results
+}
+
+
+#' @title Validate Task Index Uniqueness
+#' @description Checks that no two task names resolve to the same export prefix. Merged
+#'   result files are named \code{<prefix>_<file>.csv} by \code{\link{importAndBind}}, so
+#'   two tasks sharing a prefix — \code{"01_demographics"} and \code{"01_demo"} — both
+#'   write \code{01_*.csv} and the second silently overwrites the first.
+#'
+#'   Also reports names with no numeric prefix at all. Those do not collide (the prefix is
+#'   slugified from the whole name) but they stop merged filenames sorting in task order,
+#'   so they are reported as a warning rather than a failure.
+#' @param taskNames Character vector of task file names (extension optional) or task
+#'   result folder names.
+#' @return A list with:
+#'   * \code{duplicates} - named list, one entry per colliding prefix, each holding the
+#'     task names that share it;
+#'   * \code{unprefixed} - character vector of names without a leading \code{NN_};
+#'   * \code{total} - number of names checked.
+#' @seealso [taskExportPrefix()], which defines the prefix this compares.
+#' @keywords internal
+validateTaskIndices <- function(taskNames) {
+  checkmate::assert_character(taskNames, any.missing = FALSE)
+
+  taskNames <- fs::path_ext_remove(taskNames)
+
+  if (length(taskNames) == 0) {
+    ll <- list(duplicates = list(), unprefixed = character(0), total = 0L)
+    return(ll)
+  }
+
+  prefixes <- taskExportPrefix(taskNames)
+  collidingPrefixes <- unique(prefixes[duplicated(prefixes)])
+
+  duplicates <- stats::setNames(
+    lapply(collidingPrefixes, function(p) sort(taskNames[prefixes == p])),
+    collidingPrefixes
+  )
+
+  ll <- list(
+    duplicates = duplicates,
+    unprefixed = sort(taskNames[!grepl("^[0-9]+_", taskNames)]),
+    total = length(taskNames)
+  )
+
+  return(ll)
 }
 
 
@@ -550,7 +564,6 @@ getIgnoreUncommittedPaths <- function(configFilePath = "config.yml") {
 #' @param skipInputBuilders Logical. If FALSE, the pipeline sources the input
 #'   builder scripts, which create the cohort manifest, so a missing manifest
 #'   is only a warning. If TRUE (default), a missing manifest fails.
-#' @param resultsPath Character. Path to the results root folder for collision check.
 #' @param tasksFolderPath Character. Path to the tasks folder.
 #' @return Invisibly returns a list with \code{lockfileHash},
 #'   \code{taskFilesToRun} and \code{codeState} for downstream use in
@@ -567,7 +580,6 @@ runPreflightChecks <- function(configBlock,
                                ignoreUncommittedPaths = NULL,
                                skipCodeStateCheck = FALSE,
                                skipInputBuilders = TRUE,
-                               resultsPath = here::here("exec/results"),
                                tasksFolderPath = here::here("analysis/tasks")) {
 
   checkmate::assert_character(ignoreUncommittedPaths, any.missing = FALSE, null.ok = TRUE)
@@ -688,17 +700,6 @@ runPreflightChecks <- function(configBlock,
     paste0(length(dbServers), " server(s) validated in secrets.yml")
   })
 
-  # 6. Results folder fresh (skip in test mode — version is always "dev")
-  results[["Results folder"]] <- .runCheck(
-    "Results folder",
-    function() {
-      validateResultsFolderFresh(pipelineVersion, resultsPath)
-      paste0("exec/results/", pipelineVersion, "/ is available")
-    },
-    skip_cond = testMode,
-    skip_msg = "Test mode"
-  )
-
   # 7. Cohort manifest — inlined to capture missingCohorts without <<-. A new
   # study has no manifest until its input builder scripts run, so a missing
   # manifest is only a warning when the pipeline will source them.
@@ -801,6 +802,47 @@ runPreflightChecks <- function(configBlock,
     status = task_check$status,
     message = task_check$message
   )
+
+  # 10b. Task index uniqueness — two tasks sharing an export prefix would overwrite each
+  # other's merged results (#151). Unprefixed names do not collide but break sort order,
+  # so they warn.
+  results[["Task indices"]] <- if (length(taskFilesToRun) == 0) {
+    list(name = "Task indices", status = "skip", message = "No task files to check")
+  } else {
+    idx <- validateTaskIndices(taskFilesToRun)
+
+    if (length(idx$duplicates) > 0) {
+      collisions <- vapply(
+        names(idx$duplicates),
+        function(p) paste0(p, ": ", paste(idx$duplicates[[p]], collapse = ", ")),
+        character(1)
+      )
+      list(
+        name = "Task indices",
+        status = "fail",
+        message = paste0(
+          length(idx$duplicates), " duplicate index/indices \u2014 ",
+          paste(collisions, collapse = "; ")
+        )
+      )
+    } else if (length(idx$unprefixed) > 0) {
+      list(
+        name = "Task indices",
+        status = "warn",
+        message = paste0(
+          length(idx$unprefixed), " task(s) without a numeric prefix (",
+          paste(idx$unprefixed, collapse = ", "),
+          ") \u2014 merged filenames will not sort in task order"
+        )
+      )
+    } else {
+      list(
+        name = "Task indices",
+        status = "pass",
+        message = paste0("All ", idx$total, " index/indices unique")
+      )
+    }
+  }
 
   # 11. Task source() dependencies (warn-only)
   task_deps <- validateTaskDependencies(tasksFolderPath)
