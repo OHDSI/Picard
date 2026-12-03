@@ -717,87 +717,101 @@ makeSrcSqlFile <- function(
 makePrintFriendlyFile <- function(cohorts_dir = "inputs/cohorts",
                                   output_base = "AI_translation",
                                   verbose = TRUE) {
+  checkmate::assert_string(cohorts_dir, min.chars = 1)
+  checkmate::assert_string(output_base, min.chars = 1)
+  checkmate::assert_flag(verbose)
 
-  # Set up paths
-  json_dir <- file.path(cohorts_dir, "json")
-  output_dir <- file.path(output_base, "printFriendly")
+  json_dir <- fs::path(cohorts_dir, "json")
+  output_dir <- fs::path(output_base, "printFriendly")
 
-  # Validate input directory
-  if (!dir.exists(json_dir)) {
-    cli::cli_abort("json_dir not found: {json_dir}")
+  if (!fs::dir_exists(json_dir)) {
+    cli::cli_abort("json_dir not found: {.path {json_dir}}")
   }
 
-  # Check CirceR is available
   if (!requireNamespace("CirceR", quietly = TRUE)) {
-    cli::cli_abort(
-      "Package 'CirceR' is required.",
-      "i" = "Install with: remotes::install_github('ohdsi/CirceR')"
-    )
+    cli::cli_abort(c(
+      "Package {.pkg CirceR} is required.",
+      i = "Install with: {.code remotes::install_github('ohdsi/CirceR')}"
+    ))
   }
 
-  # Find all JSON files
-  json_paths <- list.files(json_dir, pattern = "\\.json$", full.names = TRUE, recursive = TRUE)
+  json_paths <- fs::dir_ls(json_dir, glob = "*.json", recurse = TRUE, type = "file")
 
   if (length(json_paths) == 0) {
-    cli::cli_abort("No .json files found in {json_dir}")
+    cli::cli_abort("No .json files found in {.path {json_dir}}")
   }
 
   if (verbose) {
     cli::cli_alert_info("Found {length(json_paths)} JSON file(s) to process")
   }
 
-  # Process each JSON file
-  output_files <- character()
+  output_files <- character(0)
+  failed <- character(0)
 
   for (json_path in json_paths) {
-    cohort_basename <- tools::file_path_sans_ext(basename(json_path))
+    cohort_basename <- fs::path_ext_remove(fs::path_file(json_path))
 
-    # Preserve category subfolder structure (e.g., target/, comparator/)
-    rel_dir <- dirname(sub(
-      paste0("^", normalizePath(json_dir), "/?"),
-      "",
-      normalizePath(json_path)
-    ))
+    # Preserve the category subfolder structure (e.g. target/, comparator/).
+    # This used to strip the prefix with sub() over normalizePath() output,
+    # which returns backslashes on Windows -- so the pattern carried regex
+    # escapes (`\U`, `\A`) and the separators did not match either. The
+    # substitution silently did nothing, rel_dir stayed a whole absolute path,
+    # and every file was written under a nonsense directory.
+    rel_dir <- as.character(fs::path_rel(fs::path_dir(json_path), start = json_dir))
 
-    category_out_dir <- if (rel_dir == ".") output_dir else file.path(output_dir, rel_dir)
+    category_out_dir <- output_dir
+    if (rel_dir != ".") {
+      category_out_dir <- fs::path(output_dir, rel_dir)
+    }
 
-    # Create output directory if needed
-    if (!dir.exists(category_out_dir)) {
-      dir.create(category_out_dir, recursive = TRUE)
+    if (!fs::dir_exists(category_out_dir)) {
+      fs::dir_create(category_out_dir, recurse = TRUE)
       if (verbose) {
-        cli::cli_alert_success("Created: {fs::path_rel(category_out_dir)}")
+        cli::cli_alert_success("Created: {.path {fs::path_rel(category_out_dir)}}")
       }
     }
 
-    # Convert JSON to print-friendly Rmd
-    tryCatch(
+    out_rmd <- fs::path(category_out_dir, glue::glue("{cohort_basename} - cohort_print_friendly.Rmd"))
+
+    written <- tryCatch(
       {
-        json_text <- paste(readLines(json_path, warn = FALSE), collapse = "\n")
+        json_text <- readr::read_file(json_path)
         cohort_def <- CirceR::cohortExpressionFromJson(json_text)
         rmd_content <- CirceR::cohortPrintFriendly(cohort_def)
-
-        # Write output file
-        out_rmd <- file.path(category_out_dir, paste0(cohort_basename, " - cohort_print_friendly.Rmd"))
-        writeLines(rmd_content, out_rmd)
-        output_files <- c(output_files, out_rmd)
-
-        if (verbose) {
-          cli::cli_alert_success("Wrote: {fs::path_rel(out_rmd)}")
-        }
+        readr::write_lines(rmd_content, out_rmd)
+        TRUE
       },
       error = function(e) {
-        cli::cli_alert_danger("Error processing {basename(json_path)}: {e$message}")
+        cli::cli_alert_danger("Error processing {.file {fs::path_file(json_path)}}: {e$message}")
+        FALSE
       }
     )
+
+    if (written) {
+      output_files <- c(output_files, as.character(out_rmd))
+      if (verbose) {
+        cli::cli_alert_success("Wrote: {.path {fs::path_rel(out_rmd)}}")
+      }
+    } else {
+      failed <- c(failed, as.character(json_path))
+    }
   }
 
-  # Summary
+  # Previously a per-file failure was an alert and nothing more, so the function
+  # reported success having written nothing.
+  if (length(failed) > 0) {
+    cli::cli_warn(c(
+      "{length(failed)} of {length(json_paths)} cohort definition{?s} could not be converted.",
+      i = "Nothing was written for {.file {fs::path_file(failed)}}."
+    ))
+  }
+
   if (verbose) {
     cli::cli_alert_success("Generated {length(output_files)} print-friendly Rmd file(s)")
-    cli::cli_alert_info("Output location: {fs::path_rel(output_dir)}")
+    cli::cli_alert_info("Output location: {.path {fs::path_rel(output_dir)}}")
   }
 
-  invisible(output_files)
+  return(invisible(output_files))
 }
 
 

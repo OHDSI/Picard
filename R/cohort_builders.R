@@ -18,8 +18,13 @@ render_and_write_derived_sql <- function(derived_dir, label, sql_content, ..., h
       rendered_sql <- paste(c(header, "", rendered_sql), collapse = "\n")
     }
     fs::dir_create(fs::path_dir(sql_path), recurse = TRUE)
-    
-    readr::write_lines(rendered_sql, sql_path)
+
+    # Derived SQL on disk is always LF. The file's bytes are what
+    # manifest_file_hash() hashes, so a CR anywhere in the content makes the
+    # same cohort hash differently per platform -- and a Windows checkout with
+    # core.autocrlf=true hands these templates to read_file() with CRLF
+    # already in them, which SqlRender and write_lines() both pass through.
+    readr::write_lines(manifest_normalize_newlines(rendered_sql), sql_path)
     return(sql_path)
 }
 

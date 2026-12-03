@@ -3517,7 +3517,9 @@ CohortManifest <- R6::R6Class(
         sql_path <- private$destination_for(cohort_label, "derived", existing_id)$path
 
         fs::dir_create(fs::path_dir(sql_path), recurse = TRUE)
-        readr::write_lines(rendered_sql, sql_path)
+        # LF on disk, as in render_and_write_derived_sql() -- this route writes
+        # its own file rather than going through that helper.
+        readr::write_lines(manifest_normalize_newlines(rendered_sql), sql_path)
 
         dependency_rule <- list(
           baseCohortId      = as.integer(baseCohortId),

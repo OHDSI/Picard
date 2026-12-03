@@ -211,7 +211,8 @@ testthat::test_that("unpopulated builder scripts in a new study run without erro
   repo <- ctx$repo_path
   withr::defer(fs::dir_delete(ctx$root_dir))
   withr::local_dir(repo)
-  withr::local_envvar(HOME = withr::local_tempdir())
+  picard_home <- withr::local_tempdir()
+  local_picard_home(as.character(picard_home))
   testthat::local_mocked_bindings(
     here = function(...) fs::path(repo, ...),
     .package = "here"

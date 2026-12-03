@@ -33,7 +33,7 @@ pne_setup_repo <- function(env = parent.frame()) {
     ),
     fs::path(home, ".picard", "secrets.yml")
   )
-  withr::local_envvar(HOME = home, .local_envir = env)
+  local_picard_home(as.character(home), .local_envir = env)
 
   repo
 }

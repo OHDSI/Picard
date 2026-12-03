@@ -21,11 +21,16 @@ jobs:
 
     strategy:
       fail-fast: false
-      # Full OS matrix only for main (PRs into it and pushes to it); Linux only otherwise
+      # Full OS matrix for main (PRs into it and pushes to it) and for any manual
+      # run, so a cross-platform fix can be verified before the PR into main.
+      # Linux only otherwise. Windows and macOS fail in ways Linux cannot show:
+      # case-insensitive paths, the 260-character PATH_MAX, CRLF checkouts, and
+      # `~` resolving from USERPROFILE rather than HOME.
       matrix:
         config: >-
           ${{ fromJSON(
-            (github.base_ref == 'main' || github.ref == 'refs/heads/main')
+            (github.base_ref == 'main' || github.ref == 'refs/heads/main'
+            || github.event_name == 'workflow_dispatch')
             && '[{"os":"ubuntu-latest","r":"release"},{"os":"windows-latest","r":"release"},{"os":"macos-latest","r":"release"},{"os":"ubuntu-latest","r":"oldrel-1"}]'
             || '[{"os":"ubuntu-latest","r":"release"}]'
           ) }}
