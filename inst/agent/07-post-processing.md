@@ -27,8 +27,7 @@ runPostProcessing(
   dbIds = c("database_1", "database_2"),
   resultsPath = here::here("exec/results"),
   exportPath = here::here("dissemination/export"),
-  cohortsFolderPath = here::here("inputs/cohorts"),
-  testMode = FALSE
+  cohortsFolderPath = here::here("inputs/cohorts")
 )
 ```
 
@@ -41,21 +40,10 @@ This function:
 - **Reviews file schemas** with `reviewExportSchema()`
 - **Validates cohorts** with `validateCohortResults()`
 - **Generates execution metadata** with QC status
-- **Supports test mode** (non-fatal QC checks) for development versions
 
-### Test Mode
-
-Pass `testMode = TRUE` for development versions (e.g., "dev", "test") to skip non-fatal QC checks:
-
-```{r eval = FALSE}
-runPostProcessing(
-  pipelineVersion = "dev",
-  dbIds = c("database_1"),
-  testMode = TRUE  # Non-fatal QC checks
-)
-```
-
-By default, test mode is auto-enabled for non-semver version strings.
+The same function handles any `pipelineVersion`, semver release or test namespace
+such as `"dev"`. The one difference is that only a semver version archives a copy
+of `renv.lock`.
 
 ### Compressing Large Merged Results
 
@@ -174,7 +162,7 @@ Tracks:
 - **Environment** (renv lockfile hash)
 - **Scope** (databases and tasks included)
 - **Results** (files and rows merged)
-- **QC Status** (OK, HasWarnings, DevMode)
+- **QC Status** (OK, HasWarnings, Completed)
 
 ## Stage 2: Dissemination Scripts
 

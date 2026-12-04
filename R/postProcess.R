@@ -572,10 +572,6 @@ validateCohortResults <- function(exportPath = here::here("dissemination/export"
 #' @param cohortsFolderPath Character. Path to cohorts folder for the CohortManifest.
 #'   Defaults to "inputs/cohorts". If the path exists and contains a cohort manifest,
 #'   generates a cohortManifestSnapshot.csv reference file.
-#' @param testMode Logical or NULL. When TRUE, QC checks are non-fatal (errors become
-#'   warnings) and qcStatus is set to "DevMode". When NULL (default), testMode is
-#'   automatically set to TRUE for non-semver pipeline versions (e.g. "dev", "test")
-#'   and FALSE for semantic versions (e.g. "1.0.0").
 #' @param compress Logical. If TRUE, merged per-task result files are written as
 #'   gzip-compressed \code{.csv.gz} instead of plain \code{.csv} (passed through to
 #'   \code{\link{importAndBind}}). Reference/QC files (databaseInfo.csv,
@@ -592,7 +588,7 @@ validateCohortResults <- function(exportPath = here::here("dissemination/export"
 #' @details
 #' The function runs the complete post-processing workflow:
 #' 1. Captures git commit SHA for reproducibility tracking
-#' 2. Snapshots environment (renv.lock) for non-dev versions
+#' 2. Archives renv.lock for semantic versions (e.g. "1.0.0")
 #' 3. Discovers tasks for the specified pipeline version
 #' 4. Merges results across all databases for each task via importAndBind()
 #' 5. Generates reference files: cohortManifestSnapshot.csv, databaseInfo.csv
@@ -629,19 +625,9 @@ validateCohortResults <- function(exportPath = here::here("dissemination/export"
 runPostProcessing <- function(pipelineVersion, dbIds, resultsPath = here::here("exec/results"),
                                     exportPath = here::here("dissemination/export"),
                                     cohortsFolderPath = here::here("inputs/cohorts"),
-                                    testMode = NULL,
                                     compress = FALSE) {
   
   cli::cli_rule("Run Post-Processing Pipeline for Version {pipelineVersion}")
-  
-  # Default testMode: non-semver versions (e.g. "dev", "test") automatically run in test mode
-  if (is.null(testMode)) {
-    testMode <- !grepl("^\\d+\\.\\d+\\.\\d+$", pipelineVersion)
-  }
-  
-  if (testMode) {
-    cli::cli_alert_warning("EXPORT running in TEST MODE \u2014 QC checks non-fatal")
-  }
   
   # Get code commit SHA for reproducibility metadata
   codeCommitSha <- tryCatch({
@@ -656,14 +642,14 @@ runPostProcessing <- function(pipelineVersion, dbIds, resultsPath = here::here("
     NA_character_
   })
   
-  # Record the environment only for production (semver) versions. This archives
-  # renv.lock as it stands; refreshing it is the analyst's call, via
+  # Only semver versions get an archived lockfile; restoreEnvironment() reads it by version.
+  # This archives renv.lock as it stands; refreshing it is the analyst's call, via
   # snapshotEnvironment().
-  if (!testMode) {
+  if (grepl("^\\d+\\.\\d+\\.\\d+$", pipelineVersion)) {
     lockfileHash <- captureLockfile(versionLabel = pipelineVersion, savePath = NULL)
   } else {
-    lockfileHash <- "dev-skip"
-    cli::cli_alert_info("Skipping environment capture for non-production version")
+    lockfileHash <- NA_character_
+    cli::cli_alert_info("Skipping environment capture for non-semver version {.val {pipelineVersion}}")
   }
   
   # Get database names and labels from config. Result folders are written with
@@ -819,11 +805,7 @@ runPostProcessing <- function(pipelineVersion, dbIds, resultsPath = here::here("
     readr::write_csv(schema, schemaFilePath)
     cli::cli_alert_success("Schema review results saved to {fs::path_rel(schemaFilePath)}")
   }, error = function(e) {
-    if (testMode) {
-      cli::cli_alert_warning("Schema review skipped (test mode): {e$message}")
-    } else {
-      cli::cli_alert_danger("Error saving schema review: {e$message}")
-    }
+    cli::cli_alert_danger("Error saving schema review: {e$message}")
   })
   
   # Save database info reference file
@@ -876,11 +858,7 @@ runPostProcessing <- function(pipelineVersion, dbIds, resultsPath = here::here("
     # Determine QC status based on validation results
     hasWarnings <- any(cohortValidation$validationStatus %in% c("ZeroCount", "Missing"))
   }, error = function(e) {
-    if (testMode) {
-      cli::cli_alert_warning("Cohort validation skipped (test mode): {e$message}")
-    } else {
-      cli::cli_alert_warning("Cohort validation skipped: {e$message}")
-    }
+    cli::cli_alert_warning("Cohort validation skipped: {e$message}")
     hasWarnings <<- NA
   })
   
@@ -889,9 +867,7 @@ runPostProcessing <- function(pipelineVersion, dbIds, resultsPath = here::here("
   cli::cli_h2("QC: Execution Metadata")
   tryCatch({
     # Determine QC status
-    if (testMode) {
-      qcStatus <- "DevMode"
-    } else if (is.na(hasWarnings)) {
+    if (is.na(hasWarnings)) {
       qcStatus <- "Completed"
     } else if (hasWarnings) {
       qcStatus <- "HasWarnings"
@@ -949,49 +925,4 @@ runPostProcessing <- function(pipelineVersion, dbIds, resultsPath = here::here("
   # Convert to tibble and return invisibly
   mergeSummary <- tibble::as_tibble(mergeSummary)
   invisible(mergeSummary)
-}
-
-#' @title Run Post-Processing Pipeline for test mode
-#' @description Executes post-processing in test mode. QC checks are non-fatal
-#'   (errors become warnings) and qcStatus is set to "DevMode". Enforces that the
-#'   call is made from a non-main branch to prevent accidental exports on main.
-#' @param dbIds Character vector of database configuration IDs from config.yml.
-#' @param pipelineVersion Character. Pipeline version label (e.g. "dev").
-#' @param resultsPath Character. Path to results root folder. Defaults to "exec/results".
-#' @param exportPath Character. Path where combined results will be saved.
-#'   Defaults to "dissemination/export".
-#' @param cohortsFolderPath Character. Path to cohorts folder for the CohortManifest.
-#'   Defaults to "inputs/cohorts".
-#' @param compress Logical. If TRUE, merged per-task result files are written as
-#'   gzip-compressed \code{.csv.gz}. See \code{\link{runPostProcessing}}. Default: FALSE.
-#' @return Invisibly returns the merge summary data frame from runPostProcessing().
-#' @export
-runTestPostProcessing <- function(dbIds, pipelineVersion = "dev", 
-                                          resultsPath = here::here("exec/results"),
-                                          exportPath = here::here("dissemination/export"),
-                                          cohortsFolderPath = here::here("inputs/cohorts"),
-                                          compress = FALSE) {
-  checkmate::assert_character(dbIds, min.len = 1, any.missing = FALSE)
-
-  branch <- tryCatch(gert::git_branch(), error = function(e) NA_character_)
-
-  if (!is.na(branch) && branch == "main") {
-    cli::cli_abort(c(
-      "Cannot run test export on main branch!",
-      "i" = "Switch to develop or a feature branch: {.code git checkout develop}"
-    ))
-  }
-
-  cli::cli_rule("TEST Mode: Post-Processing")
-  cli::cli_alert_warning("Testing on branch: {branch}")
-
-  runPostProcessing(
-    pipelineVersion = pipelineVersion,
-    dbIds = dbIds,
-    resultsPath = resultsPath,
-    exportPath = exportPath,
-    cohortsFolderPath = cohortsFolderPath,
-    testMode = TRUE,
-    compress = compress
-  )
 }

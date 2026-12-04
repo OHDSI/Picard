@@ -90,6 +90,11 @@ follows is the original plan, with what actually happened recorded against it.
   export. D9's dirty-tree abort is the guard and it sits in Phase 4b. **This is the only
   place the tree is worse than before the phase**, and it is worth deciding whether to pull
   that guard forward rather than waiting.
+  **Partly addressed 2026-12-04:** `runTestPostProcessing()` and `runPostProcessing()`'s
+  `testMode` argument are removed, so post-processing is one function for every
+  `pipelineVersion` and there is no separate test lane to guard. The overwrite itself
+  stands: any run writes the committed export. That is recoverable from git while the
+  export is committed, and not once it is dirty, so D9's guard is still the fix.
 
 **Still open, deliberately**
 
@@ -430,7 +435,7 @@ The gates, in the order they are needed.
 | 9 | **Verify mode** | Phase 3b | **Katy.** Establish the lane split first; offer definition-change-only if it does not reconcile |
 | 10 | **D17 parameters** | Phase 4b | `minCellCount` default, suppression representation, identifier columns, manifest location |
 | 11 | **D5 merge strategy** | Phase 4a | Merge commit, or tag `main` after the merge — a squash orphans the release tag |
-| 12 | ⚠️ **Pull D9's export guard forward?** | **now** | Phase 1 collapsed the export path, so a test post-processing run overwrites the committed release export. The guard — clear `export/` but abort if dirty or untracked — sits in Phase 4b. This is a data-loss shape left open in the meantime |
+| 12 | ⚠️ **Pull D9's export guard forward?** | **now** | Phase 1 collapsed the export path, so a test post-processing run overwrites the committed release export. The guard — clear `export/` but abort if dirty or untracked — sits in Phase 4b. **Partly addressed 2026-12-04:** the test lane is gone from post-processing — `runTestPostProcessing()` and `testMode` removed, one `runPostProcessing()` for every version. Still open: whether the dirty-tree guard lands now or in 4b; until it does, a run over an uncommitted export loses it |
 | 13 | **Where the manifest scaffold lands** | Phase 3b | Moved out of Phase 1: the creation model is #163's to decide, and it should follow Phase 2's schema v2 rather than precede it |
 
 ---

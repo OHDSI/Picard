@@ -2,6 +2,16 @@
 
 ## Breaking Changes
 
+- **`runTestPostProcessing()` is removed, and `runPostProcessing()` loses its
+  `testMode` argument.** Post-processing is one function for every
+  `pipelineVersion`. The wrapper added nothing a version string did not already
+  say, and test mode only changed message wording, since the QC steps were
+  non-fatal in both modes. `qc_processMeta.csv` no longer reports a `DevMode`
+  status, and `lockfileHash` is `NA` rather than `"dev-skip"` for non-semver
+  versions. Callers passing `testMode =` need to drop it; callers of
+  `runTestPostProcessing(dbIds, pipelineVersion)` should call
+  `runPostProcessing(pipelineVersion, dbIds)`.
+
 - **The "Results folder" pre-flight check is gone, and `runPreflightChecks()`
   loses its `resultsPath` argument.** `validateResultsFolderFresh()` aborted when
   the versioned results folder already held files, meaning to catch a version

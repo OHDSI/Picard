@@ -38,7 +38,7 @@ alternatives. **§10** is the sequencing.
 | **Issues closed** | #127, #149, #151; **#147** answered by D2's root-authoritative rule |
 | **Issues filed** | #169, #170, #171, #172 |
 | **Blocked on the manifest track** | D11's builder-loop collapse and D13.8b both need **#144**. D12 should land as **#162** *before* #163. **New:** the manifest scaffold now waits on #163 too |
-| ⚠️ **Introduced by Wave ES** | Collapsing the export path means both lanes write to `dissemination/export/`, so a test post-processing run **overwrites the committed release export**. D9's dirty-tree abort is the guard and it sits in E2. The one regression the wave leaves behind |
+| ⚠️ **Introduced by Wave ES** | Collapsing the export path means both lanes write to `dissemination/export/`, so a test post-processing run **overwrites the committed release export**. D9's dirty-tree abort is the guard and it sits in E2. The one regression the wave leaves behind. **Partly addressed 2026-12-04:** `runTestPostProcessing()` and `testMode` removed — one `runPostProcessing()` for every version; the guard is still needed |
 
 **Picking this back up.** §2–§5 describe the code as it stands after E0 **and ES**. Note ES
 changed paths those sections cite: the export is now `dissemination/export/` with no version
@@ -80,7 +80,7 @@ opt-in. §10 is the next work: **Wave E1** (make `main.R` run twice — X-1 is t
 | **D17** — parameters | `minCellCount` default; how a suppressed value is written; which columns; manifest location and contents |
 | **D13.8b** — deferred | `validateCohortResults()` must become `databaseId`-aware **as part of #144**, not before |
 | **D11** — blocked | Collapsing step 2's per-database builder loop to one pass needs **#144** |
-| **D9** — pull forward? | ES collapsed the export path, so a test post-processing run now overwrites the committed release export. The dirty-tree abort is the guard and it sits in E2 |
+| **D9** — pull forward? | ES collapsed the export path, so a test post-processing run now overwrites the committed release export. The dirty-tree abort is the guard and it sits in E2. **2026-12-04:** post-processing collapsed to one function (no `runTestPostProcessing()`, no `testMode`); the guard's timing is still open |
 
 ---
 
@@ -364,11 +364,14 @@ stores dependency hashes, so any task that `source()`s a file re-runs unconditio
 > **Reflects Wave E0.** A per-database **duplicate task-index guard** was added after task
 > discovery (**G3**, closing #151), and the version-folder `stop()` is now a `cli_abort`
 > (**P8**).
+>
+> **Single function since 2026-12-04.** `runTestPostProcessing()` and the `testMode`
+> argument are removed. Test mode only reworded messages (QC was non-fatal either way) and
+> set `DevMode`; the version string now decides only whether `renv.lock` is archived.
 
 ```
-testMode  <- !grepl("^\d+\.\d+\.\d+$", pipelineVersion)      # inferred from the version string
 codeCommitSha <- gert::git_log()$commit[1]
-lockfileHash  <- captureLockfile(version)  | "dev-skip"
+lockfileHash  <- captureLockfile(version) if semver, else NA   # archive read by restoreEnvironment()
 db names/labels/cohortTable  <- config::get(..., config = dbId)
 firstDbVersionPath <- exec/results/{db[1]}/{version}          # must exist, else cli_abort()
 exportPath         <- dissemination/export            # CHANGED IN ES: no v{version}
@@ -379,7 +382,7 @@ reviewExportSchema()        -> schema_review.csv
 databaseInfo                -> databaseInfo.csv
 cohortManifest$tabulateManifest("active","wide") -> cohortManifestSnapshot.csv
 validateCohortResults()     -> qc_cohortValidation.csv
-processMeta                 -> qc_processMeta.csv   (qcStatus: OK | HasWarnings | Completed | DevMode)
+processMeta                 -> qc_processMeta.csv   (qcStatus: OK | HasWarnings | Completed)
 ```
 
 ### `importAndBind()` (`R/postProcess.R:40`)
@@ -1104,8 +1107,9 @@ grow into option (c).
 
 - **Internal / QC lane:** a named test namespace. No version, no release branch, no PR.
   This already works end to end: `testStudyPipeline(pipelineVersion = "qc_nov")` writes to
-  `exec/results/{db}/qc_nov/`, and post-processing merges it (test mode is inferred from
-  the non-semver string).
+  `exec/results/{db}/qc_nov/`, and post-processing merges it. Since 2026-12-04 that is the
+  same `runPostProcessing()` a release calls — there is no separate test post-processing
+  function and no `testMode`.
 - **Release lane:** a single-tier semver bump, release branch, PR, committed export.
 
 So there is **no separate "minor release"** concept: the internal lane is the test
@@ -1823,6 +1827,8 @@ Both live in `qc_processMeta.csv`; the per-cohort detail stays in
 **Third cleanup:** `DevMode` is currently a `qcStatus` value, but the lane is a *fact about
 the run*, not a status. It becomes its own field (`lane: release | internal`, per D7)
 rather than being smuggled into an enum.
+**Done in part 2026-12-04:** `DevMode` is removed with `testMode`. The `lane` field still
+lands with the run manifest (D15), derived from `pipelineVersion`.
 
 What this fixes: today `OK` means almost nothing — `ZeroCount` inflates warnings (**X-17**)
 while dropped files, failed tasks and schema mismatches do not register at all (**P2**).
@@ -2470,6 +2476,10 @@ whether the manifest scaffold belonged in this wave at all. E1 onward implements
 lanes write to `dissemination/export/`, so `runTestPostProcessing()` overwrites the committed
 release export. D9's "clear `export/`, but abort if it is dirty or has untracked files" is
 the guard. Consider pulling it forward rather than waiting for E2.
+- [x] **2026-12-04:** `runTestPostProcessing()` and `runPostProcessing(testMode =)` removed;
+      one post-processing function for every `pipelineVersion`. NEWS, the post-processing
+      vignette, `inst/agent/07-post-processing.md` and `_pkgdown.yml` updated.
+- [ ] D9's dirty-tree guard — still the fix for overwriting an uncommitted export.
 
 **Wave E1 — unblocks end-to-end runs (D5, D6, D8)** — *not started*
 - X-2/X-5 + the cohort prompt: **remove every `readline()`**; replace with named arguments

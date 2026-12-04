@@ -129,7 +129,6 @@ reference:
       - reviewExportSchema
       - reviewKeyringCredentials
       - runPostProcessing
-      - runTestPostProcessing
       - saveWork
       - shouldRerunTask
       - snapshotEnvironment

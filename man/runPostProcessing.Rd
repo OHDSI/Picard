@@ -10,7 +10,6 @@ runPostProcessing(
   resultsPath = here::here("exec/results"),
   exportPath = here::here("dissemination/export"),
   cohortsFolderPath = here::here("inputs/cohorts"),
-  testMode = NULL,
   compress = FALSE
 )
 }
@@ -27,11 +26,6 @@ Defaults to "dissemination/export"}
 \item{cohortsFolderPath}{Character. Path to cohorts folder for the CohortManifest.
 Defaults to "inputs/cohorts". If the path exists and contains a cohort manifest,
 generates a cohortManifestSnapshot.csv reference file.}
-
-\item{testMode}{Logical or NULL. When TRUE, QC checks are non-fatal (errors become
-warnings) and qcStatus is set to "DevMode". When NULL (default), testMode is
-automatically set to TRUE for non-semver pipeline versions (e.g. "dev", "test")
-and FALSE for semantic versions (e.g. "1.0.0").}
 
 \item{compress}{Logical. If TRUE, merged per-task result files are written as
 gzip-compressed \code{.csv.gz} instead of plain \code{.csv} (passed through to
@@ -61,7 +55,7 @@ execution metadata.
 The function runs the complete post-processing workflow:
 \enumerate{
 \item Captures git commit SHA for reproducibility tracking
-\item Snapshots environment (renv.lock) for non-dev versions
+\item Archives renv.lock for semantic versions (e.g. "1.0.0")
 \item Discovers tasks for the specified pipeline version
 \item Merges results across all databases for each task via importAndBind()
 \item Generates reference files: cohortManifestSnapshot.csv, databaseInfo.csv
