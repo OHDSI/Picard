@@ -16,11 +16,16 @@ workflow.** That ordering is right, and it is right for a reason worth stating: 
 fixes a *substrate* the next phase writes against.
 
 ```
- Phase 1  repo structure        the layout is final      → everything else targets it
+ Phase 1  repo structure   DONE the layout is final      → everything else targets it
  Phase 2  #144 fields           rows declare their db    → unblocks the loop collapse
  Phase 3  #162 → #163           builders are one pass    → step 2 of the six-step model
  Phase 4  E1 → E2 (→ E4)        the six verbs exist      → v1
 ```
+
+**Phase 1 is complete** (2026-12-04, branch `ml_ulysses_struc_redo`). Eight of its nine
+scope items landed; the ninth — scaffolding the two manifest `.sqlite` files — is **blocked
+on #163** and has moved into Phase 3, where the creation model is actually decided. Detail
+in `wave_es_issue.md`; the per-item record is in `review_pipeline_execution.md` §10 and D3.
 
 **Two amendments to the sequence as stated.**
 
@@ -42,7 +47,7 @@ fixes a *substrate* the next phase writes against.
 
 ---
 
-## Gate 0 — before Phase 1
+## Gate 0 — before Phase 1 — **CLEARED**
 
 | | |
 |---|---|
@@ -53,7 +58,50 @@ fixes a *substrate* the next phase writes against.
 
 ---
 
-## Phase 1 — Repository structure (Wave ES, D2/D3)
+## Phase 1 — Repository structure (Wave ES, D2/D3) — **COMPLETE**
+
+**Landed 2026-12-04.** The scope grew well beyond D3's tree as consequences surfaced; what
+follows is the original plan, with what actually happened recorded against it.
+
+**What the phase delivered**
+
+| | |
+|---|---|
+| D3's tree | `listDefaultFolders()` rewritten; `extras/`, `documents/`, `export/pretty/`, `export/studyHubOutput/` gone; `exec/` without an inert `.gitkeep` |
+| D6's path collapse | `export/merge/v{version}/` → `export/`, 34 references. Listed under E1 originally, done here because every other change moved paths |
+| D2's EGP | root `egp.md`, plain markdown, authoritative; hub renders a marked generated copy; pre-flight covers all three root documents |
+| Publish targets | opt-in via `publishTargets`, or `makePublishTarget()` mid-study; `buildStudyHub()` gained the guard it never had |
+| Study metadata | into `config.yml`'s `default:` block, with `loadStudyMeta()` to read it back |
+| Console output | `notification()`/`actionItem()` deleted, ~20 sites onto `cli_alert_*` |
+| `projectPath` | `resolveStudyPath()` + `findStudyProjectRoot()` as the resolver, 18 call sites |
+| `.gitattributes` | at init — M7's hash defect on the checkout side |
+| Docs | repo-structure vignette rewritten and `inst/agent/` regenerated; X-14 fixed; #147 answered |
+
+**Three findings worth carrying forward**
+
+- **`reset*Manifest()` had a data-loss shape.** It built its delete targets straight from a
+  `here::here()` default, so a cached root naming another study would have deleted *that*
+  study's manifest, derived files, JSON and SQL. Same family as the 0.0.9 milestone. Fixed
+  by the resolver, and worth its own NEWS line rather than being folded into a path commit.
+- **`reviewKeyringCredentials()` was broken**, not merely old-style: it used `glue_col`
+  markup inside plain `glue::glue()`, which throws for any user with an ATLAS keyring entry.
+- ⚠️ **The export collapse introduced one regression.** Both lanes now write to
+  `dissemination/export/`, so a test post-processing run overwrites the committed release
+  export. D9's dirty-tree abort is the guard and it sits in Phase 4b. **This is the only
+  place the tree is worse than before the phase**, and it is worth deciding whether to pull
+  that guard forward rather than waiting.
+
+**Still open, deliberately**
+
+- The ~40 remaining bare `fs::path_rel()` calls in `postProcess.R`, `execute.R`,
+  `validation.R` and `manifest_helpers.R`. Latent rather than broken — those run with the
+  study as wd — but the same hazard the resolver work fixed elsewhere.
+- Nine `here::here()` defaults remain, all in pipeline and publish verbs that run *during* a
+  run from the study root, where their path arguments are deliberately redirectable.
+
+---
+
+### Original plan, for the record
 
 **Why first.** It is the only phase that needs no further decisions, it is self-contained,
 and it is a **breaking path change** — verified 14 references to the old export paths across
@@ -255,6 +303,17 @@ requirement, and a free-form folder cannot be checked for completeness.
 
 Unblocked by Phase 2: **collapse step 2's per-database builder loop to a single pass.**
 
+**Inherited from Phase 1: scaffold both manifest `.sqlite` files.** D11 wants
+`initUlyssesRepo()` to create them empty-but-valid and committed, because empty and absent
+mean the same thing operationally. The mechanism is the scaffold, which is why it was
+originally planned for Phase 1 — but the *creation model* is #163's to decide (D11's chain,
+*scaffold creates → `ensureStudyManifests()` repairs → release asserts*, **is** #163's
+design), and it should follow Phase 2's schema v2 rather than precede it: a repo scaffolded
+before v2 lands carries v1 and needs migrating anyway. Pre-flight check 8 becoming *"N
+concept sets registered"* where N may be 0 travels with it. One interaction to check rather
+than assume: an empty scaffolded manifest plus definition files already on disk is exactly
+the state the orphan logic reasons about (the #166 family, now defaulting to `warn`).
+
 **Open — the one real decision: verify mode.** Katy objects directly (#163, 2026-11-21) to
 treating a builder-driven manifest mutation as an error. This is a workflow-cost
 disagreement, not a correctness one, so it will not be settled by arguing from
@@ -361,7 +420,7 @@ The gates, in the order they are needed.
 | # | Decision | Gates | Needs |
 |---|---|---|---|
 | 1 | ~~D16 size measurement~~ | — | **Settled 2026-12-03: 5.0M** on a known-large study. Option (b) confirmed; (c) fallback dropped; path collapse ungated |
-| 2 | **`inputs/conceptSets/` asymmetry** | Phase 1 | Confirm intentional and document it in `listDefaultFolders()` |
+| 2 | ~~`inputs/conceptSets/` asymmetry~~ | — | **Settled 2026-12-04: intentional.** No derived tier, no SQL source route; both already carry `manifest_parity_allowlist()` entries. Now stated in `listDefaultFolders()`'s docstring |
 | 3 | ~~Do concept sets get `databaseId` / `displayName`?~~ | — | **Settled 2026-12-03: both fields on both tables**, satisfied by counterpart members rather than allowlist entries |
 | 4 | **Definition or metadata?** | Phase 2 | Recommend `databaseId` = definition (stale + hash), `displayName` = metadata. Accept the one-time all-tasks re-run |
 | 5 | **What `databaseId` names** | Phase 2 | Recommend config-block name; requires `configBlock` on `ExecutionSettings` |
@@ -371,6 +430,8 @@ The gates, in the order they are needed.
 | 9 | **Verify mode** | Phase 3b | **Katy.** Establish the lane split first; offer definition-change-only if it does not reconcile |
 | 10 | **D17 parameters** | Phase 4b | `minCellCount` default, suppression representation, identifier columns, manifest location |
 | 11 | **D5 merge strategy** | Phase 4a | Merge commit, or tag `main` after the merge — a squash orphans the release tag |
+| 12 | ⚠️ **Pull D9's export guard forward?** | **now** | Phase 1 collapsed the export path, so a test post-processing run overwrites the committed release export. The guard — clear `export/` but abort if dirty or untracked — sits in Phase 4b. This is a data-loss shape left open in the meantime |
+| 13 | **Where the manifest scaffold lands** | Phase 3b | Moved out of Phase 1: the creation model is #163's to decide, and it should follow Phase 2's schema v2 rather than precede it |
 
 ---
 
@@ -384,7 +445,7 @@ tracker:
 
 | Phase | Milestone | Carries |
 |---|---|---|
-| 1 | **v1 — repository structure** | new issue for Wave ES; X-11, X-14, X-15 |
+| 1 | **v1 — repository structure** — **closed** | Wave ES; X-11, X-14, X-15, #147. Issue text in `wave_es_issue.md` |
 | 2 | **Manifest Updates** (existing) | #144, and #176 moves out to Phase 3 |
 | 3 | **v1 — inputs workflow** | #162, #163, #176, #69, #119, #62 |
 | 4 | **Improve Production Execution in Picard** (existing) | #128, #130, #131, #136, #117, #138, #169–#172 |

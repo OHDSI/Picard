@@ -290,14 +290,33 @@ picard_publish_targets <- function() {
   return(targets)
 }
 
-# Create one publish target's folder tree. Sources live under `<target>/R/` so a
-# target's scripts stay separable from its build output, which is gitignored
-# (X-15). `quarto` does not route through here: `initStudyHubFiles()` owns that
-# target's folders and its template files.
+# The single authority for folders under `dissemination/publish/` (D3). Every
+# target routes through here, `quarto` included: `initStudyHubFiles()` authors
+# that target's files but no longer creates its directories, so there is one
+# place that decides what a publish target's tree looks like.
+#
+# Which subfolders a target needs is derived here rather than passed in, so
+# adding a target means editing one switch rather than every call site. Sources
+# live under `<target>/R/` to stay separable from build output, which is
+# gitignored (X-15).
 create_publish_target_folder <- function(repoPath, target) {
+  checkmate::assert_choice(x = target, choices = names(picard_publish_targets()))
+
+  subFolders <- switch(
+    target,
+    quarto = c("R", "images"),
+    c("R")
+  )
+
   targetPath <- fs::path(repoPath, "dissemination/publish", target)
-  fs::dir_create(fs::path(targetPath, "R"), recurse = TRUE)
-  fs::file_create(fs::path(targetPath, "R", ".gitkeep"))
+  for (subFolder in subFolders) {
+    subPath <- fs::path(targetPath, subFolder)
+    fs::dir_create(subPath, recurse = TRUE)
+    # Empty by design until the analyst adds scripts or figures, so git needs a
+    # placeholder to track them at all.
+    fs::file_create(fs::path(subPath, ".gitkeep"))
+  }
+
   return(invisible(targetPath))
 }
 
@@ -338,6 +357,11 @@ makePublishTarget <- function(target,
     return(invisible(targetPath))
   }
 
+  # Folders first, from the one authority, for every target. Then the files, which
+  # only the quarto target has -- and which must be written into folders that
+  # already exist, since readr::write_lines() does not create parents.
+  create_publish_target_folder(repoPath = projectPath, target = target)
+
   if (target == "quarto") {
     if (is.null(studyTitle)) {
       studyTitle <- config::get("studyTitle", file = fs::path(projectPath, "config.yml"))
@@ -353,8 +377,6 @@ makePublishTarget <- function(target,
       repoFolder = as.character(fs::path_dir(projectPath)),
       studyTitle = studyTitle
     )
-  } else {
-    create_publish_target_folder(repoPath = projectPath, target = target)
   }
 
   cli::cli_alert_success(

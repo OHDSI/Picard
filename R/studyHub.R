@@ -101,11 +101,18 @@ initStudyHubFiles <- function(repoName,
   repoPath <- fs::path(repoFolder, repoName) |>
     fs::path_expand()
 
-  ## Make folders for quarto
-  foldersToCreate <- c("R", "images")
-  fs::dir_create(
-    fs::path(repoPath, "dissemination/publish/quarto", foldersToCreate)
-  )
+  # Folders are NOT created here. `create_publish_target_folder()` is the single
+  # authority for the publish layer's directories (D3); this function authors the
+  # Study Hub's files into a tree it already created. Guarded rather than assumed,
+  # because readr::write_lines() will not create a missing parent and the failure
+  # would otherwise surface as an opaque write error.
+  docsPath <- fs::path(repoPath, "dissemination/publish/quarto")
+  if (!fs::dir_exists(docsPath)) {
+    cli::cli_abort(c(
+      "The {.val quarto} publish target has no folders at {.path {docsPath}}.",
+      i = "Folder creation belongs to {.fn create_publish_target_folder}; call it before authoring the Study Hub files."
+    ))
+  }
   # egp.qmd is NOT authored here. `egp.md` at the repository root is the
   # authoritative document (D2); syncRootDocsToHub() copies it in at the end of
   # this function, the same way README.md and NEWS.md are copied.
