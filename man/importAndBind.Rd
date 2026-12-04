@@ -9,7 +9,7 @@ importAndBind(
   taskName,
   dbIds,
   resultsPath = here::here("exec/results"),
-  exportPath = here::here("dissemination/export/merge"),
+  exportPath = here::here("dissemination/export"),
   compress = FALSE
 )
 }
@@ -23,7 +23,7 @@ importAndBind(
 \item{resultsPath}{Character. Path to results root folder. Defaults to "exec/results"}
 
 \item{exportPath}{Character. Path where combined results will be saved.
-Defaults to "dissemination/export/merge"}
+Defaults to "dissemination/export"}
 
 \item{compress}{Logical. If TRUE, writes merged files as gzip-compressed CSV
 (\code{.csv.gz}) instead of plain \code{.csv}. Merged results can get large once

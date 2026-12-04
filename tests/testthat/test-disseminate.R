@@ -47,13 +47,13 @@ testthat::test_that("importAndBind labels merged results with databaseId", {
       taskName = "01_counts",
       dbIds = c("db_alpha", "db_beta"),
       resultsPath = fs::path(root, "exec", "results"),
-      exportPath = fs::path(root, "dissemination", "export", "merge")
+      exportPath = fs::path(root, "dissemination", "export")
     )
   )
 
   # importAndBind() prefixes merged files with the task sequence from taskName
   merged <- readr::read_csv(
-    fs::path(root, "dissemination", "export", "merge", "01_cohort_counts.csv"),
+    fs::path(root, "dissemination", "export", "01_cohort_counts.csv"),
     show_col_types = FALSE
   )
 
@@ -97,12 +97,12 @@ testthat::test_that("importAndBind reads normalized database result folders", {
       taskName = "01_counts",
       dbIds = "db_upper",
       resultsPath = fs::path(root, "exec", "results"),
-      exportPath = fs::path(root, "dissemination", "export", "merge")
+      exportPath = fs::path(root, "dissemination", "export")
     )
   )
 
   merged <- readr::read_csv(
-    fs::path(root, "dissemination", "export", "merge", "01_cohort_counts.csv"),
+    fs::path(root, "dissemination", "export", "01_cohort_counts.csv"),
     show_col_types = FALSE
   )
 

@@ -20,7 +20,7 @@ The Ulysses repository organizes folders to match the flow of a real-world evide
 ```
 ┌─────────────────────────────────────────────────────────────────┐
 │ 1. META & CONFIG                                                │
-│    (config.yml, README.md, NEWS.md, main.R, test_main.R)       │
+│    (config.yml, README.md, NEWS.md, egp.md, main.R)            │
 │         ↓                                                        │
 │ 2. INPUTS                                                       │
 │    inputs/cohorts/ + inputs/conceptSets/                      │
@@ -34,10 +34,13 @@ The Ulysses repository organizes folders to match the flow of a real-world evide
 │    exec/results/[database]/[version]/[task]/                  │
 │    (Raw results by task, database, version)                     │
 │         ↓                                                        │
-│ 5. POST-PROCESSING & DISSEMINATION                              │
-│    dissemination/export/merge/ + dissemination/pretty/ +       │
-│    dissemination/quarto/                                        │
-│    (Merge results, format for release, build Study Hub website) │
+│ 5. POST-PROCESSING                                              │
+│    dissemination/export/ + dissemination/pretty/                │
+│    (Merge results across databases, format for release)         │
+│         ↓                                                        │
+│ 6. PUBLISH  (optional)                                          │
+│    dissemination/publish/{quarto,workbook,deck}/                │
+│    (Study Hub website, Excel workbook, PowerPoint deck)         │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
@@ -46,8 +49,9 @@ The Ulysses repository organizes folders to match the flow of a real-world evide
 2. Load or create inputs (cohorts and concept sets)
 3. Execute analysis tasks (code in analysis/tasks runs using inputs)
 4. Raw results written to exec/results organized by database and version
-5. Post-processing: `runPostProcessing()` merges raw results across databases into `dissemination/export/merge/`, with reference files and QC reports
-6. Dissemination: numbered scripts in `dissemination/pretty/R/` format merged results via `sourceDisseminationScripts()`; the Study Hub (quarto website) renders narrative and results together
+5. Post-processing: `runPostProcessing()` merges raw results across databases into `dissemination/export/`, with reference files and QC reports
+6. Dissemination: numbered scripts in `dissemination/pretty/R/` format merged results via `sourceDisseminationScripts()`
+7. Publish (**optional**): a declared publish target renders the data product for an audience --- a Study Hub website, an Excel workbook, a PowerPoint deck. A study that publishes none of these has no `dissemination/publish/` folder at all
 
 ## Ulysses Repository Outline
 
@@ -56,17 +60,42 @@ A newly initialized Picard study has the following high-level structure:
 ```
 study-repository/
 ├── analysis/          # Study analysis code and workflows
+│   ├── tasks/         #   numbered analysis tasks, run in order
+│   └── src/           #   reusable helpers sourced by tasks
 ├── inputs/            # Cohort definitions and concept sets
-├── dissemination/     # Results and evidence outputs
-├── exec/              # Execution artifacts and logs
-├── extras/            # Reference scripts and development files
-├── config.yml         # Project configuration
-├── main.R             # Production pipeline execution script
+│   ├── cohorts/       #   json/, sql/, derived/, R/
+│   └── conceptSets/   #   json/, R/
+├── dissemination/     # The data product and how it is presented
+│   ├── export/        #   merged results --- the data product (committed)
+│   ├── pretty/R/      #   formatting scripts
+│   └── publish/       #   OPTIONAL, only the targets a study declares
+├── exec/              # Execution artifacts and logs (gitignored)
+│   ├── results/       #   raw per-database, per-version task output
+│   └── logs/
+├── config.yml         # Databases, schemas, and study metadata
+├── egp.md             # Evidence Generation Plan --- the study's design
+├── main.R             # Pipeline execution script
 ├── README.md          # Project overview
 ├── NEWS.md            # Release notes and changelog
-├── .gitignore         # Git configuration
+├── .gitignore         # What git must not track
+├── .gitattributes     # Pins LF line endings (see below)
 └── study.Rproj        # RStudio project file
 ```
+
+Three things about this layout are worth stating up front, because they are deliberate
+choices rather than accidents:
+
+- **`exec/` is gitignored; `dissemination/export/` is committed.** `exec/` holds the raw,
+  per-database output --- the largest files and the highest patient-level-data risk, and
+  fully re-derivable by re-running. The merged export is small, stable, and the thing a
+  reviewer should see change in a release pull request.
+- **The export carries no version segment.** It is one committed layer, overwritten each
+  run, with git as the version store. Retrieve a past release with
+  `git show v1.2.0:dissemination/export/01_cohort_counts.csv`; compare two with
+  `git diff v1.1.0 v1.2.0 -- dissemination/export/`. Neither was possible when each
+  version lived at its own path.
+- **There is no `extras/` and no `documents/` folder.** Anything the study requires lives at
+  the root.
 
 ## Elements of the Ulysses Repository
 
@@ -86,15 +115,34 @@ If using VS Code, Picard supports project detection through `.code-workspace` fi
 
 #### .gitignore
 
-Prevents sensitive files and intermediate outputs from being committed to version control. The standard `.gitignore` for Ulysses repository includes:
+Keeps generated output, local state and credentials out of version control. `initUlyssesRepo()`
+writes exactly these entries:
 
-- `renv/` - Local package library snapshots (renv-specific files)
-- `exec/` - Execution results and temporary files
-- `.env` - Environment variables and credentials
-- `*.log` - Log files
-- RStudio temporary files (`.Rhistory`, `.RData`, etc.)
+| Entry | Why |
+|---|---|
+| `exec/` | Raw per-database results and logs. Large, re-derivable, and the highest patient-level-data risk --- the one output folder that must never be committed |
+| `extras/` | Not scaffolded. Ignored defensively so an ad-hoc scratch folder cannot commit whatever is dropped into it |
+| `dissemination/publish/quarto/_site/`, `.quarto/` | Quarto build output, regenerated on every render |
+| `.Renviron`, `errorReportSql.txt` | Local environment settings and `DatabaseConnector` error dumps, both of which can contain credentials or data |
+| `.Rproj.user`, `.Ruserdata`, `.Rhistory`, `.RData` | Per-user RStudio and session state |
+| `AGENTS.md`, `.agent/` | AI-agent instructions, regenerated by `initAgentMode()` |
 
-This ensures that your git repository contains only source code and documentation, not generated outputs or sensitive credentials.
+Note what is **not** ignored: `dissemination/export/` is committed on purpose --- it is the
+data product, and a release pull request where the reviewer sees the numbers move is a far
+better review than one where they cannot. `renv.lock` is committed too; only the `renv/`
+library itself is excluded, by renv's own `.gitignore` inside that folder.
+
+#### .gitattributes
+
+Pins the working tree to LF line endings on every platform.
+
+This is not cosmetic. picard stores a content hash of every cohort and concept-set
+definition in the manifest and compares it against the file on disk. Windows clones default
+to `core.autocrlf=true`, so a CRLF checkout makes the same definition hash differently ---
+and a collaborator would then see every input as drifted and every cohort as due for
+regeneration. The file also marks binary payloads (`*.sqlite`, `*.rds`, `*.xlsx`, `*.pptx`,
+images) so newline normalization is never applied to them: the two manifests are committed
+SQLite databases, which is not something to leave to git's text heuristic.
 
 #### README.md
 
@@ -234,6 +282,23 @@ postgres_local:
   password: !expr Sys.getenv("PG_PASSWORD")
 ```
 
+#### egp.md
+
+The **Evidence Generation Plan**: what the study is actually asking, and how. It specifies who
+is included in the study populations, what gets measured, over which time windows, how each
+figure is calculated, and why each choice was made. The scaffolded file is a template with
+each section marked for you to replace.
+
+This is a pipeline document, not decoration. Every analytical decision in
+`analysis/tasks/` should trace back to something written here, and pre-flight checks that it
+exists before a run proceeds. It is authored in plain markdown at the repository root, which
+makes the root copy **authoritative**: if the study has a quarto publish target, the Study Hub
+renders a generated copy of this file, and editing that copy instead is discarded on the next
+build.
+
+Treat it the way you treat `README.md` --- a file you maintain by hand throughout the study,
+not output.
+
 #### main.R
 
 The primary execution script for running the study pipeline in production mode. This is the script team members run to execute the full study workflow. The Ulysses workflow generates this file based on your project configuration.
@@ -331,7 +396,7 @@ This ensures all dependencies are explicit and documented, making task execution
 
 #### analysis/migrations/
 
-There is no `analysis/migrations/` folder in current Picard studies — post-processing and formatting now happen entirely under `dissemination/`, outside the versioned `analysis/` code. After `execStudyPipeline()` finishes, `runPostProcessing()` merges raw per-database results into `dissemination/export/merge/v{version}/`, and numbered scripts in `dissemination/pretty/R/` (created with `makeDisseminationScript()`, run with `sourceDisseminationScripts()`) handle the data wrangling and formatting that used to live in migration scripts — aggregating, standardizing, pivoting, deriving, and filtering results for dissemination. See [Post-Processing and Dissemination](post_processing.html) and the [Dissemination Folder](#dissemination-folder) section below for the full workflow.
+There is no `analysis/migrations/` folder in current Picard studies — post-processing and formatting now happen entirely under `dissemination/`, outside the versioned `analysis/` code. After `execStudyPipeline()` finishes, `runPostProcessing()` merges raw per-database results into `dissemination/export/`, and numbered scripts in `dissemination/pretty/R/` (created with `makeDisseminationScript()`, run with `sourceDisseminationScripts()`) handle the data wrangling and formatting that used to live in migration scripts — aggregating, standardizing, pivoting, deriving, and filtering results for dissemination. See [Post-Processing and Dissemination](post_processing.html) and the [Dissemination Folder](#dissemination-folder) section below for the full workflow.
 
 ### Inputs Folder
 
@@ -487,60 +552,100 @@ SQLite database created/managed by `ConceptSetManifest` class. Contains `concept
 
 ### Dissemination Folder
 
-This folder organizes results, evidence outputs, and documentation for sharing with stakeholders. Contains four main subdirectories: `documents/`, `quarto/`, `export/`, and `pretty/`.
+This folder holds the data product and the optional ways of presenting it. Three
+subdirectories: `export/` (the merged results), `pretty/` (formatting scripts), and
+`publish/` (presentation targets, only those a study declares).
 
-#### dissemination/documents/
+There is no `documents/` folder. Static reports that are not generated from the pipeline
+have no privileged home; keep them wherever your team keeps documents, or add a publish
+target that produces them.
 
-Static written reports and supplementary materials (PDFs, Word docs, etc.); anything that provides narrative context or detailed information for readers but isn't generated directly from the pipeline. Examples include:
+#### dissemination/publish/
+
+**Publishing is optional, and nothing here is scaffolded unless the study asks for it.**
+A study that only needs the merged data has no `publish/` folder at all. Three targets are
+supported:
+
+| Target | Produces |
+|---|---|
+| `quarto` | A **Study Hub** --- an interactive website weaving narrative, assumptions and results into linked HTML pages |
+| `workbook` | An Excel workbook (`.xlsx`) |
+| `deck` | A PowerPoint deck (`.pptx`) |
+
+Declare them when you create the study:
+
+```r
+makeUlyssesStudySettings(
+  repoName = "myStudy",
+  repoFolder = "~/studies",
+  studyMeta = sm,
+  publishTargets = c("quarto", "workbook")
+)
+```
+
+or add one later, mid-study:
+
+```r
+makePublishTarget("deck")
+```
+
+Each target gets its own `R/` folder so the scripts that build it stay separable from the
+build output, which is gitignored. Re-adding an existing target is a no-op, not an error.
+
+**The quarto target.** [Quarto](https://quarto.org) combines markdown, R code and results
+into documents that render to HTML, PDF or Word, so the site always reflects the latest
+data. Declaring the target scaffolds:
 
 ```
-dissemination/documents/
-├── mainReport.docx
-├── supplementaryMaterial.pdf
-└── analysisProtocol.md
-```
-
-#### dissemination/quarto/
-
-In Picard, the **Study Hub** is the primary dissemination format for sharing results with stakeholders. A Study Hub is an interactive website that communicates study objectives, analytical assumptions, and final results in a unified, professional HTML format. [Quarto](https://quarto.org) is the tool used to construct these Study Hub websites, enabling you to weave together narrative text, analysis code, and results into linked HTML pages that are reproducible and automatically updated when data changes.
-
-Quarto allows you to combine narrative text, R code, and results in documents that render to HTML, PDF, or Word. Quarto files (.qmd) contain markdown text interspersed with code chunks that execute when the document is rendered, automatically embedding results directly into the report. This ensures your documentation always reflects the latest data and findings.
-
-**Pre-formatted on initialization:** When you initialize a Picard project, the `dissemination/quarto/` folder is automatically set up with a standard Study Hub structure including template files:
-
-```
-dissemination/quarto/
-├── _quarto.yml           # Quarto configuration for website
-├── index.qmd             # Landing page (created from README.md)
-├── news.qmd              # News/changelog page (created from NEWS.md)
-├── egp.qmd               # Evidence Generation Plan template
+dissemination/publish/quarto/
+├── _quarto.yml           # Website configuration
+├── index.qmd             # Landing page      --- COPY of README.md
+├── news.qmd              # Changelog page    --- COPY of NEWS.md
+├── egp.qmd               # Evidence Gen Plan --- COPY of egp.md
 ├── results.qmd           # Results template for data integration
-├── style.css             # Custom CSS styling for the website
-├── R/                    # Helper functions directory
-├── images/               # Images and figures directory
-└── _site/                # Rendered HTML output (generated upon build)
+├── style.css             # Custom styling
+├── R/                    # Helper functions
+├── images/               # Images and figures
+└── _site/                # Rendered HTML (generated on build, gitignored)
 ```
 
-Use `buildStudyHub()` to render your documentation into the `_site/` folder, which creates the final interactive website.
+**Do not edit `index.qmd`, `news.qmd` or `egp.qmd`.** They are generated copies of the three
+authoritative root documents, refreshed on every build, and each carries a
+`DO NOT EDIT DIRECTLY` marker saying so. Edit `README.md`, `NEWS.md` or `egp.md` at the
+repository root instead --- an edit to a copy is silently discarded on the next render.
+
+Use `buildStudyHub()` to render the site into `_site/`, or `publishStudyHubPosit()` to push
+it to Posit Connect. Both refuse to run if the study has no quarto target, and tell you how
+to add one.
 
 #### dissemination/export/
 
-Raw results merged across databases via `runPostProcessing()`, one subfolder per pipeline version:
+**This folder is the data product.** Results merged across databases by
+`runPostProcessing()`, at one stable path, committed to git:
 
 ```
 dissemination/export/
-└── merge/
-    └── v1.0.0/                     # One folder per pipeline version
-        ├── cohort_counts.csv       # Task results merged across databases
-        ├── characterization.csv    # Task results merged across databases
-        ├── cohortManifestSnapshot.csv  # Reference: cohort metadata at execution
-        ├── databaseInfo.csv        # Reference: database details
-        ├── schema_review.csv       # Schema inspection results
-        ├── qc_cohortValidation.csv # QC: cohort completeness validation
-        └── qc_processMeta.csv      # QC: execution metadata
+├── 01_cohort_counts.csv        # Task results merged across databases
+├── 02_characterization.csv     # Task results merged across databases
+├── cohortManifestSnapshot.csv  # Reference: cohort metadata at execution time
+├── databaseInfo.csv            # Reference: database details
+├── schema_review.csv           # Schema inspection results
+├── qc_cohortValidation.csv     # QC: cohort completeness validation
+└── qc_processMeta.csv          # QC: execution metadata
 ```
 
-`runPostProcessing(pipelineVersion, dbIds, ...)` reads raw results from `exec/results/` across all databases and tasks for a given version, merges each task's results via `importAndBind()`, adds a `databaseId` column, writes the reference/QC files above, and reviews schema with `reviewExportSchema()`. This folder holds durable, versioned raw exports — it is not touched by formatting scripts.
+`runPostProcessing(pipelineVersion, dbIds, ...)` reads raw results from `exec/results/`
+across every database and task for a version, merges each task's results via
+`importAndBind()`, adds a `databaseId` column, writes the reference and QC files above, and
+inspects the schema with `reviewExportSchema()`.
+
+**There is no version folder.** Earlier versions of picard wrote
+`export/merge/v{version}/`, which reinvented version control inside a version-controlled
+directory: the repository accumulated N near-identical trees side by side instead of N
+commits of one tree, and two releases at different paths could not be compared with
+`git diff` at all. One overwritten layer plus git is strictly better for both storage and
+review. The trade-off accepted is that browsing the repository on GitHub shows only the
+latest release --- which is acceptable where the Study Hub is the browsing surface.
 
 #### dissemination/pretty/
 
@@ -557,9 +662,9 @@ dissemination/pretty/
 
 **Workflow:**
 
-1. **Merge phase:** `runPostProcessing()` produces the versioned raw results in `dissemination/export/merge/v{version}/` described above.
+1. **Merge phase:** `runPostProcessing()` produces the merged raw results in `dissemination/export/` described above. The export carries no version segment --- it is one committed layer, overwritten each run, so `git diff v1.1.0 v1.2.0 -- dissemination/export/` compares two releases.
 2. **Author phase:** `makeDisseminationScript(name = "format_results")` creates a numbered template in `dissemination/pretty/R/`.
-3. **Format phase:** `sourceDisseminationScripts()` sources every script in `dissemination/pretty/R/` in alphabetical order, injecting a `disseminationEnv` object (`pipelineVersion`, `databaseIds`, `outputPath`, `resultsPath`) so each script can read from `dissemination/export/merge/` and write formatted Excel/CSV/JSON output to `dissemination/pretty/` (or wherever `outputPath` points) — for publication tables, Study Hub data, or both. While authoring a script, call `createDisseminationEnv()` directly to build the same object at the console and run the script line by line before wiring it into the full pipeline.
+3. **Format phase:** `sourceDisseminationScripts()` sources every script in `dissemination/pretty/R/` in alphabetical order, injecting a `disseminationEnv` object (`pipelineVersion`, `databaseIds`, `outputPath`, `resultsPath`) so each script can read from `dissemination/export/` and write formatted Excel/CSV/JSON output to `dissemination/pretty/` (or wherever `outputPath` points) — for publication tables, Study Hub data, or both. While authoring a script, call `createDisseminationEnv()` directly to build the same object at the console and run the script line by line before wiring it into the full pipeline.
 
 See [Post-Processing and Dissemination](post_processing.html) for the full walkthrough, including QC reports and advanced usage of `importAndBind()`/`reviewExportSchema()`/`validateCohortResults()`.
 
@@ -614,9 +719,14 @@ outputFolder <- setOutputFolder(
 
 This creates: `exec/results/{databaseName}/{pipelineVersion}/{taskName}/` where task results (CSVs, logs, etc.) are written.
 
-**Development vs. Production:**
-- **Development mode** (`test_main.R`): Uses `pipelineVersion = "dev"` so results go to `exec/results/{db}/dev/`. Results are temporary and don't interfere with versioned runs.
-- **Production mode** (`main.R`): Uses semantic versioning (e.g., `pipelineVersion = "1.0.0"`) so results go to `exec/results/{db}/1.0.0/`. Results are retained for post-processing and archival.
+**Development vs. Production:** the difference is the version you pass, not the file you
+run. picard scaffolds and supports one orchestration file, `main.R`.
+
+- **Development runs** pass a named test namespace (e.g. `pipelineVersion = "dev"`), so
+  results go to `exec/results/{db}/dev/`. They are temporary and do not interfere with
+  versioned runs.
+- **Production runs** pass a semantic version (e.g. `pipelineVersion = "1.0.0"`), so results
+  go to `exec/results/{db}/1.0.0/` and are retained for post-processing and archival.
 
 #### exec/logs/
 
@@ -631,32 +741,19 @@ exec/logs/
 ```
 
 
-### Extras Folder
+### No Extras Folder
 
-Reference scripts and development artifacts that support the study but aren't part of the core pipeline.
+picard does not scaffold an `extras/` folder, and `.gitignore` lists it. Anything the study
+genuinely requires lives at the repository root --- `config.yml`, `README.md`, `NEWS.md`,
+`egp.md`, `main.R` --- where it is committed and discoverable.
 
-#### extras/test_main.R
+If you create `extras/` yourself for scratch work, exploration scripts or notes, it stays
+local: git ignores it, so nothing dropped in it can be committed by accident. Treat it as a
+scratch space, not somewhere to keep anything the pipeline or a collaborator needs.
 
-Development variant of main.R for rapid iteration during development. Uses `testStudyPipeline()` instead of `execStudyPipeline()`, skips validations, and places results in the `dev/` output folder.
-
-See [Running the Pipeline](running_the_pipeline.html) for details on using test_main.R.
-
-#### extras/setup.R
-
-Optional setup script for configuring the local environment, installing dependencies, or initializing database connections. This provides a reference for team members setting up their development environment.
-
-#### extras/
-
-Store additional reference materials, exploration scripts, or documentation that team members create during development:
-
-```
-extras/
-├── test_main.R
-├── setup.R
-├── cohortValidation.R           # Exploration and diagnosis
-├── conceptSetReview.R
-└── AnalysisNotes.md             # Development documentation
-```
+There is also no `test_main.R`. picard scaffolds and supports **one** orchestration file,
+`main.R`; a development run is that same file with a named test namespace passed as
+`pipelineVersion`. See the Exec Folder section above.
 
 
 ## Next Steps

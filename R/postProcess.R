@@ -32,7 +32,7 @@ taskExportPrefix <- function(taskName) {
 #' @param dbIds Character vector of database configuration IDs from config.yml
 #' @param resultsPath Character. Path to results root folder. Defaults to "exec/results"
 #' @param exportPath Character. Path where combined results will be saved. 
-#'   Defaults to "dissemination/export/merge"
+#'   Defaults to "dissemination/export"
 #' @param compress Logical. If TRUE, writes merged files as gzip-compressed CSV
 #'   (\code{.csv.gz}) instead of plain \code{.csv}. Merged results can get large once
 #'   every database's rows for a task are combined; \code{readr::write_csv()} gzips
@@ -63,7 +63,7 @@ taskExportPrefix <- function(taskName) {
 #' Exported filenames are prefixed with the task sequence from `taskName` (e.g., `01_results.csv`) to avoid collisions across tasks.
 #' @export
 importAndBind <- function(version, taskName, dbIds, resultsPath = here::here("exec/results"),
-                          exportPath = here::here("dissemination/export/merge"),
+                          exportPath = here::here("dissemination/export"),
                           compress = FALSE) {
 
   # Prefix merged files with the task sequence to avoid filename collisions
@@ -251,7 +251,7 @@ validateResultsColumns <- function(resultsData, stepName) {
 #' @description Examines all CSV files in the export folder and extracts schema information
 #'   (column names and data types). Useful for identifying ETL requirements before dissemination.
 #' @param exportPath Character. Path to the export folder containing merged results.
-#'   Defaults to "dissemination/export/merge"
+#'   Defaults to "dissemination/export"
 #' @return Data frame with columns:
 #'   - fileName: Name of the CSV file
 #'   - columnName: Name of the column
@@ -281,7 +281,7 @@ validateResultsColumns <- function(resultsData, stepName) {
 #'     dplyr::group_by(fileName) |>
 #'     dplyr::summarise(colCount = dplyr::n(), .groups = "drop")
 #' }
-reviewExportSchema <- function(exportPath = here::here("dissemination/export/merge")) {
+reviewExportSchema <- function(exportPath = here::here("dissemination/export")) {
   
   cli::cli_rule("Review Export File Schema")
   
@@ -378,7 +378,7 @@ reviewExportSchema <- function(exportPath = here::here("dissemination/export/mer
 #'   non-enumeration. Compares expected cohorts from cohortManifestSnapshot.csv against actual results 
 #'   to identify missing or zero-count cohorts.
 #' @param exportPath Character. Path to export folder containing results. 
-#'   Defaults to "dissemination/export/merge"
+#'   Defaults to "dissemination/export"
 #' @param resultsFileName Character. Name of the results file to validate (e.g., "cohortCounts.csv").
 #'   If NULL, searches for a file with cohort_id, cohort_entries, and cohort_subjects columns.
 #' @return Data frame with columns:
@@ -392,7 +392,7 @@ reviewExportSchema <- function(exportPath = here::here("dissemination/export/mer
 #' - **ZeroCount**: Cohort exists but has zero entries or subjects
 #' - **Missing**: Cohort in cohortKey but not found in results (non-enumerated)
 #' @export
-validateCohortResults <- function(exportPath = here::here("dissemination/export/merge"),
+validateCohortResults <- function(exportPath = here::here("dissemination/export"),
                                   resultsFileName = NULL) {
   
   cli::cli_rule("Validate Cohort Results Completeness")
@@ -568,7 +568,7 @@ validateCohortResults <- function(exportPath = here::here("dissemination/export/
 #' @param dbIds Character vector of database configuration IDs from config.yml
 #' @param resultsPath Character. Path to results root folder. Defaults to "exec/results"
 #' @param exportPath Character. Path where combined results will be saved.
-#'   Defaults to "dissemination/export/merge"
+#'   Defaults to "dissemination/export"
 #' @param cohortsFolderPath Character. Path to cohorts folder for the CohortManifest.
 #'   Defaults to "inputs/cohorts". If the path exists and contains a cohort manifest,
 #'   generates a cohortManifestSnapshot.csv reference file.
@@ -627,7 +627,7 @@ validateCohortResults <- function(exportPath = here::here("dissemination/export/
 #' ```
 #' @export
 runPostProcessing <- function(pipelineVersion, dbIds, resultsPath = here::here("exec/results"),
-                                    exportPath = here::here("dissemination/export/merge"),
+                                    exportPath = here::here("dissemination/export"),
                                     cohortsFolderPath = here::here("inputs/cohorts"),
                                     testMode = NULL,
                                     compress = FALSE) {
@@ -690,10 +690,15 @@ runPostProcessing <- function(pipelineVersion, dbIds, resultsPath = here::here("
     cli::cli_abort("Cannot find results for version {pipelineVersion}")
   }
   
-  # Create version-specific export path
-  versionExportPath <- fs::path(exportPath, glue::glue("v{pipelineVersion}"))
-  fs::dir_create(versionExportPath, recurse = TRUE)
-  cli::cli_alert_info("Export path: {fs::path_rel(versionExportPath)}")
+  # One export layer, at a stable path. D6 drops the `v{version}` segment: the old
+  # layout accumulated N near-identical trees side by side inside a
+  # version-controlled directory, which is the one thing git stores cheaply and
+  # was given no chance to. Retrieval becomes
+  # `git show v1.2.0:dissemination/export/...` and comparison
+  # `git diff v1.1.0 v1.2.0 -- dissemination/export/`, neither of which was
+  # possible while two releases lived at different paths.
+  fs::dir_create(exportPath, recurse = TRUE)
+  cli::cli_alert_info("Export path: {fs::path_rel(exportPath)}")
   
   # Discover all task folders for this version
   taskFolders <- fs::dir_ls(firstDbVersionPath, type = "directory")
@@ -765,7 +770,7 @@ runPostProcessing <- function(pipelineVersion, dbIds, resultsPath = here::here("
         taskName = taskName,
         dbIds = dbIds,
         resultsPath = resultsPath,
-        exportPath = versionExportPath,
+        exportPath = exportPath,
         compress = compress
       )
       
@@ -809,8 +814,8 @@ runPostProcessing <- function(pipelineVersion, dbIds, resultsPath = here::here("
   # Review the export schema
   cli::cli_text("")
   tryCatch({
-    schema <- reviewExportSchema(exportPath = versionExportPath)
-    schemaFilePath <- fs::path(versionExportPath, "schema_review.csv")
+    schema <- reviewExportSchema(exportPath = exportPath)
+    schemaFilePath <- fs::path(exportPath, "schema_review.csv")
     readr::write_csv(schema, schemaFilePath)
     cli::cli_alert_success("Schema review results saved to {fs::path_rel(schemaFilePath)}")
   }, error = function(e) {
@@ -823,7 +828,7 @@ runPostProcessing <- function(pipelineVersion, dbIds, resultsPath = here::here("
   
   # Save database info reference file
   tryCatch({
-    databaseInfoPath <- fs::path(versionExportPath, "databaseInfo.csv")
+    databaseInfoPath <- fs::path(exportPath, "databaseInfo.csv")
     readr::write_csv(databaseInfo, databaseInfoPath)
     cli::cli_alert_success("Database info saved to {fs::path_rel(databaseInfoPath)}: {nrow(databaseInfo)} database(s)")
   }, error = function(e) {
@@ -846,7 +851,7 @@ runPostProcessing <- function(pipelineVersion, dbIds, resultsPath = here::here("
         filter = "active",
         tags_format = "wide"
       )
-      snapshotPath <- fs::path(versionExportPath, "cohortManifestSnapshot.csv")
+      snapshotPath <- fs::path(exportPath, "cohortManifestSnapshot.csv")
       readr::write_csv(manifestSnapshot, snapshotPath)
       cli::cli_alert_success("Cohort manifest snapshot saved to {fs::path_rel(snapshotPath)}: {nrow(manifestSnapshot)} cohort(s)")
     }, error = function(e) {
@@ -860,11 +865,11 @@ runPostProcessing <- function(pipelineVersion, dbIds, resultsPath = here::here("
   hasWarnings <- NA
   tryCatch({
     cohortValidation <- validateCohortResults(
-      exportPath = versionExportPath,
+      exportPath = exportPath,
       resultsFileName = NULL
     )
     
-    qcValidationPath <- fs::path(versionExportPath, "qc_cohortValidation.csv")
+    qcValidationPath <- fs::path(exportPath, "qc_cohortValidation.csv")
     readr::write_csv(cohortValidation, qcValidationPath)
     cli::cli_alert_success("Cohort validation saved to {fs::path_rel(qcValidationPath)}")
     
@@ -913,7 +918,7 @@ runPostProcessing <- function(pipelineVersion, dbIds, resultsPath = here::here("
     )
     
     # Save process metadata
-    processMetaPath <- fs::path(versionExportPath, "qc_processMeta.csv")
+    processMetaPath <- fs::path(exportPath, "qc_processMeta.csv")
     readr::write_csv(processMeta, processMetaPath)
     cli::cli_alert_success("Process metadata saved to {fs::path_rel(processMetaPath)}")
     
@@ -935,7 +940,7 @@ runPostProcessing <- function(pipelineVersion, dbIds, resultsPath = here::here("
   cli::cli_text("")
   cli::cli_alert_success("Pipeline export complete!")
   cli::cli_bullets(c(
-    "i" = "Export location: {fs::path_rel(versionExportPath)}",
+    "i" = "Export location: {fs::path_rel(exportPath)}",
     "i" = "Reference files: cohortManifestSnapshot.csv, databaseInfo.csv",
     "i" = "Schema review: schema_review.csv",
     "i" = "QC reports: qc_cohortValidation.csv, qc_processMeta.csv"
@@ -954,7 +959,7 @@ runPostProcessing <- function(pipelineVersion, dbIds, resultsPath = here::here("
 #' @param pipelineVersion Character. Pipeline version label (e.g. "dev").
 #' @param resultsPath Character. Path to results root folder. Defaults to "exec/results".
 #' @param exportPath Character. Path where combined results will be saved.
-#'   Defaults to "dissemination/export/merge".
+#'   Defaults to "dissemination/export".
 #' @param cohortsFolderPath Character. Path to cohorts folder for the CohortManifest.
 #'   Defaults to "inputs/cohorts".
 #' @param compress Logical. If TRUE, merged per-task result files are written as
@@ -963,7 +968,7 @@ runPostProcessing <- function(pipelineVersion, dbIds, resultsPath = here::here("
 #' @export
 runTestPostProcessing <- function(dbIds, pipelineVersion = "dev", 
                                           resultsPath = here::here("exec/results"),
-                                          exportPath = here::here("dissemination/export/merge"),
+                                          exportPath = here::here("dissemination/export"),
                                           cohortsFolderPath = here::here("inputs/cohorts"),
                                           compress = FALSE) {
   checkmate::assert_character(dbIds, min.len = 1, any.missing = FALSE)

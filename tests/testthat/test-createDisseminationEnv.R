@@ -34,7 +34,7 @@ testthat::test_that("createDisseminationEnv builds the documented metadata", {
   testthat::expect_equal(env$databaseIds, c("database_1", "database_2"))
   testthat::expect_equal(
     as.character(env$resultsPath),
-    as.character(fs::path(root, "dissemination/export/merge", "v1.0.0"))
+    as.character(fs::path(root, "dissemination/export"))
   )
 })
 
@@ -47,7 +47,7 @@ testthat::test_that("createDisseminationEnv auto-detects the version from config
   testthat::expect_equal(env$pipelineVersion, "2.1.0")
   testthat::expect_equal(
     as.character(env$resultsPath),
-    as.character(fs::path(root, "dissemination/export/merge", "v2.1.0"))
+    as.character(fs::path(root, "dissemination/export"))
   )
 })
 
@@ -59,7 +59,14 @@ testthat::test_that("createDisseminationEnv tolerates a missing version", {
 
   testthat::expect_null(env$pipelineVersion)
   testthat::expect_null(env$databaseIds)
-  testthat::expect_identical(env$resultsPath, NA_character_)
+
+  # resultsPath used to be NA_character_ here, because there was no way to know
+  # which `export/merge/v{version}` folder to name. D6 collapsed the export to a
+  # single stable path, so it is knowable whether or not the version is.
+  testthat::expect_equal(
+    as.character(env$resultsPath),
+    as.character(fs::path(root, "dissemination/export"))
+  )
 })
 
 # Testing: verbose output reports the metadata, and warns when no version is known.

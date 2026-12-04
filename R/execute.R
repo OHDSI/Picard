@@ -1284,43 +1284,6 @@ addMainFile <- function(repoName, repoFolder, configBlocks, studyName) {
 
 }
 
-#' @title Add Test Main File to Extras Folder
-#' @description Creates test_main.R script in the extras folder for development iteration.
-#'   This provides a testing variant of the production pipeline that uses testStudyPipeline().
-#' @param repoName Character. Name of the repository.
-#' @param repoFolder Character. Parent directory of the repository.
-#' @param configBlocks List or Character vector. Database config blocks or block names.
-#' @param studyName Character. Name of the study.
-#' @keywords internal
-addTestMainFile <- function(repoName, repoFolder, configBlocks, studyName) {
-  repoPath <- fs::path(repoFolder, repoName) |>
-    fs::path_expand()
-  
-  extrasPath <- fs::path(repoPath, "extras")
-  
-  # Extract config block names if objects are passed
-  if (!is.character(configBlocks)) {
-    configBlocks <- purrr::map_chr(configBlocks, ~.x$configBlockName)
-  }
-  configBlocks <- paste0(configBlocks, collapse = "\", \"")
-  
-  # Create extras directory
-  fs::dir_create(extrasPath)
-  
-  # Read template and substitute using glue
-  testMainR <- fs::path_package("picard", "templates/test_main.R") |>
-    readr::read_file() |>
-    glue::glue()
-  
-  testMainPath <- fs::path(extrasPath, "test_main.R")
-  readr::write_file(
-    x = testMainR,
-    file = testMainPath
-  )
-  cli::cli_alert_success("Created {.file {fs::path_rel(testMainPath, start = repoPath)}}")
-  invisible(testMainR)
-}
-
 #' @title Save PR Reference Information
 #' @description Internal function that writes PR metadata to PENDING_PR.md for manual PR creation.
 #'   Saves branch name, target, title, and description for user reference.
@@ -1721,9 +1684,8 @@ detect_pipeline_version <- function(projectPath) {
 #'     \item \code{pipelineVersion}: The version string (or NULL when unknown)
 #'     \item \code{databaseIds}: Vector of database IDs (or NULL)
 #'     \item \code{outputPath}: Base output directory for results
-#'     \item \code{resultsPath}: Merged results path for the version
-#'       (\code{dissemination/export/merge/v{version}}), or \code{NA_character_}
-#'       when the version is unknown
+#'     \item \code{resultsPath}: The merged export directory
+#'       (\code{dissemination/export})
 #'   }
 #'
 #' @details
@@ -1771,26 +1733,25 @@ createDisseminationEnv <- function(
     pipelineVersion = pipelineVersion,
     databaseIds = databaseIds,
     outputPath = outputPath,
-    resultsPath = if (!is.null(pipelineVersion)) {
-      fs::path(projectPath, "dissemination/export/merge", paste0("v", pipelineVersion))
-    } else {
-      NA_character_
-    }
+    # No longer version-dependent: D6 collapsed the export to one stable path, so
+    # there is no `v{version}` folder to point at and nothing to report as unknown.
+    resultsPath = fs::path(projectPath, "dissemination/export")
   )
 
   if (verbose) {
+    # `resultsPath` no longer depends on the version, so an unknown version is
+    # worth reporting but no longer makes the path unavailable.
     if (is.null(pipelineVersion)) {
       cli::cli_alert_warning(
-        "No pipeline version found in {.file config.yml}; {.code resultsPath} is unavailable. Supply {.arg pipelineVersion} to set it."
-      )
-    } else {
-      cli::cli_alert_info(
-        "Dissemination metadata: pipelineVersion = {.val {pipelineVersion}}, resultsPath = {.file {disseminationEnv$resultsPath}}"
+        "No pipeline version found in {.file config.yml}. Supply {.arg pipelineVersion} if a dissemination script needs it."
       )
     }
+    cli::cli_alert_info(
+      "Dissemination metadata: pipelineVersion = {.val {pipelineVersion %||% 'unknown'}}, resultsPath = {.file {disseminationEnv$resultsPath}}"
+    )
   }
 
-  disseminationEnv
+  return(disseminationEnv)
 }
 
 #' Source Dissemination Scripts

@@ -34,9 +34,8 @@ A list with elements:
 \item \code{pipelineVersion}: The version string (or NULL when unknown)
 \item \code{databaseIds}: Vector of database IDs (or NULL)
 \item \code{outputPath}: Base output directory for results
-\item \code{resultsPath}: Merged results path for the version
-(\code{dissemination/export/merge/v{version}}), or \code{NA_character_}
-when the version is unknown
+\item \code{resultsPath}: The merged export directory
+(\code{dissemination/export})
 }
 }
 \description{

@@ -95,7 +95,7 @@ the errors are returned in `error_summary`.
 
 ### Database-Specific Builders
 
-The generated `main.R` and `test_main.R` call
+The generated `main.R` calls
 `sourceInputBuilderScripts(configBlock = dbIds)` before running the pipeline,
 which sources the builder scripts once per config block. Because all databases
 share one manifest, a builder that makes database-specific changes (such as

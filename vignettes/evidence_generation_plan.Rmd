@@ -26,7 +26,14 @@ It serves three critical purposes:
 - **Outcome studies** focus on exposure definitions, time-at-risk, outcome specifications
 - **Treatment pathway studies** detail era logic, gap collapsing rules, sequence analysis
 
-Note that the EGP file is automatically generated when you launch a study. The template contains comments and guidance to help you fill in the details.
+Note that the EGP file is automatically generated when you launch a study. The template
+contains comments and guidance to help you fill in the details.
+
+It lives at **`egp.md` in the repository root**, alongside `README.md` and `NEWS.md`, and that
+copy is authoritative. Pre-flight checks that it exists before a run proceeds. If your study
+has a quarto publish target, the Study Hub renders a *generated copy* at
+`dissemination/publish/quarto/egp.qmd` --- edit the root file, never the copy, which is
+overwritten on every build.
 
 This vignette teaches the principles of EGP construction and shows examples from different study types. You'll adapt the structure to match your research questions.
 

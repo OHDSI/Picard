@@ -9,9 +9,15 @@
 (manifest waves) · `hidden/pipeline_rationale.md` (why pipelines) ·
 `hidden/decisions_v1.md` (superseded snapshot, not maintained)
 
-**Status.** All 17 decisions are settled. **Wave E0 is implemented** (`f2f321f`,
-`ebfff0a` on `ml_exec_work`); Waves ES through E4 are not started. One external input is
-still outstanding — D16's size measurement. §10 carries the per-wave status.
+**Status.** All 17 decisions are settled. **Waves E0 and ES are implemented** — E0 on
+`ml_exec_work` (`f2f321f`, `ebfff0a`), ES on `ml_ulysses_struc_redo` (2026-12-04). Waves
+E1–E4 are not started. **No external input is outstanding:** D16's size measurement came
+back 5.0M on 2026-12-03, well under its only decisive threshold, so option (b) stands.
+§10 carries the per-wave status.
+
+Two things to know before reading §0–§5, because ES changed paths they cite: the export is
+now `dissemination/export/` with **no version segment**, and the Study Hub lives at
+`dissemination/publish/quarto/` and is **opt-in**.
 
 **How to read it.** The two tables below are the index. **§0–§5** describe how the code
 works today, with file:line references — the implementation reference. **§6** is the full
@@ -27,15 +33,19 @@ alternatives. **§10** is the sequencing.
 |---|---|
 | **Decisions** | 17 of 17 settled (§9). Five have open follow-ons — see *Still outstanding* below |
 | **Wave E0** | **done** — `f2f321f` (G3/#151), `ebfff0a` (X-3, X-9, X-14, P8) on `ml_exec_work` |
-| **Waves ES–E4** | not started |
-| **Issues closed** | #127, #149, #151 |
+| **Wave ES** | **done** 2026-12-04 on `ml_ulysses_struc_redo` — the repo structure (D3), the EGP at the root (D2), and D6's export path collapse. Eight of nine scope items; the ninth (scaffold both manifests) is **blocked on #163** and moved out. Suite green throughout |
+| **Waves E1–E4** | not started |
+| **Issues closed** | #127, #149, #151; **#147** answered by D2's root-authoritative rule |
 | **Issues filed** | #169, #170, #171, #172 |
-| **Blocked on the manifest track** | D11's builder-loop collapse and D13.8b both need **#144**. D12 should land as **#162** *before* #163 |
+| **Blocked on the manifest track** | D11's builder-loop collapse and D13.8b both need **#144**. D12 should land as **#162** *before* #163. **New:** the manifest scaffold now waits on #163 too |
+| ⚠️ **Introduced by Wave ES** | Collapsing the export path means both lanes write to `dissemination/export/`, so a test post-processing run **overwrites the committed release export**. D9's dirty-tree abort is the guard and it sits in E2. The one regression the wave leaves behind |
 
-**Picking this back up.** §2–§5 describe the code as it stands *after* E0, so they are
-current. §10 is the next work: **Wave ES** (repo structure) is the largest mechanical batch
-and is self-contained; **Wave E3** is the one that overlaps the manifest work, since it is
-#162 then #163.
+**Picking this back up.** §2–§5 describe the code as it stands after E0 **and ES**. Note ES
+changed paths those sections cite: the export is now `dissemination/export/` with no version
+segment, the Study Hub lives at `dissemination/publish/quarto/`, and publish targets are
+opt-in. §10 is the next work: **Wave E1** (make `main.R` run twice — X-1 is the blocker), then
+**E2** (the six-step API). **Wave E3** is the one that overlaps the manifest work, since it is
+#162 then #163 — and #163 has grown, because the manifest scaffold now waits on it as well.
 
 ---
 
@@ -65,11 +75,12 @@ and is self-contained; **Wave E3** is the one that overlaps the manifest work, s
 
 | | Needs |
 |---|---|
-| **D16** — the measurement | `du -sh dissemination/export/merge/v*/` plus a `diff -rq` between two versions on an existing study repo, to get the **per-release delta**, not just absolute size. Only a single file over 50 MB changes the plan |
+| ~~**D16** — the measurement~~ | **Measured 2026-12-03: 5.0M** on a known-large study repo — an order of magnitude under the only decisive threshold (any single file over 50 MB). Option (b) stands: commit `export/`, git as the version store; the external-store fallback (DVC / Git-LFS / `resultsStore`) is off the table. The per-release `diff -rq` is moot at that size. **Consequence:** with volume ruled out, repo growth is driven entirely by diffs that should not exist, so X-12 (`executionTimestamp`) and X-13 (`compress`) stop being amplifiers and become the whole problem — D16 item 6, write-if-changed, is the load-bearing half |
 | **D5** — merge strategy | A squash-merged release PR orphans the release tag. Merge commit, or tag `main` after the merge |
 | **D17** — parameters | `minCellCount` default; how a suppressed value is written; which columns; manifest location and contents |
 | **D13.8b** — deferred | `validateCohortResults()` must become `databaseId`-aware **as part of #144**, not before |
 | **D11** — blocked | Collapsing step 2's per-database builder loop to one pass needs **#144** |
+| **D9** — pull forward? | ES collapsed the export path, so a test post-processing run now overwrites the committed release export. The dirty-tree abort is the guard and it sits in E2 |
 
 ---
 
@@ -360,7 +371,7 @@ codeCommitSha <- gert::git_log()$commit[1]
 lockfileHash  <- captureLockfile(version)  | "dev-skip"
 db names/labels/cohortTable  <- config::get(..., config = dbId)
 firstDbVersionPath <- exec/results/{db[1]}/{version}          # must exist, else cli_abort()
-versionExportPath  <- dissemination/export/merge/v{version}
+exportPath         <- dissemination/export            # CHANGED IN ES: no v{version}
 taskFolders <- dir_ls(firstDbVersionPath, type = "directory") # TASK DISCOVERY: first db only
 validateTaskIndices(per database)                             # ADDED E0: abort on a shared prefix
 for (task in taskNames) importAndBind(version, task, dbIds, ...)
@@ -402,9 +413,13 @@ finish "OK" having merged half the data.
 **P3 — No "all databases contributed" assertion.** *(Settled by D13.2 — expected is `dbIds`.)* `databaseCount` is recorded per file in
 the summary but never compared to `length(dbIds)`.
 
-**P4 — Nothing is ever cleared.** `dissemination/export/merge/v{version}/` accumulates
-across runs; so does `exec/results/{db}/{version}/`. Combined with **G1**, a renamed task
-folder leaves its predecessor behind and the next merge picks up both (#117, #151).
+**P4 — Nothing is ever cleared.** *Half fixed by ES.* The export no longer accumulates
+version folders --- it is one layer, overwritten (D6) --- but it is also not *cleared*, so a
+file from a previous run that this run does not produce survives in it. `exec/results/{db}/{version}/`
+still accumulates. Combined with **G1**, a renamed task folder leaves its predecessor behind
+and the next merge picks up both (#117, #151). D9's clearing rules close the rest in E2 ---
+and ES made that more urgent, not less: with both lanes writing to one path, a test run now
+overwrites a committed release export.
 
 **P5 — Provenance is captured after the fact and from the wrong point.**
 `codeCommitSha` is `git_log()$commit[1]` at *post-processing* time. In the production flow
@@ -476,7 +491,7 @@ Label conventions used throughout: **X-n** defects (this section) · **Dn** deci
 | **X-12** | `qc_processMeta.csv` embeds `Sys.time()`, so a no-op re-run still produces a git diff | `R/postProcess.R:874` | Committed-export churn with no information content. Volatile fields belong in the run manifest (D15), not in committed results |
 | **X-13** | `compress = TRUE` defeats git delta compression on exactly the files that get committed | `R/postProcess.R:42`, `:612` | A gzipped CSV is already-compressed binary: a one-row change stores a full new blob. The flag exists to save space and costs space in git. See **D16** |
 | ~~**X-14**~~ | `CLAUDE.md` documents `orchestratePipelineExport()`, which does not exist in `R/` | `CLAUDE.md` post-processing section | Stale guidance; `runPostProcessing()` is the real entry point **DONE** ebfff0a — `CLAUDE.md` corrected |
-| **X-15** | `buildStudyHub()` renders into `dissemination/quarto/_site/`, which `.addGitIgnore()` does not ignore | `R/studyHub.R:112-116` vs `R/Ulysses.R:239-242` | Building the hub commits an entire rendered HTML site into the study repo — a third copy of the same data. Neither `_site/` nor `.quarto/` is ignored. See **D3**, **D16** |
+| ~~**X-15**~~ **FIXED (ES)** | `buildStudyHub()` rendered into `dissemination/quarto/_site/`, which `.addGitIgnore()` did not ignore | was `R/studyHub.R:112-116` vs `R/Ulysses.R:239-242` | Building the hub committed an entire rendered HTML site into the study repo. Both `_site/` and `.quarto/` are now ignored, the hub moved to `dissemination/publish/quarto/`, and `<target>/R/` separates sources from build output so this cannot recur once per publish target |
 | **X-16** ([#169](https://github.com/OHDSI/Picard/issues/169)) | `importAndBind()` derives the bundle subdirectory name from the first database and applies it to all of them | `R/postProcess.R:88-124` | Bundle names are per-run timestamps, so other databases' paths do not exist and they contribute nothing — the merge silently reports fewer databases. Settled by **D13.6**: becomes a hard error |
 | **X-17** ([#170](https://github.com/OHDSI/Picard/issues/170)) | `validateCohortResults()` treats a zero cohort count as a warning | `R/postProcess.R:818` | `hasWarnings <- any(validationStatus %in% c("ZeroCount", "Missing"))` — but a zero count is a clinical finding (the entity is not viable in that database), so every such run reports `HasWarnings` and the QC status becomes noise. Settled by **D13.2** |
 | **X-18** ([#171](https://github.com/OHDSI/Picard/issues/171)) | `databaseInfo.csv` asserts coverage from `dbIds` and `config.yml`, never from what actually ran | `R/postProcess.R:656` | An export can state three databases while containing two, with its own reference file corroborating the false claim. Live because D4 makes step 4 independently callable with any `dbIds`. Settled by **D14** |
@@ -899,21 +914,48 @@ under `dissemination/`. Settling #154 confirms or reopens this.
   These are deliberately absent from `listDefaultFolders()`.
 - No `.gitkeep` under gitignored `exec/`.
 
-**Still to do in this decision.**
+**Still to do in this decision — ALL DONE (Wave ES, 2026-12-04).**
 
-- [ ] One folder-creating authority — fold `initStudyHubFiles()`'s folder creation into
-      `listDefaultFolders()`, or have it declare what it creates
-- [ ] Gitignore `publish/quarto/_site/` and `.quarto/` (**X-15**), and decide the same for
-      the other publish targets' build output
-- [ ] Separate sources from artifacts inside each publish target (`<target>/R/` for
-      scripts) so **X-15** does not recur once per target
-- [ ] Confirm the `inputs/conceptSets/` asymmetry is intentional — no `sql/`, no
-      `derived/`, unlike `cohorts/` — and say so, since #161 otherwise commits to parity
-- [x] Neither `extras/` nor `documents/` is scaffolded; no `test_main.R` (D2, D4)
-- [ ] Scaffold root `egp.md` from a template and add a pre-flight check that it exists
-- [ ] Add `extras/` to `.gitignore` as a defensive one-liner
-- [ ] Regenerate `vignettes/picard_repository_structure.Rmd` and the `inst/agent/` files
-      from it; fix the `.gitignore` description and the `CLAUDE.md` reference (**X-14**)
+- [x] One folder-creating authority — **but not as worded here.** "Fold into
+      `listDefaultFolders()`" stopped being right once publish targets became opt-in: that
+      function takes only a path, so folding quarto in would mean passing `publishTargets`
+      into it, turning *"the tree every study has"* into *"the tree this study has"*. Settled
+      instead as **one authority per concern**: `listDefaultFolders()` owns the required
+      tree, `create_publish_target_folder()` owns every folder under `publish/` (quarto
+      included, deriving each target's subfolders internally), and `initStudyHubFiles()`
+      authors files only
+- [x] Gitignore `publish/quarto/_site/` and `.quarto/` (**X-15**), plus the other targets'
+      build output
+- [x] Separate sources from artifacts inside each publish target (`<target>/R/`) so **X-15**
+      does not recur once per target. Fixed a `.gitkeep` asymmetry this exposed — `workbook/R/`
+      had one and `quarto/R/` did not, so git tracked one empty folder and not the other
+- [x] Confirm the `inputs/conceptSets/` asymmetry is intentional — it is (no derived tier, no
+      SQL source route; both already carry `manifest_parity_allowlist()` entries) and it is
+      now stated in `listDefaultFolders()`'s docstring rather than inferred
+- [x] Neither `extras/` nor `documents/` is scaffolded; no `test_main.R` (D2, D4).
+      `addTestMainFile()` turned out to be **already dead** — zero callers, not exported — so
+      removal needed no deprecation; its orphaned `man/*.Rd` had to be deleted by hand
+- [x] Scaffold root `egp.md` and add a pre-flight check. Settled as **plain markdown**, and
+      the check covers all three root documents rather than the EGP alone — if the EGP is
+      required, so are the two beside it
+- [x] Add `extras/` to `.gitignore` as a defensive one-liner
+- [x] Regenerate `vignettes/picard_repository_structure.Rmd` and the `inst/agent/` files from
+      it; fix the `.gitignore` description and the `CLAUDE.md` reference (**X-14**). X-14 was
+      worse than described: the vignette's `.gitignore` list named `renv/`, `.env` and `*.log`,
+      none of which picard ignores, and omitted six entries it does
+
+**Added in ES, beyond what D3 anticipated:**
+
+- [x] **Publish targets are opt-in** — `publishTargets` on `makeUlyssesStudySettings()` and
+      `makePublishTarget()` for adding one mid-study. D3 said the targets were "created on
+      demand rather than scaffolded"; this is that, made concrete. `buildStudyHub()` had **no**
+      guard that the quarto folder existed, which was safe only while it was always scaffolded
+- [x] **`.gitattributes` at init** — not a D3 item, but it belongs with the scaffold and is
+      **not cosmetic**: picard compares a stored content hash against the file on disk, so a
+      CRLF checkout makes every input hash differently. M7's defect on the checkout side
+- [x] **Study metadata into `config.yml`'s `default:` block**, with `loadStudyMeta()` to read
+      it back. `StudyMeta` was previously rendered into prose and discarded, so nothing could
+      recover what a study was initialized with
 
 ### D4 — Where the code boundary goes — **SETTLED 2026-11-20**
 
@@ -2366,11 +2408,13 @@ sub-decision 4, now settled in mechanism), #142 (both of its gates are adopted h
 ## 10. Suggested sequencing
 
 With all seventeen decisions settled, the work splits into "build the six-step API" and
-"everything that hangs off it". **Wave E0 is done** (`f2f321f`, `ebfff0a`); ES onward is
-the remaining work, and it runs in parallel with the manifest waves in
-`notes_v1_pathway.md`.
+"everything that hangs off it". **Waves E0 and ES are done**; E1 onward is the remaining
+work, and it runs in parallel with the manifest waves (see `plan_v1_phases.md`, which
+sequences both tracks).
 
-**Wave ES needs no further decisions** — it is mechanical. E1 onward implements §9.
+**ES turned out not to be purely mechanical.** It needed no *new* decisions, but two of D3's
+own items had to be re-settled once their premises changed — the folder-authority fold, and
+whether the manifest scaffold belonged in this wave at all. E1 onward implements §9.
 
 **Wave E0 — free, no remaining decisions — COMPLETE except the measurement**
 - [x] G3: pre-flight `"Task indices"` check plus a per-database guard in
@@ -2398,19 +2442,34 @@ the remaining work, and it runs in parallel with the manifest waves in
 - **Measure for D16:** `du -sh` on an existing study repo's export per release version.
   Decides whether committing the export is viable before anything is built on it.
 
-**Wave ES — repo structure (D3)** — *not started*
-- X-11: delete `dissemination/export/pretty/` and `export/studyHubOutput/`.
-- Create `dissemination/{export,pretty,publish/}`; stop scaffolding `extras/` and add it
-  to `.gitignore`.
-- X-15: gitignore `publish/quarto/_site/` and `.quarto/`; apply the same to other targets'
-  build output; separate `<target>/R/` sources from artifacts.
-- Fold `initStudyHubFiles()`'s folder creation into `listDefaultFolders()` — one authority.
-- Drop `.gitkeep` under gitignored `exec/`; leave `analysis/src/sql/` and
-  `inputs/cohorts/R/sql/` to their `make*()` helpers.
-- Move the EGP out of `dissemination/quarto/` to a root `egp.md` as the authored source;
-  scaffold it from a template and add the pre-flight existence check (D2).
-- Regenerate `vignettes/picard_repository_structure.Rmd` and the `inst/agent/` files; fix
-  the `.gitignore` description.
+**Wave ES — repo structure (D3)** — **COMPLETE** 2026-12-04, branch `ml_ulysses_struc_redo`
+- [x] X-11: delete `dissemination/export/pretty/` and `export/studyHubOutput/`.
+- [x] Create `dissemination/{export,pretty/R,publish/}`; stop scaffolding `extras/` and
+      `documents/`, and add `extras/` to `.gitignore`.
+- [x] X-15: gitignore `publish/quarto/_site/` and `.quarto/`; the same for other targets'
+      build output; `<target>/R/` separates sources from artifacts.
+- [x] One folder authority — **per concern, not folded into `listDefaultFolders()`**; see D3.
+- [x] Drop `.gitkeep` under gitignored `exec/`; leave `analysis/src/sql/` and
+      `inputs/cohorts/R/sql/` to their `make*()` helpers, now documented as deliberate.
+- [x] Root `egp.md` as the authored source, scaffolded, with a pre-flight check (D2).
+- [x] **D6's export path collapse** — `export/merge/v{version}/` → `export/`, 34 references
+      across code, tests, templates, vignettes, `inst/agent/`, `man/` and `CLAUDE.md`. Listed
+      under E1 below in the original plan; done here because every other ES change moved
+      paths and splitting them would have left the tree incoherent.
+- [x] Regenerate `vignettes/picard_repository_structure.Rmd` and the `inst/agent/` files; fix
+      the `.gitignore` description (X-14).
+- [x] **Not in the original list:** publish targets opt-in; `.gitattributes` at init; study
+      metadata into `config.yml`; `notification()`/`actionItem()` removed in favour of `cli`;
+      the `projectPath` resolver (`resolveStudyPath()`, 18 call sites) — see `plan_v1_phases.md`.
+- ⛔ **Scaffold both manifests: BLOCKED on #163**, moved out. The creation model is #163's to
+      decide (D11's *scaffold creates → ensure repairs → release asserts* chain **is** #163's
+      design), and it should follow Phase 2's schema v2 rather than precede it — a repo
+      scaffolded before v2 lands carries v1 and needs migrating anyway.
+
+⚠️ **ES introduced one regression that E2 must close.** With the version segment gone, both
+lanes write to `dissemination/export/`, so `runTestPostProcessing()` overwrites the committed
+release export. D9's "clear `export/`, but abort if it is dirty or has untracked files" is
+the guard. Consider pulling it forward rather than waiting for E2.
 
 **Wave E1 — unblocks end-to-end runs (D5, D6, D8)** — *not started*
 - X-2/X-5 + the cohort prompt: **remove every `readline()`**; replace with named arguments
@@ -2420,16 +2479,18 @@ the remaining work, and it runs in parallel with the manifest waves in
 - X-4: single `.computePipelineVersion()`, called by step 1 and its result passed forward
   (D4: prospective version at step 1, committed at step 6 — confirmed).
 - X-10: `on.exit` back to `develop`; enforce `develop` as the release source (D5).
-- Collapse `export/merge/v{version}/` to `export/` across the six signatures and
-  `R/execute.R:1773`; **remove** the `compress` argument (X-13); write-if-changed as a sync
-  in D9's staging swap; move `executionTimestamp` into the run manifest (X-12).
+- [x] ~~Collapse `export/merge/v{version}/` to `export/` across the six signatures and
+  `R/execute.R:1773`~~ — **done in ES** (34 references). Still open here: **remove** the
+  `compress` argument (X-13); write-if-changed as a sync in D9's staging swap; move
+  `executionTimestamp` into the run manifest (X-12).
 - **X-20: create the release tag in `promoteRelease()`** (`gert::git_tag_create` /
   `git_tag_push`) and settle D5's merge-strategy follow-on — without a tag, D16's retrieval
   story has no handle.
 - `getReleaseExport()` / `diffReleases()` via `gert::git_archive_zip()` or
   `git_worktree_add()`.
-- **Measure first (D16):** `du -sh dissemination/export/merge/v*/` plus a `diff -rq` between
-  two versions, to get the per-release delta rather than just the absolute size.
+- [x] ~~**Measure first (D16)**~~ — **measured 2026-12-03: 5.0M**, an order of magnitude
+  under the only decisive threshold. Option (b) confirmed; the per-release `diff -rq` is moot
+  at that size.
 
 **Wave E2 — the six-step API (D1, D4)** — *not started*
 - **Prerequisite — extract one CSV-shape scanner.** Pull the per-file scan out of

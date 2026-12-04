@@ -8,7 +8,7 @@ runPostProcessing(
   pipelineVersion,
   dbIds,
   resultsPath = here::here("exec/results"),
-  exportPath = here::here("dissemination/export/merge"),
+  exportPath = here::here("dissemination/export"),
   cohortsFolderPath = here::here("inputs/cohorts"),
   testMode = NULL,
   compress = FALSE
@@ -22,7 +22,7 @@ runPostProcessing(
 \item{resultsPath}{Character. Path to results root folder. Defaults to "exec/results"}
 
 \item{exportPath}{Character. Path where combined results will be saved.
-Defaults to "dissemination/export/merge"}
+Defaults to "dissemination/export"}
 
 \item{cohortsFolderPath}{Character. Path to cohorts folder for the CohortManifest.
 Defaults to "inputs/cohorts". If the path exists and contains a cohort manifest,

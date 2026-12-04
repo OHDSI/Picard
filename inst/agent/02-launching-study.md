@@ -488,11 +488,16 @@ ulySt$initUlyssesRepo(verbose = TRUE, openProject = FALSE)
 
 After successful initialization, your repository contains:
 
-- **Standard directories:** analysis/, inputs/, dissemination/, exec/, extras/
-- **Configuration file:** config.yml with your study settings
+- **Standard directories:** analysis/, inputs/, dissemination/, exec/ --- see
+  [Repository Structure](picard_repository_structure.html). There is no `extras/`; it is
+  gitignored rather than scaffolded.
+- **Configuration file:** config.yml with your database blocks and study metadata
 - **Project file:** .Rproj file for RStudio
-- **README and documentation:** README.md, NEWS.md
-- **Git setup:** .gitignore configured for Picard projects
+- **Study documents:** README.md, NEWS.md, and egp.md (the Evidence Generation Plan) --- all
+  three authored at the repository root, where they are authoritative
+- **Git setup:** .gitignore configured for Picard projects, and .gitattributes pinning LF
+  line endings so definition hashes match across platforms
+- **Publish targets:** only those declared via `publishTargets`; none by default
 
 For detailed information about the repository structure, see [The Picard Repository Structure](picard_repository_structure.html).
 

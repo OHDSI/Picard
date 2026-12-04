@@ -437,10 +437,13 @@ UlyssesStudy <- R6::R6Class(
 
       repoPath <- private$.getRepoPath()
       for (target in targets) {
+        # Same shape as makePublishTarget(): folders from the one authority for
+        # every target, then the files, which only quarto has.
+        create_publish_target_folder(repoPath = repoPath, target = target)
+
         if (target == "quarto") {
           private$.initQuarto()
         } else {
-          create_publish_target_folder(repoPath = repoPath, target = target)
           cli::cli_alert_success(
             "Created {picard_publish_targets()[[target]]} publish target in dissemination/publish/{target}"
           )
