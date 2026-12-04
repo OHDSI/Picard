@@ -1284,43 +1284,6 @@ addMainFile <- function(repoName, repoFolder, configBlocks, studyName) {
 
 }
 
-#' @title Add Test Main File to Extras Folder
-#' @description Creates test_main.R script in the extras folder for development iteration.
-#'   This provides a testing variant of the production pipeline that uses testStudyPipeline().
-#' @param repoName Character. Name of the repository.
-#' @param repoFolder Character. Parent directory of the repository.
-#' @param configBlocks List or Character vector. Database config blocks or block names.
-#' @param studyName Character. Name of the study.
-#' @keywords internal
-addTestMainFile <- function(repoName, repoFolder, configBlocks, studyName) {
-  repoPath <- fs::path(repoFolder, repoName) |>
-    fs::path_expand()
-  
-  extrasPath <- fs::path(repoPath, "extras")
-  
-  # Extract config block names if objects are passed
-  if (!is.character(configBlocks)) {
-    configBlocks <- purrr::map_chr(configBlocks, ~.x$configBlockName)
-  }
-  configBlocks <- paste0(configBlocks, collapse = "\", \"")
-  
-  # Create extras directory
-  fs::dir_create(extrasPath)
-  
-  # Read template and substitute using glue
-  testMainR <- fs::path_package("picard", "templates/test_main.R") |>
-    readr::read_file() |>
-    glue::glue()
-  
-  testMainPath <- fs::path(extrasPath, "test_main.R")
-  readr::write_file(
-    x = testMainR,
-    file = testMainPath
-  )
-  cli::cli_alert_success("Created {.file {fs::path_rel(testMainPath, start = repoPath)}}")
-  invisible(testMainR)
-}
-
 #' @title Save PR Reference Information
 #' @description Internal function that writes PR metadata to PENDING_PR.md for manual PR creation.
 #'   Saves branch name, target, title, and description for user reference.
