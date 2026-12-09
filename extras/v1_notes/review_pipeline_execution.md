@@ -227,9 +227,11 @@ release branch.
 
 ## 2. The pre-flight checklist — `runPreflightChecks()` (`R/validation.R:575`)
 
-> **Reflects Wave E0 (`f2f321f`, `ebfff0a`).** Check 6 "Results folder" was **removed**
-> (**X-3**, per D10) and check **10b "Task indices"** was **added** (**G3**, closing #151).
-> Thirteen checks, not the twelve described in the original review.
+> **Reflects Wave E0 (`f2f321f`, `ebfff0a`) and Wave ES.** Check 6 "Results folder" was
+> **removed** (**X-3**, per D10); check **10b "Task indices"** was **added** (**G3**,
+> closing #151); check **4b "Study docs"** was **added** by ES (**D2**, the root `egp.md`).
+> **Fourteen checks today**, not the twelve described in the original review, plus **10c**
+> below, which is proposed and not yet built.
 
 Signature defaults matter here:
 
@@ -249,6 +251,7 @@ runPreflightChecks(configBlock, pipelineVersion,
 | 2 | **Code state** | `code_state_check()` → `validateCodeState(ignorePaths)` | **fail** / warn if `dirty-ignored` or skipped | `testMode`, `skipCodeStateCheck` |
 | 3 | **Environment** | `validateEnvironment()` + `lockfileHashOnDisk()`; deliberately does *not* snapshot | **fail** | `testMode`, `skipRenv` |
 | 4 | **Config** | `validateConfigYaml()` | **fail** | never |
+| 4b | **Study docs** | `README.md`, `NEWS.md`, `egp.md` present at the repository root | **fail** | never |
 | 5 | **Config blocks** | `validateConfigBlockCompleteness()` — every block is a real key | **fail** | never |
 | 5b | **Secrets** | `validateSecretsYaml("~/.picard/secrets.yml", dbServers)` | **fail** | never |
 | 7 | **Cohort manifest** | `loadCohortManifest()$validateManifest()`; counts `active`+`stale`, collects missing files | **fail** on error; warn if no manifest and builders will run | — |
@@ -257,6 +260,7 @@ runPreflightChecks(configBlock, pipelineVersion,
 | 9 | **DB connectivity** | `validateDatabaseConnectivity(configBlock)` | warn-only | **default on** (`skipConnectivityCheck = TRUE`), `testMode` |
 | 10 | **Tasks** | `fs::dir_ls("analysis/tasks")`, sorted basenames | **fail** if folder missing or empty | never |
 | 10b | **Task indices** | `validateTaskIndices()` over `taskExportPrefix()` — two tasks sharing an export prefix would overwrite each other's merged results | **fail** on a collision; **warn** on a missing numeric prefix | no task files |
+| 10c | **Export manifest freshness** *(proposed, **G3b** — blocked on D17's manifest)* | compare a stored hash of the task set against `analysis/tasks/` — *"approved 2026-11-12; tasks 07, 09 changed since — new outputs will be excluded"* | **warn** only | no manifest |
 | 11 | **Task deps** | `validateTaskDependencies()` — resolve `source()` paths | warn-only | — |
 | 12 | **Branch sync** | `validateReleaseBranchFreshness()` — is local `develop`'s tip in the last 200 commits of HEAD | warn-only | `testMode`, no local `develop` |
 
@@ -294,7 +298,8 @@ guarantee the whole pipeline depends on rests on `sort()` over basenames.
 
 **G3b — No export-manifest freshness check.** *(Open — belongs with D17's manifest.)* Nothing tells you before a run that
 `analysis/tasks/` has changed since the export manifest was approved, so a new task output
-is discovered at step 4 — hours in — rather than at step 1. D17 adds this check.
+is discovered at step 4 — hours in — rather than at step 1. D17 adds this check; it is
+listed as the proposed check **10c** in the table above.
 
 **G4 — No concurrency guard.** Two analysts (or two R sessions) can run the same version
 against the same `cohortTable` and the same `exec/` folder simultaneously. There is no
@@ -443,6 +448,20 @@ already sitting in the merge folder. For a package whose rationale document list
 reference/QC files to `dissemination/documents/v{version}` so the merge folder holds only
 task results. **Declined by D6** — the metadata stays in `export/` with the results, since
 it is the data product's provenance. The rest of #142 (P6) is unaffected.
+
+**P9 — `dbIds` and `databaseId` are the same value by coincidence, not by contract.**
+`runPostProcessing()` assigns the exported `databaseId` column straight from its `dbIds`
+argument (`R/postProcess.R:678`) while reading `databaseName` and `databaseLabel` out of
+those same blocks (`:671-674`). So a repo-local lookup key — the name of a block in
+`config.yml`, which carries schemas, a cohort table and credentials — becomes a published
+identifier in the data product with no mapping step between them. They are not the same
+concept: two blocks can point at one database with different schemas (a dev CDM and a prod
+CDM), and nothing in the export would distinguish them. The V1 rename to `configBlocks`
+makes the distinction legible but does not by itself fix the assignment: either the block
+should carry an explicit `databaseId` field that post-processing reads like it reads
+`databaseName`, or the coincidence should be asserted rather than assumed. Until then,
+a study that adds a second block for the same database silently publishes two rows that
+claim to be two databases.
 
 **P8 — Cosmetic.** *(**DONE** — now `cli::cli_abort()`.)* `stop("Cannot find results for version {pipelineVersion}")`
 (`R/postProcess.R:669`) is base `stop()` with glue syntax — prints the braces literally.
