@@ -24,10 +24,10 @@ For version 1 the `picard` repository structure is defined as follows:
 │
 ├── inputs/
 │   ├── cohorts/{json,sql,derived,R}/
-│   │   ├── cohortManifest.sqlite        SCAFFOLDED, empty but valid (D11)
+│   │   ├── cohortManifest.sqlite        SCAFFOLDED, empty but valid
 │   │   └── cohortsLoad.csv                        ✦ (optional at runtime)
 │   └── conceptSets/{json,R}/
-│       ├── conceptSetManifest.sqlite    SCAFFOLDED, empty but valid (D11)
+│       ├── conceptSetManifest.sqlite    SCAFFOLDED, empty but valid
 │       └── conceptSetsLoad.csv                    ✦ (optional at runtime)
 │
 ├── analysis/
@@ -59,7 +59,7 @@ The `picard` repository is initalized by the `initStudyRepo()` method from the `
   - **Publish targets are opt-in**: it is no longer required to have a publish target like quarto. It is optional to add a publish end point such as quarto, excel or powerpoint. Publish targets can be envoked at repo init or mid-cycle. 
 - **`.gitattributes` at init is not cosmetic.** picard compares a stored content hash against the file on disk, so a CRLF checkout makes every input hash differently.
 - **manifests initialized with repo**: the cohort and concept set manifests sqlite files are created on repo initialization. 
-- **Picard Repo Identifiability**: A picard repo is identified by the presence of the following: `config.yml`, `analysis/`, `inputs/`, `dissemination/` and `README.md`. Since a user can clone a picard repo, we must list items that are essential and would not be ignored. 
+- **Picard Repo Identifiability**: A picard repo is identified by the presence of the following: `study.yml`, `config.yml`, `analysis/`, `inputs/`, and `dissemination/`. Since a user can clone a picard repo, we must list items that are essential and would not be ignored. 
 
 
 ### Details on key aspects of picard repo
@@ -86,25 +86,26 @@ The `R` folder of each input type holds the scripts that register content in the
 makeInputBuilder(type = "caprCohort", name = "exposures")
 ```
 
-There are six contracts, and they are the ways an input can enter a study — each source route crossed with the kind of thing it registers:
+There are eight contracts, and they are the ways an input can enter a study — each source route crossed with the kind of thing it registers:
 
 | Contract | Registers |
 |---|---|
+| `circeConceptSet` | a circe concept set file imported into the file system |
 | `atlasConceptSet` | a concept set imported from an ATLAS instance |
 | `caprConceptSet` | a concept set built with Capr |
+| `circeCohort` | a circe cohort file imported into the file system |
 | `atlasCohort` | cohorts imported from ATLAS |
 | `caprCohort` | cohorts built with Capr |
 | `sqlCohort` | a hand-written SQL cohort |
 | `derivedCohort` | cohorts derived from cohorts already registered |
 
-There are four cohort contracts and two concept set ones because Capr and ATLAS both write to the `json` folder — both produce `circe` compliant definitions — while `sql` and `derived` have no concept set counterpart.
+The circe, Capr and ATLAS routes all write to the `json` folder because they are `circe` compliant definitions. Cohorts have two additional routes `sql` and `derived` which write sql files. 
 
 The contract determines three things, so the analyst states only one of them. It determines the **folder**: a concept set contract lands under `conceptSets/R/`, a cohort contract under `cohorts/R/`. It determines the **phase** in which the script runs, which is why ordering cannot be got wrong — concept sets are registered before the cohorts that reference them, and derived cohorts after the cohorts they are built from, because the contracts are ordered and a script inherits its position from the contract it claims. And it determines what picard **validates**: an ATLAS builder needs a connection and a load file, a Capr builder needs a Capr object, a SQL builder needs a path and a label.
 
 Scripts of the same contract run in alphabetical order, which keeps the run deterministic without asking the analyst to number anything. Ordering within a contract is only meaningful for `derivedCohort`, where one derived cohort may be built from another, and even there it rarely arises — a study has one derived builder, since the extension package registers its cohorts in a single call and sorts its own dependency graph. An analyst who does split them across files can order them by name.
 
 Nothing about this is positional. A study with no ATLAS instance has no ATLAS builder rather than an empty one it must keep, a study with forty Capr cohorts can split them across as many files as it likes, and a new source route is a new contract in picard's registry rather than a new filename every repo has to be regenerated to receive. 
-
 
 **Load File**: There is a function `createBlankCohortsLoadFile()` (and its complement for concept sets) which creates an empty `cohortsLoad.csv`. This file can used to assist in loading cohorts from ATLAS into the picard repo. Once the user makes the blank file they can fill it out and then a function (`importAtlasCohorts()`) will load the json files into the inputs folder. The process is the same for concept sets. 
 
@@ -123,7 +124,7 @@ This folder is the scratch space where crude results from a pipeline run are wri
 
 #### `dissemination/`
 
-This folder holds the data product and its optional presentation layers. Init creates `export/` and `pretty/R/`, both committed. `export/` is the terminus of the pipeline: step 4 writes the merged results, the reference and QC files, and the `egp.md` snapshot into it, and it is overwritten on every run — one layer, no version folders, because git is the version store. `pretty/R/` holds optional formatting scripts only; they format the product in place, so there is no output folder beside them. `publish/` is created in cycle and only on request — `makePublishTarget()` adds a target, each with its own `R/` for sources — and its build output is gitignored, so `quarto/_site/` and `.quarto/` never enter review.
+This folder holds the data product and its optional presentation layers. Init creates `export/` and `pretty/`, both committed. `export/` is the terminus of the pipeline: step 4 writes the merged results, the reference and QC files, and the `egp.md` snapshot into it, and it is overwritten on every run — one layer, no version folders, because git is the version store. `pretty/` holds optional formatting scripts only; they format the product in place, so there is no output folder beside them. `publish/` is created in cycle and only on request — `makePublishTarget()` adds a target, each with its own `R/` for sources — and its build output is gitignored, so `quarto/_site/` and `.quarto/` never enter review.
 
 #### Other Important files
 
@@ -160,9 +161,6 @@ contributors:
     name: Jane Doe
   - role: Analyst
     name: Martin Lavallee
-
-ignoreUncommittedPaths:            # optional
-  - inputs
 ```
 
 `study.yml` is the study's DESCRIPTION file. It records what the study *is* — identity, version, title, who did the work, and how it is tagged — and it is authored by the analyst. The only field a picard function writes is `version`, bumped by `promoteRelease()` at step 6 of a pipeline run. Four fields are required: `projectName`, `version`, `studyTitle` and `contributors`. Everything else is a tag.
@@ -173,9 +171,9 @@ ignoreUncommittedPaths:            # optional
 
 **Tags are `name: value`.** This is the same convention the cohort and concept set manifests use, in a different encoding — a manifest serializes tags into one SQLite column, while YAML carries them natively. Naming a tag lets a template render a labeled line by title-casing the key, so `region: US` becomes `- Region: US` in the README. Authoring stays loose and the reader normalizes, so every consumer sees one shape — a map of key to value — and never has to branch on how a tag was written. Three rules cover it: a named value becomes its key's value; a key written more than once merges into a vector, the same way `studyType` holds one; and values written with no key collect into a `keywords` bucket.
 
-**`contributors` is a typed list of `role` and `name`, and picard does not handle email.** Role and name are the provenance: they answer who led the study and who ran it, which matters when a data product is handed to a partner or a regulator. Addresses are deliberately absent, because `study.yml` is committed and an address written here would persist in git history permanently, unretractable from a shared study repo. An analyst who wants contact details in the README can add them by hand, and git already records authorship per commit more accurately than any hand-maintained list.
+**`contributors` is a typed list of `role` and `name`, and picard does not handle email.** Role and name are the provenance: they answer who led the study and who ran it, which matters when a data product is handed to a partner. Email addresses are deliberately absent on init, because `study.yml` is committed and an email address written here would persist in git history permanently, unretractable from a shared study repo. An analyst who wants contact details in the README can add them by hand, and git already records authorship per commit more accurately than any hand-maintained list.
 
-**Ability to add reserved keys to yaml** it is likely that picard adds features such as defining the save location for the data product or determining the type of publish route the repo supports (quarto, excel, pptx etc). Already the file handles ignoreUncommitedPaths which is a argument some analysts have used as a hack. Gives picard a means of scaling without interupting the commit history of the config file. 
+**Ability to add reserved keys to yaml** it is likely that picard adds features such as defining the save location for the data product or determining the type of publish route the repo supports (quarto, excel, pptx etc). The one key it used to carry, `ignoreUncommittedPaths`, is removed in v1: analysts used it to work around the code-state check, and that check now scopes itself to authored paths (see *Code state* under Step 1). Gives picard a means of scaling without interupting the commit history of the config file. 
 
 **`projectName` Cross-reference** `projectName` appears in both files, which is a cross-reference rather than duplication: it ties a set of connection blocks to the study they belong to. Step 1 checks that the two agree and fails when they do not, so a `config.yml` copied from another repo to reuse its connection wiring cannot silently run one study's blocks under another study's version and metadata.
 
@@ -208,7 +206,7 @@ omop_b:
   cohortTable: my_study_cohorts
 ```
 
-`config.yml` is required: a picard repo without one cannot run. Since study metadata moved to `study.yml`, this file has a single job — it tells the pipeline how to reach each database. Step 3 of a pipeline run cycles through the blocks named in `configBlocks`, opening a connection per block, generating that block's cohorts and running its tasks before moving to the next.
+`config.yml` is required: a picard repo without one cannot run. Since study metadata moved to `study.yml`, this file has a single job — it tells the pipeline how to reach each database. Step 3 (task and cohort execution) of a pipeline run cycles through the blocks named in `configBlocks`, opening a connection per block, generating that block's cohorts and running its tasks before moving to the next.
 
 **Shape.** One reserved top-level key, `default:`, and one top-level key per database. Everything that is not `default:` is a config block. `default:` carries only `projectName`, which ties the file to its `study.yml`. The top-level `default:` is needed for the `config` R package. Every schema field is stated per block rather than inherited, so reading one block tells you the whole wiring for that database without mentally merging two levels. That matters because the block is what the export records as provenance: a block that resolves nothing from elsewhere is a transcript of what the run actually used.
 
@@ -258,7 +256,7 @@ This applies to the pipeline, not to the package. An analyst-facing helper may w
 
 ### Branching Logic
 
-The run is the same six steps on every branch. **The branch decides two things: whether a release can be cut, and what the pipeline namespace is.** Nothing about the analysis differs — there is no second template, no second set of functions and no mode flag.
+The run is the same six steps on every branch. **The branch decides three things: whether a release can be cut, what the pipeline namespace is, and whether uncommitted code may run.** Nothing about the analysis differs — there is no second template, no second set of functions and no mode flag.
 
 | | `main` | `develop` | feature branch | `release/*` |
 |---|---|---|---|---|
@@ -266,15 +264,14 @@ The run is the same six steps on every branch. **The branch decides two things: 
 | step 6 `promoteRelease()` | — | cuts the release | does not run | — |
 | default namespace | — | null (the production namespace) | the branch name, snake_cased | — |
 | commits the export | — | yes, via step 6 | no | — |
+| uncommitted authored code | — | hard fail | allowed, recorded | — |
 | `on.exit` | — | back to `develop` | stays where it started | — |
 
 **`main` is read-only.** It holds merged release candidates and nothing else, and it is never a working branch. Check 1 rejects it before anything runs.
 
 **`develop` is where releases are cut.** A run there goes through all six steps: step 6 cuts a `release/x.y.z` branch, bumps the version, commits the export, tags it and opens the PR into `main`, then returns to `develop` via `on.exit` on every exit path, success or failure. Because `develop` has no namespace, the run writes to the primary cohort table and the results land under the version cut — which is also why concurrent `develop` runs need a cohort table lease.
 
-**A feature branch is where development happens.** All five pipeline steps run and the export is written, but step 6 does not run, so **the export is never committed by picard**. The namespace defaults to the branch name, so a feature run cannot collide with anyone else's cohort tables or results.
-
-**What a feature-branch run does commit is the manifest.** Step 2 commits input changes on any branch, because that commit is provenance: results are attributable to *these* definitions, and a run whose inputs were never committed cannot say which definitions produced it. So "a feature branch commits nothing" is true only of the export.
+**A feature branch is where development happens.** All five pipeline steps run and the export is written, but step 6 does not run, so **the export is never committed by picard**. The namespace defaults to the branch name, so a feature run cannot collide with anyone else's cohort tables or results. Uncommitted code may run here: fixing a task and rerunning it does not require a commit first, and the run records what was uncommitted rather than refusing it.
 
 #### The export cannot be merged into `develop`
 
@@ -302,7 +299,7 @@ The following checks are included:
 | # | Check | Purpose |
 |---|---|---|
 | 1 | Branch | Ensure the repo is not on the main branch |
-| 2 | Code State | Ensure that code has not changed since the last commit |
+| 2 | Code State | Authored code is committed. Only authored paths count, never files picard writes itself. Uncommitted changes are a hard fail on `develop` and are allowed, warned and recorded on a feature branch — see *Code state* below |
 | 3 | Database State | Check if there is a change to any cdmDatabaseSchema in the `config.yml` means using a different data cut |
 | 4a | Environment: Lock | Check for a lock file |
 | 4b | Environment: Packages | Every package referenced by `library()`/`require()`/`pkg::` in `analysis/tasks` and `analysis/src` is installed. A synced `renv.lock` does not mean loadable here |
@@ -323,11 +320,38 @@ The following checks are included:
 | 8e | Tasks: Parse | Glue-substitute the placeholders with dummy values, then parse each task file. Parse only, never eval — catches a syntax error in task 07 before task 01 runs |
 | 8f | Tasks: Input change | Check if the manifest hash has changed, if so rerun all tasks |
 | 9a | Results: Unique | Check no collision of `exec/results` |
-| 9b | Results: Pretty scripts | If `dissemination/pretty/R` holds files, each is loadable the same way a task is (parse, never eval) and its `source()` paths resolve. Skipped when the folder is empty |
+| 9b | Results: Pretty scripts | If `dissemination/pretty/` holds files, each is loadable the same way a task is (parse, never eval) and its `source()` paths resolve. Skipped when the folder is empty |
 | 9c | Results: Writability | `exec/results`, `exec/logs` and `dissemination/export` are writable, and free disk space is above a floor |
 
 
 The function `checkStudyState()` will return a list with the results of the checks.
+
+#### Code state
+
+Check 2 protects one claim: the commit recorded in `pipelineProvenance.yml` is the code that produced the results. That claim matters when results leave the analyst — a release on `develop` is tagged, shipped, and reached `develop` through a reviewed pull request. It does not matter on a feature branch, where picard never commits the export, the export cannot be merged, and rerun decisions already rest on file hashes rather than commits. Requiring a clean tree everywhere meant every fix-and-rerun cycle needed a commit first, which is the pressure that produced test mode and the `ignoreUncommittedPaths` workaround. So the check is scoped two ways.
+
+**By path: only authored code counts.** Picard owns the list, so it is the same in every repo and needs no configuration.
+
+| Counted — authored by the analyst | Never counted — written by picard |
+|---|---|
+| `analysis/` | `inputs/cohorts/cohortManifest.sqlite`, `inputs/conceptSets/conceptSetManifest.sqlite` |
+| `inputs/*/R/`, including `src/` | definition files the builders write: `inputs/cohorts/{json,sql,derived}/`, `inputs/conceptSets/json/` |
+| `inputs/*/*Load.csv` | `dissemination/export/` |
+| `dissemination/pretty/` | publish sources regenerated by step 5 |
+| `main.R`, `config.yml`, `study.yml`, `renv.lock`, `egp.md` | `NEWS.md`, `README.md` (written and committed by step 6) |
+
+The right-hand column is produced *from* the left-hand one — the manifests and definition files by step 2, the export by step 4 — so counting it would fail a run on files picard itself had just written. Step 2 updates the manifest without committing it, and under the old rule that alone failed the next run's pre-flight.
+
+**By branch: strict only where a release is cut.**
+
+| | feature branch | `develop` |
+|---|---|---|
+| uncommitted authored code | allowed — warned and recorded | hard fail |
+| rerun decisions | file hashes | file hashes |
+
+On `develop` the rule is unchanged: code arrives through a pull request, and uncommitted code there would ship unreviewed inside a tagged release whose tag points at code that did not produce it. On a feature branch the run proceeds, and the check records what it saw instead of blocking — `HEAD`, a `dirty` flag, and each uncommitted authored file with its hash — in the ledger and in `pipelineProvenance.yml`, so a result from uncommitted code is distinguishable from one from a clean commit. Rerun decisions are unaffected either way: a fixed task file has a new hash and reruns whether or not it has been committed.
+
+This is the convention most pipeline tools follow. Kedro, Sacred and MLflow record the commit and a dirty flag rather than refusing to run, and a clean tree is enforced on the release path — CI checking out a commit, nf-core running a tagged revision — rather than during development.
 
 #### Task Tracking
 
@@ -351,13 +375,23 @@ Three decisions make the freeze possible:
 
     - **Row.** Each manifest row already carries a content hash of its `json` or `sql` file. This is what detects drift between the manifest and what is on disk, and it is unchanged by any of this.
     - **Block.** `cohortRowsHash` is a roll-up over the *row* hashes that apply to one config block — the rows with a null `databaseId`, which apply everywhere, together with the rows carrying that block's id. The rows are ordered deterministically before rolling up, so adding a cohort for another database does not move this block's value. This is the quantity that gates reruns.
-    - **File.** A hash of the manifest as a whole, which is how step 2 knows whether the manifest changed and therefore whether to commit it. It gates a commit, never a rerun.
 
     All N block digests come from one pass at the end of step 2, so nothing is hashed twice and the plan still freezes in one place. The ledger needs no new column either: `config_block` is already in the identity key, so the column holding a per-block value is what it arguably always meant. It is renamed `cohort_rows_hash` to match the `cohortRowsHash` the provenance file records, since the two are the same quantity and a second name for it would read as a second quantity.
 
 ### Step 2: Build Study Inputs
 
-Next, we need to establish and verify the input manifest for the pipeline. These are the cohortManifest.sqlite and conceptSetManifest.sqlite files and accompanying json and sql files in the inputs folder. The manifests are established by a series of R scripts that build the manifests. The function `buildStudyInputs()` evaluates the R scripts and records any changes to the manifest that have occurred since the last commit.
+Next, we need to establish and verify the input manifest for the pipeline. These are the cohortManifest.sqlite and conceptSetManifest.sqlite files and accompanying json and sql files in the inputs folder. The manifests are established by a series of R scripts that build the manifests. While the manifest is the object that enters the pipeline, the R scripts serve as the source of truth for how the manifest is built. The manifest should never be edited by hand and built using the manifest API to register cohorts and concept sets. Therefore the step `buildStudyInputs()` is integral for ensuring that the manifest is ready to hand off to the execution phase of the pipeline. The `buildStudyInputs()` abide by the following inputs. 
+
+| # | Principle |
+|---|---|
+| P1 | **The builder scripts are the source of truth.** The manifest is produced from them, never edited by hand. |
+| P2 | **Bootstrap.** If there is no manifest, create it, then run the builders. |
+| P3 | **Reconcile, don't rebuild.** If a manifest exists, step 2 verifies and reconciles it using the existing sync and upsert behavior: a definition in the repo but not in the manifest is added; one in the manifest but not in the repo is marked stale; one in both is skipped. |
+| P4 | **Seal.** When step 2 finishes, the manifest is locked and handed to step 3. Nothing changes it after that. |
+| P5 | **No commit.** Step 2 never runs git. |
+| P6 | **No comparison with the committed manifest.** The builders reproduce the manifest, so the committed copy doesn't need to be checked. |
+
+The function `buildStudyInputs()` evaluates the R scripts and records any changes to the manifest that have occurred since the last commit.
 
 **The resolution is that step 2 is its own step and can commit.** Verify becomes **reconcile**:
 
@@ -413,7 +447,7 @@ Note that the `execute_task()` now simply records the task execution it no longe
 The last formal step in a pipeline execution is the post-processing, step 4. This produces the data product which sits in dissemination/export. The post processing step takes the results made in `exec/results` and prepares them for the data product. Preparation includes merging, pretty-ing/formatting and providing information about the pipeline run. While the merge files and pretty scripts vary between each studies the export folder should look similar. A final export should include (**NOTE THIS NEEDS TO BE FORMALIZED**):
 
 - `importAndBind()` the merging of task results across databases run in the pipeline
-- sourcing of `pretty/R` files these are optional files that perform additional post-processing tasks following the merge.
+- sourcing of `pretty/` files these are optional files that perform additional post-processing tasks following the merge. Note the `pretty/` folder only holds R scripts.
 - `pipelineProvenance.yml`, the provenance record of the run (see below)
 - meta information about the pipeline run (manifest info, database info)
 - a schema review csv that lists all fields and structure for task files in the export
@@ -441,6 +475,7 @@ study:
   tag: v1.2.0
   branch: release/1.2.0
   commit: 9f3c1ab
+  dirty: false                   # always false on develop; a feature run lists its uncommitted files
 
 environment:
   rVersion: 4.4.1
@@ -477,7 +512,7 @@ files:                           # merged result files only
     sha256: e907...
 ```
 
-The `files:` block hashes the **merged result files only** — not the reference, QC or provenance files, which carry timestamps by construction and would change on every run regardless of the data. It cannot hash itself, so it records every merged file but is the one file in the export that nothing verifies. Because hashes can only be taken once every file is final, writing it is the **last** action of step 4, after `importAndBind()` and after the `pretty/R` scripts have formatted the product in place.
+The `files:` block hashes the **merged result files only** — not the reference, QC or provenance files, which carry timestamps by construction and would change on every run regardless of the data. It cannot hash itself, so it records every merged file but is the one file in the export that nothing verifies. Because hashes can only be taken once every file is final, writing it is the **last** action of step 4, after `importAndBind()` and after the `pretty` scripts have formatted the product in place.
 
 The hashes exist to make step 6's release-integrity check real: without them, "the export matches what step 4 produced" is an assertion rather than a test. `export/` is a committed folder an analyst can edit, and nothing else distinguishes a file picard wrote from one that was opened and corrected by hand. They also answer the question a new data cut raises — whether re-running on `omop_202610` changed anything — by comparison rather than by reading a diff of merged CSVs.
 
@@ -502,7 +537,7 @@ A study declares which publish types it wants, and each type gets its own folder
 
 **What picard supplies, and what the analyst supplies.** Picard brings the scaffolding and the checks. The analyst brings the code that turns an export into something worth looking at — which tables become which figures, how a result is labeled, what belongs on a slide. That division is unavoidable: the aesthetic layer is study-specific in a way the merge is not, and picard cannot guess the presentation a given study wants. Expect to write the formatting; expect picard to have set the folder up and to tell you when something required is missing.
 
-Both `pretty/R` and a publish target's `R/` hold analyst-written formatting code, and the line between them is whether the change belongs in the data product: `pretty/R` runs inside step 4 and shapes what the export *is*, so every consumer gets it, while a target's scripts run in step 5 and shape only how one presentation reads. A column rounded to two decimals because that is the reported precision is `pretty/R`; the same column rendered as a bar chart is the Quarto target's.
+Both `pretty` and a publish target's `R/` hold analyst-written formatting code, and the line between them is whether the change belongs in the data product: `pretty/` runs inside step 4 and shapes what the export *is*, so every consumer gets it, while a target's scripts run in step 5 and shape only how one presentation reads. A column rounded to two decimals because that is the reported precision is `pretty`; the same column rendered as a bar chart is the Quarto target's.
 
 Step 5 reads the export and never writes to it. That matters more than it sounds: `pipelineProvenance.yml` hashes the merged result files at the end of step 4, so anything step 5 changed inside `export/` would make those hashes stale and the step 6 integrity check fail. Formatting output belongs under the publish target, not back in the data product.
 
@@ -734,7 +769,91 @@ An analyst may commit the export on their own feature branch, but it can never b
 
 It was written into every generated `config.yml` but read by neither the validator nor `createExecutionSettingsFromConfig()`, so it documented a capability picard did not have.
 
+**19. `ignoreUncommittedPaths` is removed, and the code-state check is scoped by path and branch.** 
+
+Check 2 used to require a clean working tree on every branch, with `ignoreUncommittedPaths` in `study.yml` as the escape hatch. Picard now owns the list of authored paths, so files it writes itself — the manifests, builder-written definitions, the export — never fail the check, and the escape hatch has nothing left to do. Uncommitted authored code is a hard fail on `develop` and is allowed, warned and recorded on a feature branch. A `study.yml` that still sets the key gets a warning that it no longer has any effect.
+
 ---
+
+# Draft ideas
+
+## Draft: building study inputs
+
+*Closer to settled than the other drafts, and the intended direction for step 2. Recorded here rather than rewriting Step 2, which still describes a step 2 that commits.*
+
+Step 2 runs the builder scripts and hands step 3 a manifest that will not move for the rest of the run. The builders register cohorts and concept sets through the `add*()` functions, which upsert by label: a label that exists is updated in place, one that does not is inserted, and a definition that has not changed is left alone — no file write, no hash write, no `updated_at` bump. So step 2 does not rebuild the manifest. It amends the one already in the working copy, and the job is to record what changed.
+
+| # | Principle |
+|---|---|
+| P1 | **Builders amend the existing manifest; they don't regenerate it.** The working-copy SQLite is the starting state, and the builders upsert into it by label with `stopIfExists = FALSE`. Because the manifest is amended rather than rebuilt, it is also the authority for IDs. |
+| P2 | **Bootstrap is not a special case.** With no manifest, step 2 creates an empty one and the builders fill it. Same code path. |
+| P3 | **Record what changed.** Step 2's output is the change set: rows added, definitions updated, metadata updated, cohorts cascaded to `stale`, rows deleted. An unchanged run produces an empty change set and a byte-identical SQLite file. |
+| P4 | **Seal.** When step 2 finishes, the manifest is locked and handed to step 3. Nothing changes it after that. |
+| P5 | **No commit.** Step 2 never runs git. |
+| P6 | **`HEAD` is never a gate, only a report baseline.** Step 2 starts from the working copy and decides nothing by comparing against git `HEAD`. `HEAD`'s manifest is used only as the baseline for the change report. |
+| P7 | **Idempotent.** Step 2 converges to the same manifest from any partial state, so a failure is repaired by fixing the builder and rerunning, not by rollback. |
+
+**Two reconcilers, run in order.** The builders and `syncManifest()` each compare a different pair, and step 2 needs both:
+
+```
+builder scripts ──(upsert by label)──► rows + files      add / update
+files on disk   ──(syncManifest)─────► rows              delete / rehash / report orphans
+```
+
+The builders run first, in contract order. `syncManifest()` runs after them, so a definition file edited or deleted outside the builders lands in the same change set. Neither ever registers a bare file: a file with no row is reported as an orphan, because a file alone does not carry what a row needs — label, category, tags, `cohort_type`, `depends_on`. `stale` keeps its existing meaning: a dependent whose own file did not change but whose parent did, so the checksum in the cohort table cannot see that it needs regenerating. A missing file leads to `deleted`, never `stale`.
+
+**Idempotency, and why it replaces rollback.** Suppose the second of three builders fails:
+
+```
+builder A (atlas concept sets)   ✓  updated concept set 3: new file, new hash
+builder B (capr cohorts)         ✗  error on line 40
+builder C (sql cohorts)          –  never ran
+```
+
+The working copy is half-updated and step 3 never runs. Rolling back would be hard — builders write files and SQLite rows through many short-lived connections and may call ATLAS, so no single transaction covers them — and it would buy nothing, since the analyst's next action is to fix B and rerun, which redoes A's change anyway. A rerun instead finds concept set 3 already at its target hash and skips it, then runs B and C. The half-updated manifest was a valid point on the way to the right answer, so there is nothing to undo.
+
+The code already guarantees most of this:
+
+- **Upserts compare hashes.** Re-registering something already in its target state writes nothing: `updateCaprCohort()` returns early on a matching hash, and `update_cohort_def()` drops unchanged fields.
+- **Write order is safe.** `updateCaprCohort()` copies the file first and updates the hash second. A crash between them leaves a stored hash that disagrees with the file, which the next run repairs. The reverse order would leave a new hash beside the old file, which would read as unchanged and never be repaired.
+- **IDs are not duplicated.** A cohort inserted by the failed attempt is found by label on the rerun and updated in place.
+- **`stale` persists.** Dependents cascaded by A's change keep that status through the failure, so step 3 still regenerates them.
+
+Three things would break it. A builder whose output varies per run — a timestamp, a random seed, an unordered list — changes its hash every time and cascades its dependents to `stale` on every pipeline run, so **builders must be deterministic**. ATLAS is the exception by nature: its output depends on the server as well as the code, which converges to "current code plus current ATLAS" and is an argument for ATLAS updates staying explicit (`updateAtlasCohorts()`) rather than happening on every run. A builder left at `stopIfExists = TRUE` aborts on the rerun, because the label it registered now exists. And the change set must not be treated as the authority, which the next paragraph covers.
+
+**Rerun decisions read state, not the change set.** Whether a task reruns is decided by comparing each config block's `cohortRowsHash` against the last value in the ledger. The ledger still holds the hash from before a failed attempt, so changes that attempt already applied still show as a difference and the affected tasks still rerun. The change set is a report.
+
+**The change report.** Because an unchanged upsert writes nothing, the change set can be computed by diffing manifest rows on `id`: a new id is an addition, a changed `hash` a definition update, a changed `category`, `tags`, `label`, `display_name` or `database_id` a metadata update, a `status` move a stale cascade or a deletion. No instrumentation of the `add*()` functions is needed. The question is what to diff against:
+
+| Report | Baseline | Use |
+|---|---|---|
+| This run | working copy at the start of step 2 | debugging a run |
+| Since last commit | `HEAD`'s manifest, read with `git show` into a temp file | NEWS, provenance, PR descriptions |
+
+The second is the one worth keeping. On `develop`, `HEAD`'s manifest is the one committed at the last release, so the diff is exactly "which inputs changed since the last release", which is what NEWS needs. It is also complete across failed attempts, since the baseline is the last commit rather than the start of this attempt, so nothing has to be persisted between runs. Check whether `gert` can read a blob at a revision before depending on it; the git CLI can.
+
+**What the seal is.** Step 2 returns a sealed object holding both manifest hashes, the per-block `cohortRowsHash` digests and the frozen task plan. Step 3 re-hashes before generating each block and aborts if anything moved. Nothing in step 3 may write manifest rows.
+
+**How this fits the relaxed code-state check.** Check 2 never counts the manifest SQLite files or the definition files the builders write, so step 2 leaving them uncommitted does not fail the next run's pre-flight. On `develop` the builders themselves must be committed, so the manifest is a deterministic function of committed code plus the previous manifest. On a feature branch an uncommitted builder is listed among the uncommitted files, so it is still recorded which builder code produced the manifest. Provenance therefore splits in two: code the analyst writes is covered by a commit (or the dirty record), and inputs picard generates are covered by content hashes in `pipelineProvenance.yml`. Neither needs the manifest committed before the run.
+
+**What the current code and memo have to change.**
+
+- Step 2 in the memo says step 2 commits, in the reconcile sketch and in the paragraph defending it. P5 removes both. The whole-manifest hash keeps a purpose — it is what the seal checks and what the provenance file records — but it no longer gates a commit.
+- Check 7a requires a manifest to exist. P2 makes a missing one legal, so 7a becomes "if a manifest exists, its schema is valid".
+- The builders run once per config block, inside step 3 (`sourceInputBuilderScripts()` inside the `execStudyPipeline()` loop). That breaks P4. The memo already removes the call; the `configBlock` and `pipelineVersion` arguments to `createInputBuilderEnv()` go with it, and builders become database-agnostic.
+- `stopOnError = FALSE` lets step 2 finish with a partial manifest, which P4 cannot allow. The option goes.
+- Builders are sourced into the global environment (`source(local = FALSE)`, plus `assign(..., globalenv())`). They move to a dedicated environment.
+- Exactly six fixed-name scripts are required. Item 16 replaces that with contracts, and the two changes land together.
+
+**Open against this direction:**
+
+- **A definition removed from a builder keeps its row.** A builder only touches the labels it registers, so deleting a cohort from a Capr builder leaves its row `active` and still generated. Either removal stays explicit (`deleteCohort()`), or step 2 warns about registered rows no builder claimed during the run. The warning needs a run-scoped record of the labels the `add*()` calls saw, because an unchanged upsert writes nothing and is invisible to a before/after diff.
+- **Who guarantees `stopIfExists = FALSE`.** Every builder runs on every pipeline run, so an `add*()` call left at the default `TRUE` fails the first rerun. Either `makeInputBuilder()` templates write `FALSE`, or step 2 sets it for the builders.
+- **Who commits the manifest.** The code-state check treats it as generated output, but unlike the export it cannot be regenerated, because it holds the IDs. Two options:
+    - *Feature branches commit it*, through `saveWork()`. The SQLite file is binary, so two branches that both ran step 2 conflict in their PRs into `develop` and git cannot merge them; and IDs collide, with each branch assigning the next id locally.
+    - *`develop` owns it.* Feature branches never commit it and step 6 commits it at release, so IDs are assigned once, on `develop`, in contract order, and the release tag contains the IDs its results refer to. On a feature branch the manifest is a local working copy amended from `develop`'s; after merging `develop` in, the analyst discards the local manifest changes and reruns step 2, which P7 makes safe. The server-side check on PRs into `develop` can reject the SQLite files the way it rejects the export.
+
+  Under the second option, the text definition files (`json/`, `sql/`, `derived/`) are better committed on feature branches: reviewers see the actual definition change in the PR, which matters for ATLAS, where the builder holds only an id and the JSON holds the definition, and text merges cleanly. The leaning is `develop` owning the SQLite file with definition files committed on feature branches. If the *results outside git* draft is adopted, step 6 commits no data, but it still has to commit the manifest for the IDs.
 
 ## Draft: generalizing step 6
 
@@ -783,3 +902,70 @@ On `develop` that last case is arguably an abort rather than a warning, since th
 - If step 5 is optional and was not run, the publish sources are not dirty and the commit list on a feature branch is empty. An empty list should report "nothing to commit" rather than create an empty commit.
 - The commit mechanics are shared with `saveWork()` and with step 2, but the three disagree on every policy axis — which branches are allowed, whether to prompt, which paths to stage, whether the export is permitted. That argues for one internal `commit_paths()` with three policy wrappers rather than one of them calling another, but the factoring is unsettled.
 - Nothing yet owns per-run cleanup. `on.exit` back to `develop` lives in this step because this step cut the branch, but a cohort table lease or a connection teardown needs releasing whatever the branch and whichever step failed. That points at a wrapper around the six steps rather than at this step absorbing the role.
+
+---
+
+## Draft: results outside git
+
+*Not settled. Recorded here rather than rewriting Step 4 or Step 6, which still describe a committed `dissemination/export/`.*
+
+Today the data product is committed: step 4 writes `dissemination/export/`, step 6 commits it, and git is the version store. That works while the export is small, but the size of an export is not something picard controls, and anything committed stays in git history permanently. It is also the reason for most of the machinery around the export — the server-side check that stops it merging into `develop`, `dropExportFromBranch()`, and the branching rule that picard never commits it on a feature branch.
+
+**The idea: git holds the record, a results store holds the data.** The only output picard commits is `pipelineProvenance.yml`. It is a few kilobytes of text, and it already carries everything needed to tie results to code: the commit, the environment, the input hashes, and a `sha256` for every merged result file. The data itself goes to a results store outside the repo, and the hashes connect the two.
+
+```
+git tag v1.2.0
+   └─► commit 9f3c1ab
+         └─► pipelineProvenance.yml          committed — the record
+               ├─ commit, dirty, renvLockHash
+               ├─ runId: 2026-12-11T14-22-05_9f3c1ab
+               ├─ inputs: manifest hashes
+               └─ files: sha256 per merged result file
+                              │
+                              ▼
+   {resultsStore}/{projectName}/v1.2.0/     not in git — the data
+     ├─ cohort_counts.csv
+     ├─ baseline_characteristics.csv
+     ├─ egp.md
+     └─ pipelineProvenance.yml               the same file, travelling with the data
+```
+
+The link runs both ways. From the code: tag → commit → provenance file → hashes, and hashing the files in the store confirms they are the results of that run. From the data: the provenance file beside it names the commit, and checking that commit out recovers the code that produced it. Because the check is a hash comparison, it works on any copy — including one a partner received outside the repo entirely.
+
+**What it needs.**
+
+| Piece | Description |
+|---|---|
+| A results store | A location outside the repo — shared drive, S3, a results database. Declared as a reserved key in `study.yml`, which is the "save location for the data product" the `study.yml` section already anticipates |
+| A run ID | Every run gets one, a timestamp plus the short SHA. It is written into the provenance file, the ledger rows and the store path, so even a feature-branch run that commits nothing can be traced to its results |
+| A store layout | `{store}/{projectName}/v{version}/` for a release, `{store}/{projectName}/{namespace}/{runId}/` for a feature run |
+| Write-once releases | A release folder that already exists is an error, never an overwrite. This is the guarantee git history used to give |
+| Two copies of the provenance file | One committed in the repo, one beside the data in the store |
+| `verifyResults(path)` | Hashes the files at a path and compares them with a provenance file. Step 6's integrity check becomes this function, and a partner can run it too |
+
+**How the steps change.**
+
+- **Step 4** merges into the store rather than into the repo. `importAndBind()` writes the merged files there, the `pretty/` scripts run against them in place, and writing the provenance file is still the last action — once into the store, once into the repo. `dissemination/export/` either goes away or becomes a gitignored local staging area.
+- **Step 5** reads from the store. It already never writes to the data product, so nothing about its contract changes.
+- **Step 6** commits `pipelineProvenance.yml` with `NEWS.md`, `README.md` and `study.yml`, and checks with `verifyResults()` that the store still holds exactly what step 4 produced. It no longer commits any data.
+
+**What it removes.**
+
+| Today | With a results store |
+|---|---|
+| `dissemination/export/` committed at release | Only `pipelineProvenance.yml` committed |
+| Server-side check rejecting PRs into `develop` that touch `dissemination/export/` | Not needed — there is nothing in git to merge |
+| `dropExportFromBranch()` (item 17) | Not needed |
+| Git as the version store for results | Git stores the record; the store holds the data |
+| `git show v1.2.0:dissemination/export/...` to retrieve a release | The tag's provenance file names the store path; `verifyResults()` confirms it |
+
+**Precedent.** This is the DVC pattern — `dvc.lock` with content hashes in git, the data in a remote, `dvc status` to verify. Git LFS does the same with pointer files. orderly2 and MLflow both key run outputs to a run ID and record the git SHA beside them.
+
+**Open against this direction:**
+
+- The store becomes infrastructure picard depends on. Check 9c would have to test that the store is reachable and writable, and an S3-style store needs credentials, which belong in `secrets.yml` rather than `study.yml`.
+- Losing the store loses the results. The provenance file still says exactly what they were, but recovering them means a rerun. Backup is the organization's responsibility, and the memo should say so rather than imply git still covers it.
+- Where the committed provenance file lives in the repo — `dissemination/pipelineProvenance.yml`, overwritten per run with git history holding older ones, is the obvious place. Whether a feature branch commits it is the same question the export had, smaller: every branch rewrites the same file, so PRs into `develop` would conflict on it. Committing it only at release on `develop` keeps the existing rule.
+- Feature runs accumulate in the store under their run IDs. Something has to own retention, or the store grows without bound.
+- The data now leaves the repo boundary by design, which makes small-cell censoring (`minCellCount`, as OHDSI tools apply before export) more pressing rather than less. It is a separate decision, but it belongs before the merged files are written anywhere.
+- The `closePipeline()` draft above assumes a committed export. Under this idea its path list loses `dissemination/export/` and gains the provenance file, which removes the one entry the branch toggles.
