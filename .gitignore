@@ -73,3 +73,5 @@ PKGDOWN_SETUP.md
 tests/archive/
 
 .claude/worktrees/
+# Local memo PDF build (not part of the package)
+.memo/

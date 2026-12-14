@@ -51,7 +51,7 @@ in `wave_es_issue.md`; the per-item record is in `review_pipeline_execution.md` 
 
 | | |
 |---|---|
-| ~~**D16 measurement**~~ | **Done 2026-12-03: 5.0M** on a known-large study repo. D16's only decisive bucket is *any single file over 50 MB*, so this is 10x under it. **Option (b) stands** — commit `export/`, no version segment, git as the version store; D6 does not reverse and the (c) external-store fallback (DVC / Git-LFS / `resultsStore`) is off the table. Phase 1's path collapse is **ungated**. The per-release `diff -rq` is moot: worst case is the export rewritten wholesale each release, 5 MB x N, which is an ordinary repo |
+| ~~**D16 measurement**~~ | **Done 2026-12-03: 5.0M** on a known-large study repo — 10x under D16's only decisive bucket (*any single file over 50 MB*). This cleared Phase 1's path collapse, which is what it was needed for, and that stands. **Superseded 2026-12-14 on the question of committing at all:** the memo settles that `dissemination/export/` is gitignored and `pipelineProvenance.yml` is the committed output (memo item 21), so option (b) — commit `export/`, git as the version store — is reversed and the external-store direction is back on, in a narrower form than the (c) fallback described. Measurement was never the argument against (b); permanence was. Phase 4b carries the change |
 | **#144's open questions** | Three of four still open (below). They gate Phase 2, not Phase 1 — but they are answerable in one conversation and Phase 1 takes long enough to run that pass in parallel |
 | **Katy on verify mode** | Gates Phase 3 only. Same reasoning: start the conversation now so it is not the thing Phase 3 waits on. §Open decisions |
 | **Housekeeping** | `origin/issue_144` is an empty placeholder — 0 commits ahead of `develop`, 83 behind. Delete it or reset it to `develop` before Phase 2 branches off |
@@ -92,9 +92,12 @@ follows is the original plan, with what actually happened recorded against it.
   that guard forward rather than waiting.
   **Partly addressed 2026-12-04:** `runTestPostProcessing()` and `runPostProcessing()`'s
   `testMode` argument are removed, so post-processing is one function for every
-  `pipelineVersion` and there is no separate test lane to guard. The overwrite itself
-  stands: any run writes the committed export. That is recoverable from git while the
-  export is committed, and not once it is dirty, so D9's guard is still the fix.
+  `pipelineVersion` and there is no separate test lane to guard.
+  **Closed 2026-12-14:** the overwrite is no longer a regression. `dissemination/export/`
+  is gitignored (memo item 21), so a run overwriting it destroys working output rather than
+  a committed release — and what a release is now identified by, `pipelineProvenance.yml`,
+  is committed and rewritten deliberately by step 6. D9's dirty-tree guard has nothing left
+  to protect; see gate 12.
 
 **Still open, deliberately**
 
@@ -372,12 +375,20 @@ disclosure guard's identifier check, `approveExportFiles()`, and `reviewExportSc
 itself. Build it before the guard or "what columns does this CSV have" gets three
 implementations that drift the way the hash layer did in #165.
 
-Then the six verbs: `preFlightChecksForStudy()` exported and standalone (closes G5),
-`sourceInputBuilders()`, `executeStudyPipeline()` reduced to cohorts + tasks,
-`runPostProcessing()` absorbing `pretty` and gaining the disclosure guard (D17), plus new
+Then the six verbs under their v1 names (memo items 4–6): `checkStudyState()` exported and
+standalone (closes G5), `buildStudyInputs()`, `runStudyTasks()` reduced to cohorts + tasks,
+`runStudyPostProcessing()` absorbing `pretty` and gaining the disclosure guard (D17), plus new
 `prepareForPublish()` and `promoteRelease()`. Each validates its own preconditions. D13's
 merge rules, D14's per-block isolation, D9's staging-directory swap, and the four filed
 defects (#169, #170, #171, #172) land here.
+
+**`executeStudyPipeline()` is the seventh function and lands last in 4b** — the wrapper over
+steps 1–4 (memo item 20). The name is reserved for the tier, *not* for step 3, which this
+plan previously called `executeStudyPipeline()`; step 3 is `runStudyTasks()`. Build it after
+the four step functions, since it needs their return types to exist before it can thread the
+plan, the sealed manifest and the run identity between them. It also absorbs the cohort table
+lease and connection teardown, which no individual step can own. `main.R` and `addMainFile()`
+are rewritten against it, which is why the template rewrite belongs here rather than in 4a.
 
 ### 4c — E4: the durable record (D10, D15)
 
@@ -387,9 +398,22 @@ probe; the working-directory lock; #131's env vars.
 
 ### Open inside this phase
 
-**D17's parameters** are the only live gap: `minCellCount` default, how a suppressed value is
-written, which columns count as identifiers, and where the exclusion manifest lives. The
-*mechanism* is settled. Decide these before 4b, not during it.
+**D17's parameters.** `minCellCount` default, how a suppressed value is written, which columns
+count as identifiers, and where the exclusion manifest lives. The *mechanism* is settled.
+Decide these before 4b, not during it.
+
+**How far the wrapper reaches.** `executeStudyPipeline()` covers steps 1–4 and owns the cohort
+table lease and connection teardown for that span. Steps 5 and 6 sit outside it, so a failure
+inside either is not covered by the wrapper's `on.exit`, and step 6's return-to-`develop` stays
+step 6's own. Either the wrapper grows to all six — which the `closePipeline()` draft would make
+natural, since that function runs on every branch — or 5 and 6 own their teardown separately.
+Decidable during 4b rather than before it: the 1–4 wrapper is correct either way and nothing in
+it has to be unwound to extend it.
+
+**Settled, recorded here so it is not relitigated:** the wrapper is a *convenience*, not an
+enforcement boundary. The four step functions stay exported and standalone, which keeps D4
+intact. The handoff objects are un-addressable during a wrapper run because they live in its
+scope, but picard cannot stop a hand-assembled run and does not claim to.
 
 ---
 
@@ -435,7 +459,7 @@ The gates, in the order they are needed.
 | 9 | **Verify mode** | Phase 3b | **Katy.** Establish the lane split first; offer definition-change-only if it does not reconcile |
 | 10 | **D17 parameters** | Phase 4b | `minCellCount` default, suppression representation, identifier columns, manifest location |
 | 11 | **D5 merge strategy** | Phase 4a | Merge commit, or tag `main` after the merge — a squash orphans the release tag |
-| 12 | ⚠️ **Pull D9's export guard forward?** | **now** | Phase 1 collapsed the export path, so a test post-processing run overwrites the committed release export. The guard — clear `export/` but abort if dirty or untracked — sits in Phase 4b. **Partly addressed 2026-12-04:** the test lane is gone from post-processing — `runTestPostProcessing()` and `testMode` removed, one `runPostProcessing()` for every version. Still open: whether the dirty-tree guard lands now or in 4b; until it does, a run over an uncommitted export loses it |
+| 12 | ~~⚠️ **Pull D9's export guard forward?**~~ | — | **Closed 2026-12-14.** The guard protected a committed export from being overwritten by a run. With the export gitignored (memo item 21) there is no committed export to protect, and the test lane it originally guarded was already removed 2026-12-04. Nothing to pull forward |
 | 13 | **Where the manifest scaffold lands** | Phase 3b | Moved out of Phase 1: the creation model is #163's to decide, and it should follow Phase 2's schema v2 rather than precede it |
 
 ---
